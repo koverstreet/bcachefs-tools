@@ -1,3 +1,43 @@
+//! Members: the superblock's record of each device - members_v2, and its
+//! mirror members_v1 for versions before extent_flags - and c->devs[], the
+//! devices in memory.
+//!
+//! A member written before Member grew is shorter, member_bytes wide: reads
+//! copy it into a zeroed Member, and editing grows the section first so every
+//! member is whole, members_v2_init(). A zero uuid is a free slot;
+//! MEMBER_DELETED_UUID a removed member, whose slot fsck frees once nothing
+//! points to it. MEMBER_INVALID is a sentinel, never a slot.
+//!
+//! ca->mi, MemberCpu, is the member decoded: written under sb_lock, read
+//! without it a field at a time, as C's readers always have, so a reader can
+//! see a copy half made. to_cpu() sets it, and the rotational and removed
+//! masks; from_cpu() writes back the error counts io_error() keeps.
+//!
+//! Each member has a 64 bit bitmap of where btree nodes have been written, a
+//! bit per 1 << btree_bitmap_shift sectors, so a scan for btree nodes to
+//! repair needn't read whole devices. The shift grows as nodes are written
+//! further out. btree_bitmap_gc rebuilds it from every interior node's key and
+//! each root's, into ca->btree_allocated_bitmap_gc, read without sb_lock as
+//! ca->mi is; it's scheduled daily if a bitmap marks four times its device's
+//! btree buckets.
+//!
+//! c->devs[] is RCU: a removed device's slot is cleared, and its bch_dev freed
+//! a grace period later. dev_rcu() is good for the reader's ReadGuard; past
+//! that takes a ref:
+//!
+//!  - DevRef, ca->ref, which removal drains first: the device stays a member.
+//!  - DevOuterRef, ca->ref_outer: the bch_dev's memory only - removal can
+//!    complete while it's held. For what blocks on state_lock, where a DevRef
+//!    mustn't be held: recheck ca.removing under the lock.
+//!  - DevIoRef, read or write: the block device stays open. A write ref only
+//!    on a rw device.
+//!
+//! members() and io_members() take each device's ref in an RCU section of
+//! its own, resuming after the last device.
+//!
+//! A pointer to a device there isn't is reported against its key, counted as
+//! an fsck error, and check_allocations scheduled: not an error unless the
+//! scheduling fails. MEMBER_INVALID names no device.
 
 use core::ffi::CStr;
 use core::marker::PhantomData;
@@ -77,7 +117,6 @@ pub struct DevIdentity {
     pub rotational: bool,
 }
 
-// ca->mi: read by anyone, a field at a time - a copy half made is one
 #[derive(Clone, Copy, Default, MaybeZeroable, VolatileValue, TypeInfo)]
 pub struct MemberCpu {
     pub nbuckets: u64, /* device size */
@@ -97,32 +136,20 @@ pub struct MemberCpu {
     pub btree_allocated_bitmap: u64,
 }
 
-// ---------------------------------------------------------------------------
-// Members — bounds-checked readers for SbFieldMembersV2 and v1
-//
-// Members are variable-size: each entry is `member_bytes` wide, which may
-// be smaller than `sizeof(Member)` for on-disk backward compatibility.
-// The reader copies into a zeroed struct;
-// to edit one, SbHandle::member_mut(), for a member that's all there.
-// ---------------------------------------------------------------------------
-
 const V1_BYTES: usize = Member::V1_BYTES as usize;
 const MEMBERS_V2_HEAD: usize = size_of::<Head<SbFieldMembersV2>>();
 const MEMBERS_V1_HEAD: usize = size_of::<Head<SbFieldMembersV1>>();
 
-/// BCH_SB_MEMBER_DELETED_UUID.
 pub(crate) const MEMBER_DELETED_UUID: [u8; 16] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xd9, 0x6a, 0x60, 0xcf, 0x80, 0x3d, 0xf7, 0xef,
 ];
 
 impl Member {
-    /// Not an empty slot or a deleted member.
     pub fn alive(&self) -> bool {
         self.uuid.b != [0; 16] && !self.deleted()
     }
 
-    /// Removed: its slot isn't free until fsck clears it.
     pub fn deleted(&self) -> bool {
         self.uuid.b == MEMBER_DELETED_UUID
     }
@@ -133,15 +160,11 @@ pub fn member_exists<S: SbState>(sb: &Sb<S>, dev: u32) -> bool {
 }
 
 impl<S: SbState> Sb<S> {
-    /// Its members that exist, of nr_devices' slots.
     pub fn number_of_devices(&self) -> u32 {
         (0..u32::from(self.nr_devices)).filter(|&i| member_exists(self, i)).count() as u32
     }
 }
 
-/// A free member slot: past the last one in use if there's room, else the
-/// empty one least recently mounted - never MEMBER_INVALID, the
-/// sentinel. Deleted ones aren't free until fsck clears them.
 fn sb_member_find_slot(fs: &Fs, sb: &Sb) -> Result<u32, BchError> {
     let nr = fs.nr_devices();
     if nr < MEMBERS_MAX && nr != MEMBER_INVALID {
@@ -163,8 +186,6 @@ fn sb_member_find_slot(fs: &Fs, sb: &Sb) -> Result<u32, BchError> {
     Err(Errcode::ENOSPC_sb_members.into())
 }
 
-/// A member slot for a new device, members_v2 and nr_devices grown to hold
-/// it.
 pub(crate) fn sb_member_alloc(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<u32, BchError> {
     let dev = sb_member_find_slot(fs, sb.sb())?;
     let nr = (dev + 1).max(fs.nr_devices());
@@ -179,7 +200,6 @@ pub(crate) fn sb_member_alloc(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<u32, 
 }
 
 impl Fs {
-    /// Deleted members' slots made free: fsck's, once nothing points to them.
     pub(crate) fn sb_members_clean_deleted(&self) {
         let mut sb = self.sb_lock();
         let mut dirty = false;
@@ -197,7 +217,6 @@ impl Fs {
     }
 }
 
-/// From members_v2 if the superblock has it, else members_v1.
 pub fn sb_member<S: SbState>(sb: &Sb<S>, idx: u32) -> Option<Member> {
     match members_v2(sb) {
         Some(v2) => v2.get(idx),
@@ -205,47 +224,18 @@ pub fn sb_member<S: SbState>(sb: &Sb<S>, idx: u32) -> Option<Member> {
     }
 }
 
-/// Read-only view of members_v2 with bounds-checked access.
-pub struct MembersV2<'a> {
+pub struct Members<'a> {
     members:    Strided<'a, Member>,
     nr_devices: u32,
 }
 
-impl<'a> MembersV2<'a> {
-    pub fn get(&self, idx: u32) -> Option<Member> {
-        (idx < self.nr_devices).then(|| self.members.get(idx as usize))?.map(|m| m.get())
-    }
-
-    pub fn member_bytes(&self) -> usize {
-        self.members.stride()
-    }
-
-    pub fn nr_devices(&self) -> u32 {
-        self.nr_devices
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = Member> + '_ {
-        (0..self.nr_devices).filter_map(|i| self.get(i))
-    }
-}
-
-/// Read-only view of members_v1 with bounds-checked access.
-pub struct MembersV1<'a> {
-    members:    Strided<'a, Member>,
-    nr_devices: u32,
-}
-
-impl<'a> MembersV1<'a> {
+impl Members<'_> {
     pub fn get(&self, idx: u32) -> Option<Member> {
         (idx < self.nr_devices).then(|| self.members.get(idx as usize))?.map(|m| m.get())
     }
 
     pub fn nr_devices(&self) -> u32 {
         self.nr_devices
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = Member> + '_ {
-        (0..self.nr_devices).filter_map(|i| self.get(i))
     }
 }
 
@@ -261,20 +251,12 @@ impl<S: InPlace> SbFieldMembersV1<S> {
     }
 }
 
-/// Construct a MembersV2 reader from a superblock.
-pub fn members_v2<S: SbState>(sb: &Sb<S>) -> Option<MembersV2<'_>> {
-    Some(MembersV2 {
-        members: S::field::<SbFieldMembersV2>(sb)?.members()?,
-        nr_devices: sb.nr_devices.into(),
-    })
+pub fn members_v2<S: SbState>(sb: &Sb<S>) -> Option<Members<'_>> {
+    Some(Members { members: S::field::<SbFieldMembersV2>(sb)?.members()?, nr_devices: sb.nr_devices.into() })
 }
 
-/// Construct a MembersV1 reader from a superblock.
-pub fn members_v1<S: SbState>(sb: &Sb<S>) -> Option<MembersV1<'_>> {
-    Some(MembersV1 {
-        members: S::field::<SbFieldMembersV1>(sb)?.members()?,
-        nr_devices: sb.nr_devices.into(),
-    })
+pub fn members_v1<S: SbState>(sb: &Sb<S>) -> Option<Members<'_>> {
+    Some(Members { members: S::field::<SbFieldMembersV1>(sb)?.members()?, nr_devices: sb.nr_devices.into() })
 }
 
 fn members_v2_mut(mi: &mut SbFieldMembersV2<Validated>) -> Option<StridedMut<'_, Member>> {
@@ -283,8 +265,7 @@ fn members_v2_mut(mi: &mut SbFieldMembersV2<Validated>) -> Option<StridedMut<'_,
 }
 
 impl DiskSb {
-    /// Member @idx, to edit: None if there's no such member in the section,
-    /// or it's shorter than a Member - written before it grew.
+    /// None for a member shorter than Member, written before it grew.
     pub fn member_mut(&mut self, idx: u32) -> Option<&mut Member> {
         if idx >= u32::from(self.sb().nr_devices) {
             return None;
@@ -293,17 +274,11 @@ impl DiskSb {
     }
 }
 
-/// @m as member @i of @members, a section's members at members_v1's stride:
-/// its first V1_BYTES.
 fn put_member_v1(members: &mut [u8], i: u32, m: &Member) {
     StridedMut::new(members, V1_BYTES).and_then(|mut s| s.put(i as usize, m)).expect("members: just sized");
 }
 
-/// A superblock's members resized: which superblock it is says what grows
-/// with it - the filesystem's, its devices'.
 pub trait SbMembersMut: SbResize {
-    /// members_v1, the mirror of members_v2 that versions before
-    /// extent_flags read - or none, for a superblock they can't.
     fn members_cpy_v2_v1(&mut self) -> Result<(), BchError> {
         if u32::from(self.sb().version_incompat()) > MetadataVersion::extent_flags.0 {
             self.field_delete(SbFieldType::members_v1);
@@ -353,8 +328,6 @@ pub trait SbMembersMut: SbResize {
 }
 
 impl<T: SbResize + ?Sized> SbMembersMut for T {}
-
-// ── Validating, and printing ─────────────────────────────────────────────
 
 /// A __nonstring field: NUL terminated only if shorter than the field.
 fn nonstring(b: &[u8]) -> &[u8] {
@@ -453,7 +426,6 @@ impl SbFieldOps for SbFieldMembersV2<Validated> {
         members_to_text(out, sb, f.members());
     }
 
-    /// ca->mi, and the masks of rotational and removed devices.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         for ca in fs.members() {
             let dev = u32::from(ca.dev_idx);
@@ -473,7 +445,6 @@ impl SbFieldOps for SbFieldMembersV2<Validated> {
         Ok(())
     }
 
-    /// The devices' error counts - memory's, counted by io_error().
     fn from_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let rcu = read_lock();
         for ca in fs.devs_rcu(&rcu) {
@@ -516,7 +487,6 @@ fn has_data_to_text<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, idx: u32) {
     out.newline();
 }
 
-/// show-super's member: every field.
 pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, idx: u32) {
     let bucket_size = u64::from(m.bucket_size.get());
 
@@ -575,8 +545,7 @@ pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, id
     }
 }
 
-/// For messages, to say which disk is meant: what's empty is left out. The
-/// superblock's alone, for mount to name a device it hasn't opened.
+/// The superblock's alone, for mount to name a device it hasn't opened.
 fn member_to_text_short<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, idx: u32) {
     if out.nr_tabstops() == 0 {
         out.tabstop_push(16 + out.indent_level());
@@ -605,7 +574,6 @@ pub(crate) fn dev_to_text_short(out: &mut Printbuf, sb: &Sb, dev: u32) {
     member_to_text_short(out, &sb_member(sb, dev).unwrap_or_else(zeroed), sb, dev);
 }
 
-/// Each of @devs that's a device of @fs's, short.
 pub(crate) fn devs_mask_to_text(out: &mut Printbuf, fs: &Fs, sb: &Sb, devs: &DevsMask) {
     for dev in devs.iter_ones() {
         if fs.dev_rcu(dev as u32, &read_lock()).is_some() {
@@ -614,15 +582,8 @@ pub(crate) fn devs_mask_to_text(out: &mut Printbuf, fs: &Fs, sb: &Sb, devs: &Dev
     }
 }
 
-// ── In memory: ca->mi, and what goes back ────────────────────────────────
-//
-// ca->mi is the superblock's member, decoded: written under sb_lock - set_mi()
-// takes the guard - and read without it, as C's readers always have, so a
-// reader can see a copy half made.
-
 impl Member {
-    /// As ca->mi has it - all but the failure domain, which takes the other
-    /// members to number.
+    /// All but the failure domain, which takes the other members to number.
     pub fn to_cpu(&self) -> MemberCpu {
         let nbuckets = self.nbuckets.get();
         let first_bucket = self.first_bucket.get();
@@ -648,9 +609,7 @@ impl Member {
     }
 }
 
-/// Member @dev's failure domain, as an id: one more than the first member
-/// with the same string, 0 for none. Only compared for equality, so it
-/// needn't be dense.
+/// Only compared for equality, so it needn't be dense.
 fn failure_domain_id(sb: &Sb, dev: u32, m: &Member) -> u16 {
     if m.failure_domain == FailureDomain::NONE {
         return 0;
@@ -660,9 +619,8 @@ fn failure_domain_id(sb: &Sb, dev: u32, m: &Member) -> u16 {
 }
 
 impl Fs {
-    /// The worst IO latency seen, reading or writing as @rw, of @devs, in
-    /// jiffies: to scale timeouts and "held too long" warnings so slow storage
-    /// doesn't trip them.
+    /// In jiffies: to scale timeouts and "held too long" warnings so slow
+    /// storage doesn't trip them.
     pub fn dev_latency_max(&self, devs: &DevsMask, rw: i32) -> usize {
         let rcu = read_lock();
         let ns = self.devs_rcu_in(devs.iter_ones(), &rcu)
@@ -673,10 +631,7 @@ impl Fs {
     }
 }
 
-// ── Device identity, recorded in the member ──────────────────────────────
-
-/// @dst, one of the member's fixed-size strings, made @src - NUL padded, cut
-/// to fit - unless @src is empty. Whether it changed.
+/// Unless @src is empty. Whether it changed.
 fn mi_update_str(dst: &mut [u8], src: &[c_char]) -> bool {
     let src = &src[..src.len().min(dst.len())];
     let n = src.iter().position(|&b| b == 0).unwrap_or(src.len());
@@ -693,8 +648,6 @@ fn mi_update_str(dst: &mut [u8], src: &[c_char]) -> bool {
     changed
 }
 
-/// Member @dev's name, model and serial made @id's, and its rotational
-/// flag if it's never been set. Whether anything changed.
 pub(crate) fn mi_field_upgrades(sb: &mut SbLockGuard<'_>, dev: u32, id: &DevIdentity) -> bool {
     let m = sb.fs_member_mut(dev);
     let mut dirty = false;
@@ -711,7 +664,6 @@ pub(crate) fn mi_field_upgrades(sb: &mut SbLockGuard<'_>, dev: u32, id: &DevIden
     dirty
 }
 
-/// Every online device's identity, recorded.
 pub fn fs_mi_field_upgrades(fs: &Fs) {
     for ca in fs.online_members() {
         /*
@@ -723,15 +675,6 @@ pub fn fs_mi_field_upgrades(fs: &Fs) {
     }
 }
 
-// ── Where btree nodes are: each member's bitmap ──────────────────────────
-//
-// So that if we ever have to scan for btree nodes to repair, we needn't scan
-// whole devices: a bit per 1 << btree_bitmap_shift sectors, 64 of them, set
-// for every range a btree node has been written to. The shift grows - the
-// bitmap coarsens - as nodes are written further out. gc rebuilds it into
-// ca->btree_allocated_bitmap_gc, and replaces it.
-
-/// The bits of a bitmap at @shift that cover sectors [@start, @end).
 fn bitmap_bits(start: u64, end: u64, shift: u8) -> u64 {
     (start >> shift..).take_while(|&bit| bit << shift < end).fold(0, |b, bit| b | 1 << bit)
 }
@@ -742,9 +685,6 @@ fn bitmap_coarsen(bitmap: u64, by: u32) -> u64 {
 }
 
 impl Dev {
-    /// Whether all of [@start, @start + @sectors) is marked in its member's
-    /// bitmap - and, @with_gc, in the one gc is rebuilding. members.h has
-    /// C's, an inline the allocator calls.
     pub(crate) fn btree_bitmap_marked_sectors(&self, start: u64, sectors: u32, with_gc: bool) -> bool {
         let shift = self.mi.get().btree_bitmap_shift;
         let end = start + u64::from(sectors);
@@ -757,8 +697,6 @@ impl Dev {
         self.mi.get().btree_allocated_bitmap & gc & want == want
     }
 
-    /// Whether any of [@start, @start + @sectors) is marked in its member's
-    /// bitmap.
     pub(crate) fn btree_bitmap_marked_sectors_any(&self, start: u64, sectors: u32) -> bool {
         let shift = self.mi.get().btree_bitmap_shift;
         let bitmap_end = 64u64 << shift;
@@ -771,15 +709,11 @@ impl Dev {
         self.mi.get().btree_allocated_bitmap & bitmap_bits(start, end, shift) != 0
     }
 
-    /// ca->btree_allocated_bitmap_gc made @v: written under sb_lock, @_sb,
-    /// and read without it, as ca->mi.
     fn set_btree_bitmap_gc(&self, _sb: &SbLockGuard<'_>, v: u64) {
         self.btree_allocated_bitmap_gc.set(v)
     }
 
-    /// [@start, @start + @sectors) marked in its member's bitmap, and in gc's
-    /// - the bitmap coarsened first if it doesn't reach that far. Whether the
-    /// member changed.
+    /// Whether the member changed.
     fn btree_bitmap_mark_sectors(&self, sb: &mut SbLockGuard<'_>, start: u64, sectors: u32) -> bool {
         let end = start + u64::from(sectors);
         let mut gc = self.btree_allocated_bitmap_gc.get();
@@ -810,8 +744,7 @@ impl Dev {
 }
 
 impl Fs {
-    /// Whether every device @k points to has its node marked - a device
-    /// that isn't there doesn't count against it.
+    /// A device that isn't there doesn't count against it.
     pub(crate) fn btree_bitmap_marked(&self, k: BkeySC<'_>, with_gc: bool) -> bool {
         let Some(k) = k.arm::<Ptrs>() else { return true };
         let rcu = read_lock();
@@ -820,8 +753,7 @@ impl Fs {
         marked
     }
 
-    /// @k's node marked on each device it points to. Whether a member
-    /// changed.
+    /// Whether a member changed.
     pub(crate) fn btree_bitmap_mark_locked(&self, sb: &mut SbLockGuard<'_>, k: BkeySC<'_>) -> bool {
         let Some(k) = k.arm::<Ptrs>() else { return false };
         let rcu = read_lock();
@@ -847,8 +779,6 @@ impl Fs {
         }
     }
 
-    /// The bitmaps rebuilt from the btree nodes there are: every interior
-    /// node's key, and each root's.
     fn btree_bitmap_gc(&self) -> Result<(), BchError> {
         let progress = &self.recovery.progress;
         progress.init_mask(self, c"btree_bitmap_gc", crate::Btrees::empty(), crate::Btrees::FULL);
@@ -909,8 +839,6 @@ impl Fs {
 
 recovery_pass!(btree_bitmap_gc => |fs: &Fs| fs.btree_bitmap_gc());
 
-/// Daily, while rw: btree_bitmap_gc scheduled - ratelimited - if a
-/// device's bitmap marks four times the sectors of its btree buckets.
 pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
     if passes::want_ratelimit(fs, RecoveryPass::btree_bitmap_gc, 1000) {
         return;
@@ -941,25 +869,11 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
     fs.maybe_schedule_btree_bitmap_gc.queue(Queue::system_long(), nsecs_to_jiffies(24 * 60 * 60 * NSEC_PER_SEC));
 }
 
-// ---------------------------------------------------------------------------
-// Devices - c->devs[], the filesystem's bch_devs, and what's known of each:
-// members.h's in-memory side.
-//
-// c->devs[] is RCU: a removed device's slot is cleared, and its bch_dev freed
-// only after a grace period. So a lookup without a ref - dev_rcu() - is good
-// for as long as the reader's ReadGuard; one that has to outlive it takes a
-// ref, Fs::dev_get().
-// ---------------------------------------------------------------------------
-
 impl Fs {
-    /// c->devs[@dev], for as long as @rcu's section. None past the
-    /// superblock's devices, or for a slot with no device.
     pub fn dev_rcu<'g>(&'g self, dev: u32, rcu: &'g ReadGuard) -> Option<&'g Dev> {
         self.devs.get(..self.nr_devices() as usize)?.get(dev as usize)?.read(rcu)
     }
 
-    /// Device @dev's name - "(none)" for MEMBER_INVALID, and for one
-    /// there isn't, its number.
     pub fn member_name_to_text(&self, out: &mut Printbuf, dev: u32) {
         if dev == MEMBER_INVALID {
             write!(out, "(none)");
@@ -972,49 +886,39 @@ impl Fs {
         }
     }
 
-    /// The filesystem's devices, for as long as @rcu's section:
-    /// for_each_member_device_rcu().
     pub fn devs_rcu<'g>(&'g self, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
         // nr_devices read each step, as C's: a device added meanwhile is seen
         (0..).take_while(move |&dev| dev < self.nr_devices())
             .filter_map(move |dev| self.dev_rcu(dev, rcu))
     }
 
-    /// Those of @devs - a mask's iter() - that there are:
-    /// for_each_member_device_rcu() with a mask.
     pub fn devs_rcu_in<'g>(&'g self, devs: impl Iterator<Item = usize> + 'g, rcu: &'g ReadGuard)
         -> impl Iterator<Item = &'g Dev>
     {
         devs.filter_map(move |dev| self.dev_rcu(dev as u32, rcu))
     }
 
-    /// The online devices: for_each_online_member_rcu().
     pub fn online_devs_rcu<'g>(&'g self, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
         self.devs_rcu_in(self.devs_online.iter_ones(), rcu)
     }
 
-    /// The devices the allocator writes to: for_each_rw_member_rcu().
     pub fn rw_devs_rcu<'g>(&'g self, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
         self.rw_devs_for_rcu(DataType::free, rcu)
     }
 
-    /// The devices the allocator writes @data_type to.
     pub fn rw_devs_for_rcu<'g>(&'g self, data_type: DataType, rcu: &'g ReadGuard) -> impl Iterator<Item = &'g Dev> {
         self.devs_rcu_in(self.allocator.rw_devs[data_type].iter_ones(), rcu)
     }
 
-    /// dev_missing_atomic(), and the error for it.
     fn dev_missing(&self, dev: u32) -> BchError {
         self.dev_missing_atomic(dev);
         self.err(Errcode::ENOENT_dev_not_found)
     }
 
-    /// Whether there's a device @dev.
     pub fn dev_exists(&self, dev: u32) -> bool {
         self.dev_rcu(dev, &read_lock()).is_some()
     }
 
-    /// A ref on device @dev, if there is one.
     pub fn dev_get(&self, dev: u32) -> Option<DevRef> {
         // in c->devs under the RCU lock: removal takes it out before it kills
         // ref_, whose count can't reach zero till a grace period after
@@ -1029,20 +933,16 @@ impl Fs {
         }
     }
 
-    /// The first device at index @dev or after, with a ref.
     pub fn next_dev(&self, dev: u32) -> Option<DevRef> {
         (dev..self.nr_devices()).find_map(|i| self.dev_get(i))
     }
 
-    /// dev_get(), a missing device reported.
     pub fn dev_tryget(&self, dev: u32) -> Result<DevRef, BchError> {
         self.dev_get(dev).ok_or_else(|| self.dev_missing(dev))
     }
 
-    /// dev_get() for a pointer of @k's. A missing device isn't an error: it's
-    /// reported against @k and check_allocations scheduled to repair it
-    /// (unless it's MEMBER_INVALID, which names none), and we carry on
-    /// without it. The error is scheduling's, e.g. restart_recovery.
+    /// A missing device is reported, not an error: the error is scheduling
+    /// the repair's, e.g. restart_recovery.
     pub fn dev_bkey_tryget(&self, k: BkeySC<'_>, dev: u32) -> Result<Option<DevRef>, BchError> {
         let ca = self.dev_get(dev);
         if ca.is_none() && dev != MEMBER_INVALID {
@@ -1051,17 +951,14 @@ impl Fs {
         Ok(ca)
     }
 
-    /// Whether @bucket is one of its device's.
     pub fn dev_bucket_exists(&self, bucket: Bpos) -> bool {
         self.dev_rcu(bucket.inode as u32, &read_lock()).is_some_and(|ca| ca.bucket_valid(bucket.offset))
     }
 
-    /// A ref on @bucket's device, if it's a device with that bucket:
     pub fn dev_bucket_tryget_noerror(&self, bucket: Bpos) -> Option<DevRef> {
         self.dev_get(bucket.inode as u32).filter(|ca| ca.bucket_valid(bucket.offset))
     }
 
-    /// dev_bucket_tryget_noerror(), a missing device or bucket reported:
     pub fn dev_bucket_tryget(&self, bucket: Bpos) -> Result<DevRef, BchError> {
         let ca = self.dev_tryget(bucket.inode as u32)?;
         if !ca.bucket_valid(bucket.offset) {
@@ -1071,8 +968,7 @@ impl Fs {
         Ok(ca)
     }
 
-    /// An io ref on device @dev, for reading or writing as R is - for writing
-    /// only if it's rw.
+    /// For writing, only if it's rw.
     pub fn dev_get_ioref<R: IoRefIdx>(&self, dev: u32) -> Option<DevIoRef<R>> {
         let rcu = read_lock();
         let ca = self.io_ref_tryget::<R>(self.dev_rcu(dev, &rcu)?)?;
@@ -1080,15 +976,10 @@ impl Fs {
         (R::RW == READ || ca.mi.get().state == MemberState::rw).then_some(ca)
     }
 
-    /// An io ref on @ca, one of ours found under RCU: the ref keeps the device
-    /// past the section, and the guard hands it out only while it's held.
     pub(crate) fn io_ref_tryget<R: IoRefIdx>(&self, ca: &Dev) -> Option<DevIoRef<R>> {
         R::count(ca).tryget()
     }
 
-    /// What @f makes of each device it doesn't skip: each step its own RCU
-    /// section, resuming after the device the last one stopped at, as
-    /// next_dev().
     fn walk<'f, T>(&'f self, mut f: impl FnMut(&Dev) -> Option<T> + 'f) -> impl Iterator<Item = T> + 'f {
         let mut next = 0;
         core::iter::from_fn(move || {
@@ -1100,14 +991,11 @@ impl Fs {
         })
     }
 
-    /// The filesystem's devices, a ref on each: for_each_member_device().
     pub fn members(&self) -> impl Iterator<Item = DevRef> + '_ {
         // as dev_get()'s
         self.walk(|ca| Some(unsafe { RefGuard::get(&ca.ref_) }))
     }
 
-    /// The devices in a state @state_ok takes, an io ref on each, put when
-    /// it's dropped: __for_each_online_member().
     pub fn io_members<R: IoRefIdx>(&self, state_ok: impl Fn(MemberState) -> bool + 'static)
                                    -> impl Iterator<Item = DevIoRef<R>> + '_ {
         self.walk(move |ca| {
@@ -1115,24 +1003,16 @@ impl Fs {
         })
     }
 
-    /// Every online device, an io ref for reading on each: for_each_online_member().
     pub fn online_members(&self) -> impl Iterator<Item = DevIoRef<DevReadRefKind>> + '_ {
         self.io_members::<DevReadRefKind>(|_| true)
     }
 
-    /// The rw devices, an io ref for writing on each: for_each_rw_member().
     pub fn rw_members(&self) -> impl Iterator<Item = DevIoRef<DevWriteRefKind>> + '_ {
         self.io_members::<DevWriteRefKind>(|s| s == MemberState::rw)
     }
 }
 
-// ── Missing devices and buckets, reported ────────────────────────────────
-
 impl Fs {
-    /// A pointer in @k to device @dev, which there isn't: said to @out,
-    /// counted as the fsck error it is, and check_allocations scheduled to
-    /// repair it - the error is scheduling's. Nothing for
-    /// MEMBER_INVALID, which names no device.
     pub fn dev_missing_bkey_msg(&self, k: BkeySC<'_>, dev: u32, out: &mut Printbuf) -> Result<(), BchError> {
         if dev == MEMBER_INVALID {
             return Ok(());
@@ -1147,14 +1027,12 @@ impl Fs {
                              RunRecoveryPassFlags::empty())
     }
 
-    /// dev_missing_bkey_msg(), logged.
     pub fn dev_missing_bkey(&self, k: BkeySC<'_>, dev: u32) -> Result<(), BchError> {
         self.dev_missing_bkey_msg(k, dev, &mut self.log().msg())
     }
 
-    /// A pointer to device @dev, which there isn't, from where there's no key
-    /// to show: logged, with a backtrace, as an inconsistency. Safe from
-    /// atomic context - in a NORECLAIM scope, nothing it allocates can sleep.
+    /// Safe from atomic context: in a NORECLAIM scope, nothing it allocates
+    /// can sleep.
     fn dev_missing_atomic(&self, dev: u32) {
         if dev == MEMBER_INVALID {
             return;
@@ -1170,41 +1048,28 @@ impl Fs {
 }
 
 impl Dev {
-    /// A pointer to bucket @bucket, which this device hasn't: an
-    /// inconsistency.
     pub fn bucket_missing(&self, bucket: u64) {
         fs_inconsistent!(self.fs(), "pointer to nonexistent bucket {bucket} on device {} (valid range {}-{})",
                          self, self.mi.get().first_bucket, self.mi.get().nbuckets);
     }
 }
 
-// ── References ───────────────────────────────────────────────────────────
-
-/// A ref on a device - ca->ref, which its removal drains before it's freed:
-/// it stays a member while this is held. Option<DevRef> has C's layout - a
-/// nullable bch_dev *, ref_ being its first field.
+/// Option<DevRef> has C's layout - a nullable bch_dev *, ref_ being its first
+/// field.
 pub type DevRef = RefGuard<Placed<PercpuRef, at!(Dev.ref_)>>;
 
-/// ca->ref_outer: keeps the bch_dev's memory alive and nothing else - its
-/// removal can complete while this is held. For contexts that block on
-/// state_lock, where a DevRef mustn't be held: recheck ca.removing under the
-/// lock before touching member state.
 pub type DevOuterRef = RefGuard<Placed<AtomicRef<()>, at!(Dev.ref_outer)>>;
 
-/// A ref on a device's kobject, as c->devs[] owns it: the last put frees it.
 pub type DevKobjRef = RefGuard<Placed<Kobject, at!(Dev.kobj)>>;
 
 #[cstruct_macros::incoherent]
 impl DevRef {
-    /// An outer ref on it: this ref holds ref_outer
-    /// above zero, removal draining ref_ first.
     pub fn outer_ref(&self) -> DevOuterRef {
+        // this ref holds ref_outer above zero: removal drains ref_ first
         unsafe { RefGuard::get(&self.ref_outer) }
     }
 }
 
-/// Which of a device's io refs: DevReadRefKind for io_ref_read,
-/// DevWriteRefKind for io_ref_write.
 pub trait IoRefIdx: 'static {
     const RW: usize;
     type Count: DevIoCount;
@@ -1242,13 +1107,10 @@ unsafe impl DevIoCount for <DevWriteRefKind as IoRefIdx>::Count {}
 
 #[cstruct_macros::incoherent]
 impl<C: DevIoCount> RefGuard<C> {
-    /// Its block device: open, as the ref is held.
     pub fn bdev(&self) -> &BlockDevice {
         unsafe { self.disk_sb.bdev.get().as_ref() }.expect("an io ref on a device with no block device")
     }
 
-    /// Its block device's name, model and serial, and whether it's
-    /// rotational, recorded in its member.
     pub fn mi_field_upgrades(&self) {
         let id = identity(self.bdev());
 
@@ -1260,7 +1122,6 @@ impl<C: DevIoCount> RefGuard<C> {
     }
 }
 
-/// @bdev's name, model and serial, and whether it's rotational.
 pub(crate) fn identity(bdev: &BlockDevice) -> DevIdentity {
     let mut id = zeroed::<DevIdentity>();
     read_identity(bdev, &mut id);
@@ -1296,14 +1157,12 @@ where
         assert!(!self.taken[usize::from(ca.dev_idx)], "device {} taken from a split twice", ca.dev_idx);
     }
 
-    /// @ca's, for as long as the split lives.
     pub(crate) fn take(&mut self, ca: &'g Dev) -> &'g mut <F::To as AsLockedBy>::G {
         self.check(ca);
         self.taken.set(ca.dev_idx.into(), true);
         unsafe { AsLockedBy::locked_by(F::get(ca)).protected_mut() }
     }
 
-    /// @ca's, for as long as this is borrowed.
     pub(crate) fn get_mut<'d>(&'d mut self, ca: &'d Dev) -> &'d mut <F::To as AsLockedBy>::G {
         self.check(ca);
         unsafe { AsLockedBy::locked_by(F::get(ca)).protected_mut() }
@@ -1320,14 +1179,12 @@ pub struct DevName([c_char; BDEVNAME_SIZE]);
 impl TearSafe for DevName {}
 
 impl DevName {
-    /// @s, up to a NUL in it, truncated to leave room for its own.
     pub fn new(s: &[u8]) -> Self {
         let mut n = Self([0; BDEVNAME_SIZE]);
         strscpy(&mut n.0, s);
         n
     }
 
-    /// Up to its NUL, or empty if it has none.
     pub fn as_cstr(&self) -> &CStr {
         cstr_in(&self.0)
     }
@@ -1351,11 +1208,8 @@ impl core::fmt::Display for DevName {
     }
 }
 
-/// An io ref on a device - for reading or writing, as R is: its block
-/// device is open while it's held.
 pub type DevIoRef<R> = RefGuard<<R as IoRefIdx>::Count>;
 
-/// A block IO's device, by its io ref: a read's, or a write's.
 pub enum BlockDev {
     Read(DevIoRef<DevReadRefKind>),
     Write(DevIoRef<DevWriteRefKind>),
@@ -1394,7 +1248,6 @@ impl core::ops::Deref for BlockDev {
 }
 
 impl Dev {
-    /// Its io ref count for @rw, READ or WRITE.
     pub fn io_ref(&self, rw: usize) -> &PercpuRef {
         match rw {
             READ  => &self.io_ref_read,
@@ -1411,7 +1264,6 @@ impl Dev {
 unsafe impl Sync for Dev {}
 
 impl Fs {
-    /// Whether device @dev has its block device open.
     pub fn dev_idx_is_online(&self, dev: u32) -> bool {
         self.devs_online.test(dev as usize)
     }
@@ -1420,7 +1272,6 @@ impl Fs {
         dev != MEMBER_INVALID && self.devs_rotational.test(dev as usize)
     }
 
-    /// Whether @dev is missing, or being evacuated.
     pub fn dev_bad_or_evacuating(&self, dev: u32, rcu: &ReadGuard) -> bool {
         self.dev_rcu(dev, rcu).is_none_or(|ca| {
             ca.mi.get().state == MemberState::evacuating
@@ -1429,18 +1280,14 @@ impl Fs {
 }
 
 impl Dev {
-    /// Its filesystem.
     pub fn fs(&self) -> &Fs {
         &self.fs
     }
 
-    /// ca->mi made @mi: see "In memory" above.
     fn set_mi(&self, _sb: &SbLockGuard<'_>, mi: MemberCpu) {
         self.mi.set(mi)
     }
 
-    /// Its IO errors, by kind: since the filesystem was made, and since they
-    /// were last reset.
     pub fn io_errors_to_text(&self, out: &mut Printbuf) {
         let m = sb_member(self.fs().sb_lock().sb(), self.dev_idx.into()).unwrap_or_else(zeroed);
         let errors = self.errors.map(|e| e.load(Relaxed) as u64);
@@ -1460,7 +1307,6 @@ impl Dev {
         }
     }
 
-    /// Start counting IO errors again from now, in the superblock.
     pub fn errors_reset(&self) {
         let fs = self.fs();
         let mut sb = fs.sb_lock();
@@ -1474,15 +1320,10 @@ impl Dev {
         fs.write_super(&mut sb);
     }
 
-    /// @sectors of IO of @data_type, reading or writing as @rw, counted in
-    /// io_done: this_cpu_add(ca->io_done->sectors[rw][data_type], sectors).
     pub fn io_done_add(&self, rw: usize, data_type: DataType, sectors: u64) {
         percpu_field!(self.io_done.get(), sectors[rw][data_type.0 as usize]).add(sectors);
     }
 
-    /// An IO of type @ty, submitted at @submit_time, completed: its latency -
-    /// unless it's a checksum check, which isn't IO - and a success, which
-    /// ends a run of write errors, or a failure, counted against the device.
     /// From any context, an endio's included.
     pub fn account_io_completion(&self, ty: MemberErrorType, submit_time: u64, success: bool) {
         if ty != MemberErrorType::checksum {
@@ -1492,7 +1333,6 @@ impl Dev {
         self.account_io_result(ty, success);
     }
 
-    /// latency_acct(), unless the build doesn't account latency.
     pub fn io_latency_acct(&self, submit_time: u64, rw: usize) {
         #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
         self.latency_acct(submit_time, rw);
@@ -1527,22 +1367,18 @@ impl Dev {
         }
     }
 
-    /// The latest IO's latency, for reads (READ) or writes (WRITE).
     pub fn cur_latency(&self, rw: usize) -> i64 {
         self.cur_latency[rw].load(Relaxed)
     }
 
-    /// The data types with data on it, by the superblock's replicas.
     pub fn has_data(&self) -> DataTypes {
         self.fs().sb_lock().sb().dev_has_data(self.dev_idx.into())
     }
 
-    /// Whether @b is one of its buckets: bucket_valid().
     pub fn bucket_valid(&self, b: u64) -> bool {
         b.wrapping_sub(self.mi.get().first_bucket.into()) < self.mi.get().nbuckets_minus_first
     }
 
-    /// The block device's name - sdX and the like - as it was a moment ago.
     pub fn name(&self) -> DevName {
         self.name.get()
     }
@@ -1552,23 +1388,19 @@ impl Dev {
         core::ptr::from_ref(self).cast_mut()
     }
 
-    /// Whether its block device is open for IO.
     pub fn is_online(&self) -> bool {
         !self.io_ref_read.is_zero()
     }
 
-    /// Whether the allocator writes to it.
     pub fn is_rw(&self) -> bool {
         self.fs.allocator.rw_devs[DataType::free][usize::from(self.dev_idx)]
     }
 
-    /// What a new copy written to it would be worth - nothing unless it's rw:
     pub fn rw_durability(&self) -> u32 {
         if self.is_rw() { self.mi.get().durability.into() } else { 0 }
     }
 }
 
-/// A device prints as its name, as C's messages name it.
 impl ToText for Dev {
     fn to_text(&self, out: &mut Printbuf) {
         out.write_bytes(self.name().to_bytes())
