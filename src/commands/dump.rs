@@ -467,7 +467,9 @@ fn get_sb_journal(fs: &Fs, ca: &Dev, entire_journal: bool, d: &mut DumpDev) {
     {
         let guard = fs.sb_lock();
         let sb = fs.dev_sb(&guard, ca).expect("an online device's superblock").sb();
-        let sb_bytes = sb.bytes() as u64;
+        // Not sb.bytes(): opening may have resized it in memory, and with
+        // nochanges the copies on disk are still their old length.
+        let slot_bytes = 512u64 << sb.layout.sb_max_size_bits;
 
         // Superblock layout
         range_add(&mut d.sb,
@@ -477,7 +479,7 @@ fn get_sb_journal(fs: &Fs, ca: &Dev, entire_journal: bool, d: &mut DumpDev) {
         // All superblock copies
         for i in 0..sb.layout.nr_superblocks as usize {
             let offset = sb.layout.sb_offset[i].get();
-            range_add(&mut d.sb, offset << 9, sb_bytes);
+            range_add(&mut d.sb, offset << 9, slot_bytes);
         }
     }
 
