@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A filesystem's capacity, which devices the allocator writes to, and the
-//! free space reservations are made against - background.c's and buckets.c's.
+//! free space reservations are made against.
 //!
 //! Capacity is what the rw devices with durability hold, less what's
 //! reserved: each device's reserved_sectors, which the allocator won't hand
@@ -110,8 +110,6 @@ pub struct FsCapacity {
 /// mark_lock's place, for what it covers to name.
 pub type MarkLockAt = crate::at!(FsCapacity.mark_lock);
 
-// ── Capacity ─────────────────────────────────────────────────────────────
-
 /// @ca's reserve, of @capacity: enough to refill every reserve from scratch,
 /// twice over - copygc spends its whole reserve in one go, then runs again
 /// against what that freed - or its share of the copygc reserve, by
@@ -205,8 +203,6 @@ impl Fs {
     }
 }
 
-// ── Devices the allocator writes to ──────────────────────────────────────
-
 /// @ca in or out of rw_devs[]: every rw device takes free; cached, the
 /// user data of a device of durability 0; the rest, what it allows, with
 /// durability.
@@ -273,8 +269,6 @@ impl StateLockWrite<'_> {
     }
 }
 
-// ── Usage ────────────────────────────────────────────────────────────────
-
 const RESERVE_FACTOR: u32 = 6;
 
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
@@ -311,7 +305,7 @@ impl Fs {
         // one sweep over the CPUs, for both
         let b = percpu_field!(self.capacity.pcpu.get(), counters).sum_nonnegative();
 
-        // a u64's, as C's: nothing keeps hidden below capacity
+        // wrapping: nothing keeps hidden below capacity
         let capacity = self.capacity.capacity.get().wrapping_sub(b.usage.hidden);
         let data     = b.usage.data + b.usage.btree;
         // outstanding reservations are counted by replicas; all of them
@@ -368,8 +362,6 @@ pub(crate) fn account_disk_usage_change(t: &TransAttempt<'_, '_>, res: Option<&D
             "disk usage increased {should_not_have_added} more than {res_sectors} sectors reserved"));
     }
 }
-
-// ── Placeable space ──────────────────────────────────────────────────────
 
 const REPLICAS_MAX: usize = crate::format::REPLICAS_MAX as usize;
 
@@ -663,8 +655,6 @@ impl Fs {
     }
 }
 
-// ── Disk reservations ────────────────────────────────────────────────────
-
 #[stable_enum(closed)]
 #[mask(ReservationFlags: u32)]
 #[repr(u32)]
@@ -677,7 +667,7 @@ pub enum ReservationFlag {
  * A reservation for space on disk. @sectors is physical - total disk space, not
  * the size of the data - and is charged to the online_reserved[] slot named by
  * @nr_replicas: charged sectors always have one, and changing it means moving
- * them, with disk_res_move_slot().
+ * them, with move_slot().
  *
  * Lent to a commit, which changes it through the transaction's pointer while
  * its holder has it shared - so its fields are Cells.
@@ -802,7 +792,7 @@ impl Fs {
     /// out before the placement could change.
     fn reservation_recompute(&self, placement: &PlacementMut, free: &mut FreeSpace) -> u64 {
         // A zero racing a CPU's take from its own cache can be lost: what
-        // that cache held is handed out twice, as it was with C's
+        // that cache held is handed out twice
         for caches in percpu_field!(self.capacity.pcpu.get(), sectors_available).each_cpu() {
             caches.iter().for_each(|c| c.set(0));
         }
@@ -1093,8 +1083,6 @@ impl<C: Deref<Target = Fs>> Drop for DiskReservation<C> {
         self.put();
     }
 }
-
-// ── Teardown ─────────────────────────────────────────────────────────────
 
 #[pinned_drop]
 impl PinnedDrop for FsCapacity {

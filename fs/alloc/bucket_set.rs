@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A request's buckets, as a set - foreground.c's: one per copy, added to
+//! A request's buckets, as a set: one per copy, added to
 //! req.ptrs until the request's durability is met.
 //!
 //! A write's are taken, in order, from what costs least: its write point's
@@ -131,7 +131,7 @@ impl Fs {
                 let rcu = read_lock();
                 let chosen = self.domain_exclude(req, &rcu);
 
-                // from the end, as C's: of equal keys, the last
+                // from the end: of equal keys, the last
                 a.partial(g).enumerate().rev()
                     .filter_map(|(i, ob)| {
                         if !req.want_bucket(ob) || !req.required_leaves_room(ob.id().dev().into()) {

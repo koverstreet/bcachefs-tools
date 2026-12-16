@@ -26,16 +26,14 @@
  * counter in the btree when the key is flushed by the write buffer (or journal
  * replay).
  *
- * To do a disk accounting update:
- * - initialize a disk_accounting_pos, to specify which counter is being update
- * - initialize counter deltas, as an array of 1-3 s64s
- * - call bch2_disk_accounting_mod()
+ * To do a disk accounting update, call accounting::add() with the counter's
+ * key type and its deltas, typed by it.
  *
  * This queues up the accounting update to be done at transaction commit time.
  * Underneath, it's a normal btree write buffer update.
  *
  * The transaction commit path is responsible for propagating updates to the in
- * memory counters, with bch2_accounting_mem_mod().
+ * memory counters, with accounting_mem::mem_add().
  *
  * The commit path also assigns every disk accounting update a unique version
  * number, based on the journal sequence number and offset within that journal
@@ -79,7 +77,7 @@ const BPOS_SIZE: usize = size_of::<Bpos>();
 
 /// A bpos is one integer in native byte order, and a disk_accounting_pos the
 /// same integer big-endian - so its first byte, the inode's top one, is the
-/// type: memcpy_swab() on little endian, a copy on big.
+/// type: reversed on little endian, a copy on big.
 fn memcpy_swab_le(dst: &mut [u8], src: &[u8]) {
     dst.copy_from_slice(src);
     if cfg!(target_endian = "little") {

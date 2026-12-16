@@ -1,5 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! Buckets: a device's space in bucket-size units, and the references keys
+//! hold on them.
+//!
+//! A pointer names its bucket's generation: 8 bits, bumped when the bucket
+//! is invalidated, compared wrapping (gen_cmp()). A pointer whose bucket has
+//! moved on is stale - normal for a cached pointer, corruption for a dirty
+//! one. The extent trigger counts each pointer's sectors in its bucket's
+//! alloc key - stripe, dirty or cached - checking the pointer against the
+//! bucket's gen and data type as it does (bucket_ref_update()). One that
+//! doesn't fit is check_allocations' to repair: inserting it is an
+//! inconsistency, overwriting it isn't, so deletion always works.
+//!
+//! Triggers run transactionally, into the alloc btree and accounting, or
+//! under gc, into gc's copy of every bucket. Each (snapshot, btree)'s keys
+//! are counted for snapshot deletion, which checks a node is empty before
+//! splicing it out: extents and reservations count their own, with their
+//! sectors; every other type through trigger_snapshot_nr_keys(), but
+//! whiteouts, which iteration - and so snapshot deletion - skips.
+//!
+//! Superblock and journal buckets are marked by setting their alloc keys,
+//! so marking again is a no-op; gc's copy is added to, once.
+//!
+//! A device's bucket gens, in memory, are atomics under RCU: the allocator
+//! and the read path check pointers against them without a lock.
 
 use core::convert::Infallible;
 use core::pin::Pin;
@@ -22,6 +46,7 @@ use crate::data::extents_format::{Extent, ExtentPtr, Reservation};
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, Ptrs};
 use crate::data::reconcile::needs_reconcile::extent_trigger_set_needs_reconcile;
 use crate::data::reconcile::trigger::trigger_extent_reconcile;
+use crate::data_structures::array_vec::ArrayVec;
 use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_PTRS_MAX, BkeyType, Bpos, Btree, CompressionType, DataType,
@@ -34,14 +59,12 @@ use crate::opts::data_type_str;
 use crate::os::{kernel::unlikely, percpu::{Counters, PerCpu}};
 use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
-use crate::util::{rcu::{read_lock, RcuArray, RcuArrayWriter, ReadGuard}, Printbuf, ToText};
+use crate::util::{rcu::{read_lock, RcuArray, ReadGuard}, Printbuf, ToText};
 use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
 
-/* A device position as a 32.32 fixed point fraction of its size: see
- * bch_dev::offset_to_frac() */
-pub const DEV_POS_FRAC_BITS: u32 = 32;
+const DEV_POS_FRAC_BITS: u32 = 32;
 
 /// A bucket's gc state, in memory: fsck has one for every bucket on every
 /// device, so it's 16 bytes, the lock one of them.
@@ -72,16 +95,12 @@ nest! {
     }
 }
 
-/// The header of a device's bucket generations: C's bucket_gens fields
-/// between nbuckets and b[].
 #[derive(MaybeZeroable)]
 pub struct BucketGensHead {
     pub first_bucket: u16,
     pub nbuckets_minus_first: usize,
 }
 
-/// ca->bucket_gens: a device's bucket generations, published under RCU -
-/// atomics, written in place with readers looking.
 pub type BucketGensArray = RcuArray<AtomicU8, BucketGensHead>;
 
 /* Only info on bucket countns: */
@@ -132,23 +151,17 @@ impl FsUsageBase {
     }
 }
 
-// ── Bucket addressing ────────────────────────────────────────────────────
-
-/// A device's sectors as its buckets: alloc/buckets.h's inlines.
 impl Dev {
-    /// sector_to_bucket().
     pub fn sector_to_bucket(&self, s: u64) -> u64 {
         s / u64::from(self.mi.get().bucket_size)
     }
 
-    /// bucket_to_sector().
     pub fn bucket_to_sector(&self, b: u64) -> u64 {
         b * u64::from(self.mi.get().bucket_size)
     }
 
-    /// Whether it counts toward c->capacity: rw, with durability -
-    /// buckets.h's dev_has_capacity(). Whatever divides capacity up per
-    /// device must agree on which do.
+    /// Whether it counts toward c->capacity: rw, with durability. Whatever
+    /// divides capacity up per device must agree on which do.
     pub fn has_capacity(&self) -> bool {
         self.rw_durability() != 0
     }
@@ -178,25 +191,19 @@ impl Dev {
             self.with_journal_ring(|r| r.owns(b))
     }
 
-    /// The bucket sector @s is in, and how far into it:
-    /// sector_to_bucket_and_offset().
     pub fn sector_to_bucket_and_offset(&self, s: u64) -> (u64, u32) {
         let size = u64::from(self.mi.get().bucket_size);
         (s / size, (s % size) as u32)
     }
 
-    /// Its bucket size, in bytes.
     pub fn bucket_bytes(&self) -> u64 {
         self.bucket_to_sector(1) << 9
     }
 
-    /// The bucket @ptr points into: PTR_BUCKET_NR().
     pub fn ptr_bucket(&self, ptr: &ExtentPtr) -> u64 {
         self.sector_to_bucket(ptr.offset())
     }
 
-    /// The bucket @ptr points into, as an alloc btree position:
-    /// PTR_BUCKET_POS().
     pub fn ptr_bucket_pos(&self, ptr: &ExtentPtr) -> Bpos {
         pos(ptr.dev().into(), self.ptr_bucket(ptr))
     }
@@ -209,19 +216,40 @@ impl Dev {
         ((u128::from(offset) << DEV_POS_FRAC_BITS) / size) as u64
     }
 
-    /// offset_to_frac()'s inverse: dev_frac_to_offset().
     pub fn frac_to_offset(&self, frac: u64) -> u64 {
         let size = u128::from(self.bucket_to_sector(self.mi.get().nbuckets));
         ((u128::from(frac) * size) >> DEV_POS_FRAC_BITS) as u64
     }
-}
 
-// ── GC buckets ───────────────────────────────────────────────────────────
-
-impl Dev {
-    /// Bucket @b's gc state, if it's one of the device's: gc_bucket().
     pub fn gc_bucket(&self, b: u64) -> Option<&Bucket> {
         self.bucket_valid(b).then(|| self.buckets_gc.get(b as usize)).flatten()
+    }
+}
+
+/// The fields a gc bucket shares with its alloc key.
+impl BucketData {
+    /// Into @a, the rest of @a as it was.
+    pub fn to_alloc(self, a: &mut AllocV4) {
+        a.generation     = self.generation;
+        a.data_type.set(self.data_type());
+        a.stripe_sectors = self.stripe_sectors;
+        a.dirty_sectors  = self.dirty_sectors;
+        a.cached_sectors = self.cached_sectors;
+    }
+
+    /// As an alloc key, the rest zeroed.
+    pub fn alloc(self) -> AllocV4 {
+        let mut a = AllocV4::default();
+        self.to_alloc(&mut a);
+        a
+    }
+
+    pub fn set_alloc(&mut self, a: &AllocV4) {
+        self.generation     = a.generation;
+        self.set_data_type(a.data_type());
+        self.stripe_sectors = a.stripe_sectors;
+        self.dirty_sectors  = a.dirty_sectors;
+        self.cached_sectors = a.cached_sectors;
     }
 }
 
@@ -241,51 +269,17 @@ impl TransAttempt<'_, '_> {
         };
         self.alloc_key_to_dev_counters(ca, &old, &new, flags)
     }
-}
 
-/// The fields a gc bucket shares with its alloc key.
-impl BucketData {
-    /// Into @a, the rest of @a as it was: __bucket_m_to_alloc().
-    pub fn to_alloc(self, a: &mut AllocV4) {
-        a.generation     = self.generation;
-        a.data_type.set(self.data_type());
-        a.stripe_sectors = self.stripe_sectors;
-        a.dirty_sectors  = self.dirty_sectors;
-        a.cached_sectors = self.cached_sectors;
-    }
-
-    /// As an alloc key, the rest zeroed: bucket_m_to_alloc().
-    pub fn alloc(self) -> AllocV4 {
-        let mut a = AllocV4::default();
-        self.to_alloc(&mut a);
-        a
-    }
-
-    /// From @a: alloc_to_bucket().
-    pub fn set_alloc(&mut self, a: &AllocV4) {
-        self.generation     = a.generation;
-        self.set_data_type(a.data_type());
-        self.stripe_sectors = a.stripe_sectors;
-        self.dirty_sectors  = a.dirty_sectors;
-        self.cached_sectors = a.cached_sectors;
-    }
-}
-
-// ── Bucket references ────────────────────────────────────────────────────
-
-impl TransAttempt<'_, '_> {
     /// Add @sectors - negative for a pointer going away - to @counter of @a,
-    /// the alloc key of the bucket @ptr points into, checking the pointer
-    /// against the bucket. A pointer that doesn't fit is fsck's to repair: an
-    /// error on insert, and ignored on overwrite, so deletion works; a stale
-    /// cached pointer is cached_ptr_stale. A data type mismatch let through
-    /// leaves the bucket `multiple`.
+    /// the alloc key of the bucket @ptr points into. A stale cached pointer
+    /// is cached_ptr_stale; a data type mismatch let through leaves the
+    /// bucket `multiple`.
     #[allow(clippy::too_many_arguments)]
     pub fn bucket_ref_update(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr, ptr_data_type: DataType, sectors: i64,
                              a: &mut AllocV4, counter: fn(&mut AllocV4) -> &mut u32) -> Result<(), BchError> {
         assert!(sectors != 0);
 
-        // as C's: a negative @sectors past the count wraps, and is past U32_MAX
+        // a negative @sectors past the count wraps, past U32_MAX
         let new = u64::from(*counter(a)).wrapping_add(sectors as u64);
         if a.generation != ptr.generation() ||
            a.data_type().mismatches(ptr_data_type) ||
@@ -359,10 +353,8 @@ impl TransAttempt<'_, '_> {
         Ok(())
     }
 
-    /// A pointer that doesn't fit its bucket: @msg, counted as fsck error
-    /// @err, and check_allocations scheduled to fix it. Inserting it - @fatal
-    /// - is an inconsistency; overwriting it isn't an error at all, so
-    /// deletion works.
+    /// @msg, counted as fsck error @err, and check_allocations scheduled to
+    /// fix it; @fatal, an inconsistency too.
     fn bucket_ref_update_err(&self, k: BkeySC<'_>, fatal: bool, err: SbErrorId, msg: &dyn ToText)
         -> Result<(), BchError>
     {
@@ -390,12 +382,9 @@ impl TransAttempt<'_, '_> {
     }
 }
 
-
-// ── Triggers ─────────────────────────────────────────────────────────────
-
 /// A pointer's sectors added to its bucket's alloc key @a - the stripe, dirty
 /// or cached count, as the pointer is - and on insert, the bucket's data type
-/// set from it: __mark_pointer().
+/// set from it.
 fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
                 sectors: i64, a: &mut AllocV4) -> Result<(), BchError> {
     let counter: fn(&mut AllocV4) -> &mut u32 =
@@ -414,8 +403,7 @@ fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtr
 /// and check_allocations scheduled - an error only if scheduling it is.
 #[cold]
 fn trigger_pointer_dev_missing(fs: &Fs, k: BkeySC<'_>, dev: u32, insert: bool) -> Result<(), BchError> {
-    // C's: thrown, so counted and traced, then overwritten by what the
-    // message returns
+    // thrown to be counted and traced; what's returned is the message's
     if insert {
         let _ = fs.err(Errcode::trigger_pointer);
     }
@@ -505,7 +493,6 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
     let (idx, block) = (p.ec.idx(), p.ec.block());
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
-        // the stripe, queued as its update: bkey_get_mut()
         let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx),
                                       BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
         // gone, or not this extent's: either way, not part of the stripe
@@ -517,7 +504,6 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
         let mut s = t.bkey_make_mut_noupdate(s)?;
 
         s.v().csum_type_check(fs)?;
-        // wrapping to a u16, as C's
         let n = &mut s.v_mut().blockcounts_mut().expect("a checksum type this version knows")[usize::from(block)];
         n.set((i64::from(n.get()) + sectors) as u16);
 
@@ -539,7 +525,6 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
                 return mark_stripe_ptr_no_match(t, k, idx);
             }
 
-            // as C's, wrapping to the u16
             let b = &mut m.block_sectors[usize::from(block)];
             *b = (i64::from(*b) + sectors) as u16;
 
@@ -553,7 +538,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
 
 /// One key's part of the extent trigger, going in or out by @flags: each
 /// pointer's bucket and stripe, then the key's accounting - replicas,
-/// compression, its snapshot's, and its btree's or inode's: __trigger_extent().
+/// compression, its snapshot's, and its btree's or inode's.
 fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>,
                       flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
@@ -563,8 +548,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
     let data_type = if k.is::<BtreePtrs>() { DataType::btree } else { DataType::user };
 
     let mut replicas_sectors = 0i64;
-    let mut devs = [0u8; BKEY_PTRS_MAX as usize];
-    let mut nr_devs = 0;
+    let mut devs = ArrayVec::<u8, { BKEY_PTRS_MAX as usize }>::new();
     let mut nr_required = 1;
 
     // for each run of pointers of one compression type
@@ -591,8 +575,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
             mod_dev_cached_sectors(t, p.ptr.dev().into(), disk_sectors, gc)?;
         } else if !p.has_ec {
             replicas_sectors += disk_sectors;
-            devs[nr_devs] = p.ptr.dev();
-            nr_devs += 1;
+            devs.push(p.ptr.dev());
         } else {
             trigger_stripe_ptr(t, k.into(), p, data_type, disk_sectors, flags)?;
             // with an erasure coded pointer, its other dirty pointers aren't
@@ -611,8 +594,8 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
         }
     }
 
-    if nr_devs != 0 {
-        accounting::add_at(t, &replicas_acct(data_type, nr_required, &devs[..nr_devs]), &[replicas_sectors], gc)?;
+    if !devs.is_empty() {
+        accounting::add_at(t, &replicas_acct(data_type, nr_required, &devs), &[replicas_sectors], gc)?;
     }
 
     // an extent counts its own key here, not by trigger_snapshot_nr_keys(),
@@ -677,8 +660,7 @@ pub(crate) static EXTENT: Trigger = Trigger(trigger_extent);
 /// A reservation's sectors, by replica count - and in a snapshot, its key,
 /// and the sectors it reserves at all its replicas: reservations carry no
 /// pointers, so the snapshot's sectors, summed from extents' pointers, never
-/// had them. Its key counted here, with them, as an extent's is, not by
-/// trigger_snapshot_nr_keys().
+/// had them.
 fn trigger_reservation(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if !op.flags.intersects(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::GC) {
         return Ok(());
@@ -704,9 +686,6 @@ fn trigger_reservation(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Resu
 
 pub(crate) static RESERVATION: Trigger = Trigger(|t, op| trigger_reservation(t, op));
 
-/// Whether @k counts in its snapshot's keys: not a whiteout - iteration skips
-/// those, so snapshot deletion never sees them - nor an extent or a
-/// reservation, which count themselves.
 fn snapshot_key_counted(k: BkeySC<'_>) -> bool {
     k.k.p.snapshot != 0 &&
         !k.k.key_type().is_extent_whiteout() &&
@@ -714,11 +693,10 @@ fn snapshot_key_counted(k: BkeySC<'_>) -> bool {
         !k.is::<Reservation>()
 }
 
-/// Each (snapshot, btree)'s leaf keys and their bytes, so snapshot deletion
-/// can check a node is empty before splicing it out: the delta from @op's old
-/// key to its new - the transactional dispatch passes a deleted key for the
-/// side not running, the gc and mem dispatch both real keys at once. Not in
-/// the atomic phase, which only applies deltas already staged.
+/// The delta from @op's old key to its new - the transactional dispatch
+/// passes a deleted key for the side not running, the gc and mem dispatch
+/// both real keys at once. Not in the atomic phase, which only applies deltas
+/// already staged.
 pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.level != 0 || op.flags.contains(UpdateTriggerFlags::ATOMIC) {
         return Ok(());
@@ -733,16 +711,11 @@ pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<
         return Ok(());
     }
 
-    // extents and reservations count sectors
     accounting::add(t, accounting::Snapshot { id: op.new.k().p.snapshot, btree: op.btree },
                     accounting::SnapshotCounters { keys: nr, key_bytes: bytes, sectors: 0 },
                     op.flags.contains(UpdateTriggerFlags::GC))
 }
 
-// ── Metadata buckets ─────────────────────────────────────────────────────
-
-/// Bucket @b of @ca as @sectors of @data_type in its alloc key - set, not
-/// added to, so marking again is a no-op.
 fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64,
                                   data_type: DataType, sectors: u32) -> Result<(), BchError> {
     let fs = t.fs();
@@ -771,8 +744,6 @@ fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64,
     Ok(())
 }
 
-/// trans_mark_metadata_bucket_key(), in gc's copy - which adds: gc counts
-/// each bucket's metadata once.
 fn mark_metadata_bucket_gc(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64, data_type: DataType,
                            sectors: u32, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
@@ -803,10 +774,7 @@ fn mark_metadata_bucket_gc(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64, data_type
     })
 }
 
-/// Bucket @b of @ca holds @sectors of metadata - superblock, journal, or free
-/// to unmark it: in its alloc key, committed, or in gc's copy. The gc side
-/// runs in an attempt of its own; it's only reached on a transaction made for
-/// it.
+/// @data_type free unmarks it.
 pub fn trans_mark_metadata_bucket(trans: &TransGuard<'_>, ca: &Dev, b: u64, data_type: DataType,
                                   sectors: u32, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     assert!(matches!(data_type, DataType::free | DataType::sb | DataType::journal),
@@ -827,8 +795,8 @@ pub fn trans_mark_metadata_bucket(trans: &TransGuard<'_>, ca: &Dev, b: u64, data
     }
 }
 
-/// @range's sectors on @ca, metadata of @data_type, into @bucket - a bucket
-/// and its count so far - marking the bucket when the range moves past it:
+/// Into @bucket, a bucket and its sectors so far, marked when @range moves
+/// past it.
 fn trans_mark_metadata_sectors(trans: &TransGuard<'_>, ca: &Dev, range: core::ops::Range<u64>,
                                data_type: DataType, bucket: &mut (u64, u32),
                                flags: UpdateTriggerFlags) -> Result<(), BchError> {
@@ -851,8 +819,6 @@ fn trans_mark_metadata_sectors(trans: &TransGuard<'_>, ca: &Dev, range: core::op
     }
 }
 
-/// @ca's superblocks' buckets - the first's, from sector 0 - and its journal
-/// buckets.
 fn trans_mark_dev_sb_in(trans: &TransGuard<'_>, ca: &Dev, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
@@ -884,15 +850,11 @@ fn trans_mark_dev_sb_in(trans: &TransGuard<'_>, ca: &Dev, flags: UpdateTriggerFl
 }
 
 impl Fs {
-    /// Device @ca's superblock and journal buckets marked as theirs, in the
-    /// alloc btree - or gc's copy, with gc.
     pub fn trans_mark_dev_sb(&self, ca: &Dev, flags: UpdateTriggerFlags) -> Result<(), BchError> {
         let trans = btree_trans!(self);
         self.log().err_fn(trans_mark_dev_sb_in(&trans, ca, flags))
     }
 
-    /// trans_mark_dev_sb() of every online device - each initialized first,
-    /// if it wasn't.
     pub fn trans_mark_dev_sbs(&self, flags: UpdateTriggerFlags) -> Result<(), BchError> {
         for ca in self.online_members() {
             // marked again, even if it was: harmless if not needed, and a
@@ -902,15 +864,7 @@ impl Fs {
         }
         Ok(())
     }
-}
 
-crate::recovery_pass!(trans_mark_dev_sbs => |fs: &Fs| fs.trans_mark_dev_sbs(UpdateTriggerFlags::TRANSACTIONAL));
-
-// ── Startup and shutdown ─────────────────────────────────────────────────
-
-impl Fs {
-    /// Every device's buckets_nouse, a zeroed bit per bucket: for migrate, to
-    /// mark the space it can't use.
     pub fn buckets_nouse_alloc(&self) -> Result<(), BchError> {
         let state = self.state_lock_write();
         for ca in self.members() {
@@ -924,20 +878,15 @@ impl Fs {
     }
 }
 
+crate::recovery_pass!(trans_mark_dev_sbs => |fs: &Fs| fs.trans_mark_dev_sbs(UpdateTriggerFlags::TRANSACTIONAL));
+
 impl Dev {
     /// Its buckets' generations at @nbuckets - as many of the old copied as
     /// both have - and its bucket bitmaps with them; nothing changed on
     /// failure.
     pub fn buckets_resize(&self, state: &StateLockWrite<'_>, nbuckets: u64) -> Result<(), BchError> {
-        self.buckets_resize_writer(state.writer_of(&self.bucket_gens), nbuckets)
-    }
-
-    /// buckets_resize()'s, by @gens, bucket_gens' writer: under state_lock,
-    /// or through the only reference to the device.
-    fn buckets_resize_writer(&self, gens: &RcuArrayWriter<AtomicU8, BucketGensHead>, nbuckets: u64)
-        -> Result<(), BchError>
-    {
         let fs = self.fs();
+        let gens = state.writer_of(&self.bucket_gens);
         if gens.read_head(&read_lock()).is_some() && self.buckets_nouse.with(|w| !w.is_empty()) {
             return fs.throw(Errcode::no_resize_with_buckets_nouse);
         }
@@ -955,7 +904,6 @@ impl Dev {
         }).or_else(|_| fs.throw(Errcode::ENOMEM_bucket_gens))?
     }
 
-    /// Its usage counters and bucket generations, as it's set up:
     pub fn buckets_alloc(self: Pin<&mut Self>) -> Result<(), BchError> {
         let this = self.project();
         match PerCpu::alloc() {
@@ -975,11 +923,7 @@ impl Dev {
         }
         Ok(())
     }
-}
 
-// ── Usage ────────────────────────────────────────────────────────────────
-
-impl Dev {
     /// Its buckets by data type, every CPU's count summed - not under any
     /// lock, so only near enough.
     pub fn usage_read_fast(&self) -> DevUsage {
@@ -988,12 +932,11 @@ impl Dev {
         u
     }
 
-    /// usage_read_fast(), into @u: the allocator's, into its request.
-    // not inlined, and not returned: either way it's made in the allocator's frame, and copied
+    /// The allocator's: only the bucket counts, a third of each CPU's usage,
+    /// in one sweep - into @u, neither returned nor inlined, as either way
+    /// it's made in the allocator's frame and copied.
     #[inline(never)]
     pub fn usage_read_fast_into(&self, u: &mut DevUsage) {
-        // The allocator's: one sweep over the CPUs, reading only the bucket
-        // counts, a third of each CPU's usage
         *u = DevUsage::default();
         for cpu in self.usage.get().cpus() {
             for (i, b) in u.buckets.iter_mut().enumerate() {
@@ -1003,8 +946,7 @@ impl Dev {
         u.clamp_nonnegative();
     }
 
-    /// Its fragmented sectors by data type, as usage_read_fast(): copygc's,
-    /// another third of each CPU's usage
+    /// Copygc's: another third of each CPU's usage.
     pub fn fragmented_read_fast(&self) -> [u64; DataType::NR as usize] {
         let mut f = [0u64; DataType::NR as usize];
         for cpu in self.usage.get().cpus() {
@@ -1016,12 +958,10 @@ impl Dev {
         f
     }
 
-    /// All of its usage into @u, as usage_read_fast_into().
     pub fn usage_full_read_fast_into(&self, u: &mut DevUsageFull) {
         self.usage.sum_nonnegative_into(u)
     }
 
-    /// @usage, of this device, as a table.
     pub fn usage_to_text(&self, out: &mut Printbuf, usage: &DevUsageFull) {
         if out.nr_tabstops() < 5 {
             out.tabstops_reset();
@@ -1037,37 +977,8 @@ impl Dev {
         }
         write!(out, "capacity\t{}\r\n", self.mi.get().nbuckets);
     }
-}
 
-/// The bucket @v encodes - device in the top 16 bits, bucket in the low 48 -
-/// as the lru btree's targets and need_discard's positions do:
-/// u64_to_bucket().
-pub fn u64_to_bucket(v: u64) -> Bpos {
-    pos(v >> 48, v & ((1 << 48) - 1))
-}
-
-/// u64_to_bucket()'s inverse: bucket_to_u64().
-pub fn bucket_to_u64(bucket: Bpos) -> u64 {
-    bucket.inode << 48 | (bucket.offset & ((1 << 48) - 1))
-}
-
-// ── Bucket generations ───────────────────────────────────────────────────
-
-/// How far generation @a is past @b - negative if it's before - wrapping, as
-/// gens do: gen_cmp().
-pub fn gen_cmp(a: u8, b: u8) -> i8 {
-    a.wrapping_sub(b) as i8
-}
-
-/// gen_cmp(), or 0 if @a isn't past @b: gen_after().
-pub fn gen_after(a: u8, b: u8) -> u8 {
-    gen_cmp(a, b).max(0) as u8
-}
-
-/// A device's bucket generations, under RCU: alloc/buckets.h's.
-impl Dev {
-    /// Where bucket @b's generation is, for as long as @rcu's section - None
-    /// if it isn't one of the device's: bucket_gen().
+    /// None if @b isn't one of the device's.
     pub fn bucket_gen_ref<'a>(&'a self, b: u64, rcu: &'a ReadGuard) -> Option<&'a AtomicU8> {
         let (h, gens) = self.bucket_gens.read_head(rcu)?;
         (b.wrapping_sub(h.first_bucket.into()) < h.nbuckets_minus_first as u64)
@@ -1075,20 +986,38 @@ impl Dev {
             .flatten()
     }
 
-    /// Bucket @b's generation: bucket_gen_get_rcu().
     pub fn bucket_gen(&self, b: u64, rcu: &ReadGuard) -> Option<u8> {
         self.bucket_gen_ref(b, rcu).map(|g| g.load(Ordering::Relaxed))
     }
 
     /// How many generations @ptr's bucket has moved on from it - None for a
-    /// bucket the device doesn't have: dev_ptr_stale_rcu(), which is -1 there.
+    /// bucket the device doesn't have.
     pub fn ptr_stale(&self, ptr: &ExtentPtr, rcu: &ReadGuard) -> Option<u8> {
         Some(gen_after(self.bucket_gen(self.ptr_bucket(ptr), rcu)?, ptr.generation()))
     }
 
-    /// Whether @ptr's bucket has moved on from it, or isn't the device's:
-    /// dev_ptr_stale().
+    /// Whether @ptr's bucket has moved on from it, or isn't the device's.
     pub fn dev_ptr_stale(&self, ptr: &ExtentPtr, rcu: &ReadGuard) -> bool {
         self.ptr_stale(ptr, rcu) != Some(0)
     }
+}
+
+/// The bucket @v encodes - device in the top 16 bits, bucket in the low 48 -
+/// as the lru btree's targets and need_discard's positions do.
+pub fn u64_to_bucket(v: u64) -> Bpos {
+    pos(v >> 48, v & ((1 << 48) - 1))
+}
+
+pub fn bucket_to_u64(bucket: Bpos) -> u64 {
+    bucket.inode << 48 | (bucket.offset & ((1 << 48) - 1))
+}
+
+/// How far generation @a is past @b - negative if it's before.
+pub fn gen_cmp(a: u8, b: u8) -> i8 {
+    a.wrapping_sub(b) as i8
+}
+
+/// 0 if @a isn't past @b.
+pub fn gen_after(a: u8, b: u8) -> u8 {
+    gen_cmp(a, b).max(0) as u8
 }

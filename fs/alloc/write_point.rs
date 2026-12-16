@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Write points - foreground.c's: what a write allocates its sectors from,
-//! and how it finds one.
+//! Write points: what a write allocates its sectors from, and how it finds
+//! one.
 //!
 //! A write point holds open buckets, one per copy, that writes append to:
 //! with what a write allocating from it uses, WritePointLocked, under its
@@ -44,7 +44,7 @@ pub const WRITE_POINT_HASH_NR: u32 = 32;
 pub const WRITE_POINT_MAX: u32 = 32;
 
 /// A write point's index in c->allocator.write_points, plus one: a link in
-/// the write point hash, which C has as a u8, 0 for none.
+/// the write point hash: a u8, 0 for none.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, NonZeroWord, NonZeroPlain)]
 pub struct WritePointIdx(core::num::NonZero<u8>);
@@ -118,8 +118,7 @@ pub struct WritePointSpecifier {
 }
 
 /// The write points in use, of write_points[], and their hash, by the
-/// specifier each was last used for: read without write_points_hash_lock
-/// - write_point.rs.
+/// specifier each was last used for: read without write_points_hash_lock.
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct WritePointsHash {
@@ -162,8 +161,6 @@ impl WritePointSpecifier {
         }
     }
 }
-
-// ── The hash ─────────────────────────────────────────────────────────────
 
 impl FsAllocator {
     fn wp_hash_slot(write_point: usize) -> usize {
@@ -210,8 +207,6 @@ impl FsAllocator {
         }
     }
 }
-
-// ── Finding one ──────────────────────────────────────────────────────────
 
 impl Fs {
     /// Whether the write points in use strand more than 1/@factor of the
@@ -320,8 +315,6 @@ impl Fs {
     }
 }
 
-// ── Stopping ─────────────────────────────────────────────────────────────
-
 impl Fs {
     /// @wp's buckets that go - see open_bucket_should_drop() - put.
     fn writepoint_stop(&self, wp: &WritePoint, ca: Option<&Dev>, ec: bool) {
@@ -347,8 +340,6 @@ impl Fs {
         stripe_heads_stop(self, ca);
     }
 }
-
-// ── Starting ─────────────────────────────────────────────────────────────
 
 impl Fs {
     /// Every write point: the hashed ones, and copygc's, reconcile's and the
@@ -388,8 +379,6 @@ impl Fs {
     }
 }
 
-// ── Debug ────────────────────────────────────────────────────────────────
-
 impl Fs {
     #[cold]
     fn write_point_to_text(&self, out: &mut Printbuf, wp: &WritePoint) {
@@ -413,7 +402,7 @@ impl Fs {
         write!(out, "Copygc write point\n");
         self.write_point_to_text(out, &self.copygc.write_point);
 
-        write!(out, "Rebalance write point\n");
+        write!(out, "Reconcile write point\n");
         self.write_point_to_text(out, &a.reconcile_write_point);
 
         write!(out, "Btree write point\n");

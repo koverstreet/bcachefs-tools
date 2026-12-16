@@ -54,7 +54,6 @@
  * subsystem, keeping internal IO from mixing with user data.
  */
 
-use core::convert::Infallible;
 use core::ops::Deref;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
@@ -157,28 +156,6 @@ impl OpenBucketIdxRef {
     }
 }
 
-// The OpenBucketIdxRef we want is linear (util/linear.rs) too: not dropped,
-// only consumed, into an OpenBucket with the filesystem. Then every holder of
-// one - a write point's list, the partial list, a btree update, a stripe's
-// blocks - is checked for leaks.
-//
-//     #[repr(transparent)]
-//     #[derive(PartialEq, Eq, Debug, Linear)]
-//     pub struct OpenBucketIdxRef(OpenBucketIdx);
-//
-// Tried 2026-10-26, on OpenBucketIdx when it was the links' type too: it
-// compiles with small changes, and doesn't link. What it needs:
-//
-// - Filesystem teardown that consumes them: the lists that hold pins are in
-//   C-shared structs inside Fs - the allocator, btree, journal, copygc - and
-//   Fs's drop glue reaches every one.
-// - No linear value held across an .await: a future's drop glue for being
-//   cancelled there drops it.
-//
-// The last two are past what a link-time check can see. A verifier that
-// checks linearity - Aeneas, Verus - could follow ownership through
-// teardown and through futures; that's when to bring it back.
-
 nest! {
     /// A slot of c->allocator.open_buckets: a bucket open to be written, or
     /// free. Open from try_alloc_bucket_locked() - @pin 1 - until its last pin
@@ -278,7 +255,7 @@ pub struct FsAllocator {
      * read without it */
     pub rw_devs_change_count: Volatile<usize>,
 
-    /* fs-wide allocator wake generation; see bch2_alloc_wake_all() */
+    /* fs-wide allocator wake generation; see alloc_wake_all() */
     pub wake_all_counter: AtomicI32,
 
     /* the open buckets not in use, and the partial list */
@@ -352,20 +329,19 @@ nest! {
     }
 }
 
-/// AllocRequest's trace: room for 16 attempts in the request itself, as
-/// C's DARRAY_PREALLOCATED(, 16) had.
+/// AllocRequest's trace: room for 16 attempts in the request itself.
 pub(crate) type AllocTrace = InlineVec<AllocTraceEntry, 16>;
 
 /*
  * AllocRequest.btree_bitmap: whether the bucket must be in a region the
- * device's btree bitmap marks (YES), must not be (NO), or may be either (ANY)
+ * device's btree bitmap marks (yes), must not be (no), or may be either (any)
  */
 #[stable_enum(closed)]
 #[repr(u32)]
 pub enum AllocBtreeBitmap {
-    BTREE_BITMAP_NO,
-    BTREE_BITMAP_YES,
-    BTREE_BITMAP_ANY,
+    no,
+    yes,
+    any,
 }
 
 /// How an allocation that can't be had now waits for one that can.
@@ -447,7 +423,7 @@ nest! {
         pub devs_have: Option<&'r DevsList>,
         pub wp: Option<&'f WritePoint>,
 
-        /* These fields are used primarily by open_bucket_add_buckets */
+        /* These fields are used primarily by write_point_buckets() */
         pub ptrs: OpenBuckets,
         pub nr_effective: u32, /* sum of @ptrs durability */
         pub devs_may_alloc: DevsMask,
@@ -455,20 +431,20 @@ nest! {
         /*
          * Devices already holding a replica of what we're allocating for -
          * devs_have plus buckets allocated so far - for spreading replicas
-         * across failure domains, see bch2_dev_domain_key():
+         * across failure domains, see ChosenDomains::key():
          */
         pub devs_chosen: DevsMask,
 
         /* devices this allocation should use first, see dev_alloc_required() */
         pub devs_required: Option<&'f VolatilePeek<RequiredDevs>>,
 
-        /* bch2_bucket_alloc_set_trans(): */
+        /* bucket_alloc_set()'s: */
         pub devs_sorted: DevAllocList,
         pub usage: DevUsage,
 
         /*
          * Allocate the free bucket nearest this device position (a 32.32
-         * fixed point fraction of the device, see dev_frac_to_offset()),
+         * fixed point fraction of the device, see Dev::frac_to_offset()),
          * instead of allocating from the device cursor; 0 = no target.
          *
          * A fraction rather than a sector offset so it means the same thing
@@ -498,10 +474,8 @@ nest! {
 
 const _: () = assert!(OPEN_BUCKETS_COUNT.is_power_of_two());
 
-// ── Open buckets ─────────────────────────────────────────────────────────
-
 /// An open bucket, borrowed while it's held open - by a pin, or its ->ec.
-/// Every field written meanwhile - by C, or another's Rust - is an atomic, a
+/// Every field written meanwhile - by another - is an atomic, a
 /// Volatile, or its lock; OpenBucketSlot says what's read when.
 #[repr(transparent)]
 pub struct OpenBucketRef(OpenBucketSlot);
@@ -653,8 +627,6 @@ impl OpenBucketSlot {
     }
 }
 
-// ── The hash ─────────────────────────────────────────────────────────────
-
 impl FsAllocator {
     fn hash_slot(&self, dev: u32, bucket: u64) -> &Volatile<Option<OpenBucketIdx>> {
         &self.open_buckets_hash[open_bucket_hash(dev, bucket)]
@@ -739,8 +711,6 @@ impl Fs {
         }
     }
 }
-
-// ── Opening and closing ──────────────────────────────────────────────────
 
 /// The open buckets kept back from allocations at @watermark: more, the lower
 /// it is, so what frees open buckets can still get them.
@@ -949,8 +919,6 @@ impl Fs {
     }
 }
 
-// ── Waking allocations ───────────────────────────────────────────────────
-
 /*
  * freelist_events wake helpers. Every wake of
  * c->allocator.freelist_events should go through these so the wake counters
@@ -983,20 +951,29 @@ impl Fs {
     }
 }
 
-// ── Requests ─────────────────────────────────────────────────────────────
-
 impl<'a, 't> TransAttempt<'a, 't> {
     /// A request for @nr_replicas copies - or erasure coded, if
     /// @erasure_code and @ec_replicas is 2 or more - in the attempt's memory,
-    /// its trace emptied when it's dropped.
+    /// zeroed but for what it's given, its trace emptied when it's dropped.
     #[allow(clippy::too_many_arguments)]
     pub fn alloc_request(&self, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'a DevsList>,
                          nr_replicas: u32, ec_replicas: u32, watermark: Watermark,
                          flags: WriteFlags, wait: AllocWait)
         -> Result<TransBox<'a, 't, AllocRequest<'a, 't>>, BchError>
     {
-        self.alloc(AllocRequest::new(self.fs(), target, erasure_code, devs_have, nr_replicas, ec_replicas,
-                                     watermark, flags, wait))
+        let ec = erasure_code && ec_replicas >= 2;
+        self.alloc(init!(AllocRequest {
+            wait,
+            wake_all_counter_snapshot: self.fs().allocator.wake_all_counter.load(Relaxed) as u32,
+            nr_replicas: nr_replicas as u8,
+            ec_replicas: ec_replicas as u8,
+            bits: AllocRequestBits::new().with_ec(ec),
+            target,
+            watermark,
+            flags,
+            devs_have,
+            ..Zeroable::init_zeroed()
+        }))
     }
 
     /// After @req's allocation failed with @err: asleep until there's reason
@@ -1016,28 +993,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
 }
 
 impl<'r, 'f> AllocRequest<'r, 'f> {
-    /// alloc_request_get()'s: zeroed, but for what it's given.
-    #[allow(clippy::too_many_arguments)]
-    fn new(fs: &Fs, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'r DevsList>, nr_replicas: u32,
-           ec_replicas: u32, watermark: Watermark, flags: WriteFlags,
-           wait: AllocWait)
-        -> impl ::pin_init::Init<Self, Infallible>
-    {
-        let ec = erasure_code && ec_replicas >= 2;
-        init!(Self {
-            wait,
-            wake_all_counter_snapshot: fs.allocator.wake_all_counter.load(Relaxed) as u32,
-            nr_replicas: nr_replicas as u8,
-            ec_replicas: ec_replicas as u8,
-            bits: AllocRequestBits::new().with_ec(ec),
-            target,
-            watermark,
-            flags,
-            devs_have,
-            ..Zeroable::init_zeroed()
-        })
-    }
-
     /// Its trace emptied - its storage freed, if it spilled to the heap - for
     /// a retry, and when it's dropped.
     pub(crate) fn trace_reset(&mut self) {
@@ -1124,8 +1079,6 @@ impl<'r, 'f> AllocRequest<'r, 'f> {
         }
     }
 }
-
-// ── Waiting on the allocator ─────────────────────────────────────────────
 
 impl Fs {
     /// Whether a wake @req's waiter woke to may be for it, and it should
@@ -1329,8 +1282,6 @@ impl Fs {
     }
 }
 
-// ── Debug ────────────────────────────────────────────────────────────────
-
 /// @v, a value per replica count from 1.
 fn per_replicas_to_text(out: &mut Printbuf, name: &str, v: impl IntoIterator<Item = u64>) {
     write!(out, "{name}\n");
@@ -1460,8 +1411,6 @@ impl ToText for OpenBucketRef {
         writeln!(out);
     }
 }
-
-// ── For C ────────────────────────────────────────────────────────────────
 
 /// What's built once the allocator is in place, before anything allocates:
 /// the open buckets' freelist - every one but slot 0, the sentinel, never

@@ -94,7 +94,7 @@ pub struct BackpointerPos {
 
 impl BackpointerPos {
     /// In stripe_backpointers, the dev of block @block of stripe @idx, on a
-    /// removed device: bp_dev_for_ec_removed_dev().
+    /// removed device.
     pub fn ec_removed_dev(idx: u64, block: u32) -> u64 {
         idx << 8 | u64::from(block)
     }
@@ -130,8 +130,6 @@ impl BackpointerPos {
         start(bucket.offset)..=Bpos { snapshot: u32::MAX, ..start(bucket.offset + 1).nosnap_predecessor() }
     }
 }
-
-// ── The key type ─────────────────────────────────────────────────────────
 
 impl BkeyOps for Backpointer {
     fn validate(v: &BkeyValidate<'_, '_, Backpointer<Unvalidated>>) -> Result<(), BchError> {
@@ -191,8 +189,6 @@ impl BkeyOps for Backpointer {
         v.pos = pos;
     }
 }
-
-// ── An extent pointer's backpointer ──────────────────────────────────────
 
 impl Backpointer {
     /// The btree it's in - not the one it points into, target()'s: stripe
@@ -273,8 +269,6 @@ pub fn extent_ptr_to_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, d: &De
     bp
 }
 
-// ── Updating backpointers ────────────────────────────────────────────────
-
 /// check_extents_to_backpointers repairs this: schedule it, if it isn't going to run.
 #[cold]
 fn backpointer_mod_err(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, new_bp: &BkeyI<Backpointer>,
@@ -350,8 +344,6 @@ pub fn bucket_backpointer_mod(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, bp: 
 
     t.update_buffered(bp.v.bp_btree(), &*bp)
 }
-
-// ── What a backpointer points to ─────────────────────────────────────────
 
 fn extent_matches_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>,
                      bp: BkeySC<'_, Backpointer>) -> bool {
@@ -557,7 +549,6 @@ impl BucketSectors {
             DataType::stripe | DataType::parity => &mut self.stripe,
             _ => return,
         };
-        // as C's: u32s
         *counter = counter.wrapping_add(bp.bucket_len);
     }
 
@@ -792,8 +783,6 @@ impl BpExtents {
         Ok(())
     }
 }
-
-// ── Backpointers in the order of what they point to ──────────────────────
 
 /// A backpointer btree walked in the order of what its backpointers point to: read
 /// in batches as big as memory allows, sorted by target. What it hands out are

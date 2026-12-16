@@ -33,9 +33,7 @@
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::background::{alloc_to_v4, FREESPACE_GENBITS_NR, FREESPACE_GENBITS_SHIFT};
 use crate::alloc::check::{check_freespace_key, FreespaceCheck};
-use crate::alloc::foreground::AllocBtreeBitmap::{BTREE_BITMAP_ANY, BTREE_BITMAP_NO,
-    BTREE_BITMAP_YES};
-use crate::alloc::foreground::{AllocRequest, Blocked, OpenBucket, Watermark};
+use crate::alloc::foreground::{AllocBtreeBitmap, AllocRequest, Blocked, OpenBucket, Watermark};
 use crate::btree::{bkey::pos, iter::{BtreeIter, BtreeIterFlags, TransAttempt}};
 use crate::data::{copygc::dev_wait_amount, write::WriteFlags};
 use crate::debug::trace::events;
@@ -53,8 +51,8 @@ impl AllocRequest<'_, '_> {
     /// Whether bucket @b of @ca is in the wrong place for it: a btree node's
     /// outside the device's btree bitmap, or other data's inside it.
     fn btree_bitmap_mismatch(&self, ca: &Dev, b: u64) -> bool {
-        self.btree_bitmap != BTREE_BITMAP_ANY &&
-            (self.btree_bitmap == BTREE_BITMAP_YES) !=
+        self.btree_bitmap != AllocBtreeBitmap::any &&
+            (self.btree_bitmap == AllocBtreeBitmap::yes) !=
             ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.get().bucket_size.into(), false)
     }
 
@@ -62,7 +60,7 @@ impl AllocRequest<'_, '_> {
     /// None past the bitmap, for a btree node, as nothing there is marked.
     fn next_granule_bucket(&self, ca: &Dev, b: u64) -> Option<u64> {
         let shift = ca.mi.get().btree_bitmap_shift;
-        if self.btree_bitmap == BTREE_BITMAP_YES && ca.bucket_to_sector(b) > 64 << shift {
+        if self.btree_bitmap == AllocBtreeBitmap::yes && ca.bucket_to_sector(b) > 64 << shift {
             return None;
         }
         Some(ca.sector_to_bucket(ca.bucket_to_sector(b + 1).next_multiple_of(1 << shift)))
@@ -169,9 +167,7 @@ impl Fs {
                             ret: Result<&OpenBucket, BchError>) {
         out.tabstop_push(32);
 
-        let copygc_dev_wait = {
-            dev_wait_amount(ca, &self.mark_lock().read()).0
-        };
+        let copygc_dev_wait = dev_wait_amount(ca, &self.mark_lock().read()).0;
         write!(out, "dev\t{} ({})\n", ca, ca.dev_idx);
         write!(out, "avail\t{}\n", ca.free_buckets_at(&req.usage, req.watermark));
         write!(out, "copygc dev wait\t{copygc_dev_wait}\n");
@@ -442,8 +438,8 @@ impl TransAttempt<'_, '_> {
                 return Ok(ob);
             }
 
-            if req.btree_bitmap != BTREE_BITMAP_ANY {
-                req.btree_bitmap = BTREE_BITMAP_ANY;
+            if req.btree_bitmap != AllocBtreeBitmap::any {
+                req.btree_bitmap = AllocBtreeBitmap::any;
             } else if freespace &&
                       self.fs().recovery.runner.pass_done.get() < RecoveryPass::check_alloc_info {
                 freespace = false;
@@ -464,8 +460,8 @@ impl TransAttempt<'_, '_> {
         let mut space_coming = false;
 
         req.btree_bitmap = match req.data_type == DataType::btree {
-            true  => BTREE_BITMAP_YES,
-            false => BTREE_BITMAP_NO,
+            true  => AllocBtreeBitmap::yes,
+            false => AllocBtreeBitmap::no,
         };
         req.counters = Default::default();
 

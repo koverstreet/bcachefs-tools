@@ -6,10 +6,13 @@
 //! - check_btree_backpointers: every backpointer is on a device, in a bucket
 //!   that exists.
 //! - check_extents_to_backpointers: every pointer has its backpointer. It
-//!   sums each bucket's backpointers against its alloc key's sector counts,
-//!   then walks every btree's pointers into the buckets that come up short,
-//!   with the backpointer btree's nodes holding them pinned. The buckets are
-//!   recorded in each device's bucket bitmaps, which copygc reads too.
+//!   sums each bucket's backpointers, of its generation, against its alloc
+//!   key's sector counts: more than it says, and they're checked against
+//!   what they point to; not what it says, and the bucket goes in its
+//!   device's bucket_backpointer_mismatch bitmap - and _empty, if there are
+//!   none, to be put back without looking - which copygc reads too. Then it
+//!   walks every btree's pointers into those buckets, with the backpointer
+//!   btree's nodes holding them pinned.
 //!   Two keys claiming the same space - a double allocation - are resolved
 //!   here: gc only marks the bucket `multiple`. A dropped loser's trigger
 //!   deletes the winner's backpointer, so the drop gets a commit of its own
@@ -76,8 +79,7 @@ pub struct BucketBits {
 
 /// One bit per bucket of a device, allocated when the first is set:
 /// check_extents_to_backpointers' buckets whose backpointers don't add up, and
-/// those with none. The lock serializes setting, growing and freeing; C calls
-/// Rust for all of it.
+/// those with none. The lock serializes setting, growing and freeing.
 #[pin_data]
 #[derive(MaybeZeroable, Init)]
 pub struct BucketBitmap {
@@ -85,8 +87,6 @@ pub struct BucketBitmap {
     #[init(crate::new_lock!((), ::pin_init::zeroed(), "BucketBitmap::bits"))]
     pub bits: Locked<Mutex, (), BucketBits>,
 }
-
-// ── fsck: check_btree_backpointers ───────────────────────────────────────
 
 fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_, '_>, k: BkeySC<'_>,
                                       last_flushed: &mut WbMaybeFlush) -> Result<(), BchError> {
@@ -138,8 +138,6 @@ fn check_btree_backpointers(fs: &Fs) -> Result<(), BchError> {
 }
 
 crate::recovery_pass!(check_btree_backpointers => check_btree_backpointers);
-
-// ── fsck: an extent's backpointer ────────────────────────────────────────
 
 fn bp_missing(t: &TransAttempt<'_, '_>, extent: BkeySC<'_>, bp: &mut BkeyI<Backpointer>,
               bp_found: BkeySC<'_>) -> Result<(), BchError> {
@@ -364,15 +362,6 @@ pub fn check_bp_exists(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &
     }
 }
 
-// ── fsck: check_extents_to_backpointers ──────────────────────────────────
-//
-// Backpointers are checked by bucket, not one by one: each bucket's, of its
-// generation, are summed against its alloc key's sector counts. More than
-// it says, and they're checked against what they point to; not what it
-// says, and the bucket goes in ca->bucket_backpointer_mismatch - and
-// _empty, if there are none - for the walk of every extent and btree node
-// pointer that follows, which checks the pointers into those buckets.
-
 /// If the backpointers are over, they're checked against what they point to, once
 /// (@checked_bad), and the attempt restarted; if off, the bucket goes in the
 /// bitmaps. Returns whether it did.
@@ -463,7 +452,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
             prt!(&mut msg, "stripe backpointers: {nr_stripe_bps} > stripe_refcount {}\n", { a.stripe_refcount });
         }
 
-        // as C's: whatever of the bucket it reads
+        // whatever of the bucket it can read
         let mut iter = BtreeIter::new(t, Btree::backpointers, *bp_range.start(), BtreeIterFlags::empty());
         let _ = iter.for_each_max_norestart(t, *bp_range.end(), |_, bp_k| {
             prt!(&mut msg, "{}\n", bp_k.to_text(fs));
@@ -544,7 +533,7 @@ pub(crate) fn schedule_backpointers_repair(ca: &Dev, bucket: u64, copygc: bool) 
     } else {
         RunRecoveryPassFlags::empty()
     };
-    // as C's: the message says whether it's scheduled
+    // the message says whether it's scheduled
     let _ = passes::run_explicit(ca.fs(), &mut buf,
                                  RecoveryPass::check_extents_to_backpointers, flags);
 }
@@ -862,8 +851,6 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(check_extents_to_backpointers => check_extents_to_backpointers);
 
-// ── fsck: check_backpointers_to_extents ──────────────────────────────────
-
 fn check_one_backpointer(t: &TransAttempt<'_, '_>, range: &RangeInclusive<Bbpos>,
                          bp: BkeySC<'_, Backpointer>, last_flushed: WbFlush<'_>)
     -> Result<(), BchError>
@@ -938,8 +925,6 @@ fn check_backpointers_to_extents(fs: &Fs) -> Result<(), BchError> {
 }
 
 crate::recovery_pass!(check_backpointers_to_extents => check_backpointers_to_extents);
-
-// ── Bucket bitmaps ───────────────────────────────────────────────────────
 
 impl BucketBitmap {
     pub fn nr(&self) -> u64 {

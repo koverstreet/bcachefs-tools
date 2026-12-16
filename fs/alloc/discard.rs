@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Discards and invalidates - discard.c's.
+//! Discards and invalidates.
 //!
 //! A bucket emptied goes need_discard, keyed by the journal seq that emptied
 //! it. It's free again only once its old contents can't be read back: that
@@ -122,8 +122,6 @@ pub struct FsDiscards {
 /// Discards in flight at once on a device.
 const DEV_IN_FLIGHT_MAX: u8 = 4;
 
-// ── State ────────────────────────────────────────────────────────────────
-
 /// What became of the buckets a discard worker looked at: each bucket
 /// counted once, by why it was passed over or what was done.
 #[derive(Clone, Copy, ToText, ArrayEnum)]
@@ -226,8 +224,6 @@ impl HoldsDev for DiscardBio {
     }
 }
 
-// ── to_text ──────────────────────────────────────────────────────────────
-
 /// Sectors, as bytes - the release calculation's figures are all sectors.
 fn prt_sectors(out: &mut Printbuf, label: &str, sectors: i64) {
     prt!(out, "{label}:\t{}\n", HumanReadable(sectors << 9));
@@ -280,8 +276,6 @@ impl Dev {
         prt!(out, "{}\n", self.discard_fast.lock().len());
     }
 }
-
-// ── Discards in flight ───────────────────────────────────────────────────
 
 fn dev_bucket_size(fs: &Fs, dev: u64) -> u64 {
     let rcu = read_lock();
@@ -411,7 +405,7 @@ impl Discard {
         let ca = &self.ca;
         let sector = ca.bucket_to_sector(u64_to_bucket(self.dev_bucket).offset);
         let size = u32::from(ca.mi.get().bucket_size) << 9;
-        // as C's GFP_NOIO: what this waits on mustn't be our own IO
+        // noio: what this waits on mustn't be our own IO
         let _noio = MemallocFlags::noio();
         let mut bio = fs.discards.bioset
             .alloc::<BchError, _>(0, c::req_op_REQ_OP_DISCARD, |b| pin_init!(DiscardBio {
@@ -424,8 +418,6 @@ impl Discard {
         bio.submit_gathered(self, sector, done);
     }
 }
-
-// ── A run of discards ────────────────────────────────────────────────────
 
 impl<'a> Worker<'a> {
     fn new(g: Discards<'a>, s: &'a SeqLock<DiscardState>, fastpath: bool) -> Self {
@@ -591,8 +583,6 @@ impl<'a> Worker<'a> {
     }
 }
 
-// ── The discard worker ───────────────────────────────────────────────────
-
 /// Free space short: release buckets for discard - advancing the journal's
 /// rewind seq past them, from @start, where the discard walk stopped - by
 /// each device's own shortfall, so one device's pile-up isn't masked by the
@@ -639,7 +629,7 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
         }
     }
 
-    // u64s, wrapping as C's: a bucket retried after its device was at its
+    // u64s, wrapping: a bucket retried after its device was at its
     // limit is seen once, but may be counted skipped twice
     let seen = s.n[DiscardCount::seen].wrapping_sub(s.n[DiscardCount::bad_data_type])
         .wrapping_sub(s.n[DiscardCount::not_rw]);
@@ -811,8 +801,6 @@ impl Fs {
     }
 }
 
-// ── Fast discards ────────────────────────────────────────────────────────
-
 /// A device's fast discard work: its queued buckets, each discarded and
 /// marked free once its discard completes.
 pub(crate) fn do_discards_fast(ca: &Dev) {
@@ -868,8 +856,6 @@ fn dev_is_rw(ca: &Dev) -> bool {
     ca.mi.get().state == MemberState::rw
 }
 
-// ── Invalidates ──────────────────────────────────────────────────────────
-
 /// Drop @ca's pointers from what backpointer @bp points to - its data's lost,
 /// recorded, if that leaves it unreadable.
 fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
@@ -896,7 +882,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpoin
 /// At the btree_copygc watermark: invalidating frees space and writes no
 /// data - it only shrinks keys - so it mustn't wait behind a reserve for a
 /// btree node. It's what copygc's btree node allocations get
-/// (btree_update_set_watermark_hipri()), and no bucket reserve is below it.
+/// (watermark_hipri()), and no bucket reserve is below it.
 fn invalidate_one_bucket_by_bps(trans: &BtreeTrans<'_>, ca: &Dev, bucket: Bpos, generation: u8,
                                 last_flushed: &mut WbMaybeFlush) -> Result<(), BchError>
 {

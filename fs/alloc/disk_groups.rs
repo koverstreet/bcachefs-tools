@@ -103,8 +103,6 @@ pub struct DiskGroup {
 /// c->disk_groups, published under RCU.
 pub type DiskGroups = RcuArray<DiskGroup>;
 
-// ── Targets ──────────────────────────────────────────────────────────────
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Null,
@@ -145,8 +143,6 @@ impl TryFrom<Target> for TargetEncoded {
         u16::try_from(v).ok().and_then(TargetEncoded::try_from_bits).ok_or(())
     }
 }
-
-// ── Groups, and their paths ──────────────────────────────────────────────
 
 const DISK_PATH_MAX: usize = 32;
 
@@ -448,8 +444,6 @@ fn target_to_text_sb<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, target: Target)
     }
 }
 
-// ── The table ────────────────────────────────────────────────────────────
-
 fn groups_to_cpu(dst: &mut [DiskGroup], src: &[DiskGroupEntry], sb: &Sb) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
         d.deleted = s.flags0.deleted();
@@ -517,8 +511,6 @@ impl Fs {
         }
     }
 }
-
-// ── Options: target, and disk_label ──────────────────────────────────────
 
 fn opt_target_parse(fs: &Fs, val: &[u8], err: Option<&mut Printbuf>) -> Result<Target, BchError> {
     if val.is_empty() || val == b"none" {
@@ -609,8 +601,6 @@ impl OptValueType for DiskLabel {
         }
     }
 }
-
-// ── The superblock section ───────────────────────────────────────────────
 
 fn invalid() -> Result<(), BchError> {
     Err(Errcode::invalid_sb_disk_groups.into())

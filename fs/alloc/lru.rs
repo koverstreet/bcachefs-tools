@@ -3,7 +3,8 @@
 //! The lru btree: per-device read and fragmentation lrus, and the stripe lrus,
 //! copygc's and reuse's.
 //!
-//! An entry is a set bit at an LruPos: which lru, a time, and the entry's
+//! An entry is a set bit - KEY_TYPE_set; KEY_TYPE_lru, with an idx, is
+//! obsolete - at an LruPos: which lru, a time, and the entry's
 //! target - a bucket (bucket_to_u64()) for the read and fragmentation lrus, a
 //! stripe index for the stripe lrus. It's encoded into a bpos as inode = id <<
 //! LRU_TIME_BITS | time, offset = target, so the bpos order is (id, time,
@@ -13,8 +14,6 @@
 //! What an id means - LruId - is a function of the id: ranges of it are the
 //! per-device lrus, the device a part of the id. The raw id is what's stored
 //! and ordered by, never the decoded LruId.
-//!
-//! lru.h's inlines are the same encoding, for C's callers.
 
 use core::ops::RangeInclusive;
 use crate::alloc::background::alloc_to_v4;
@@ -86,8 +85,7 @@ impl LruId {
         id
     }
 
-    /// Its type, an unknown id's being read, as lru_type() has it: its
-    /// entries' targets are read as buckets.
+    /// An unknown id's is read, its entries' targets as buckets.
     pub fn lru_type(self) -> LruType {
         use crate::alloc::lru_format::LruType as T;
 
@@ -130,7 +128,7 @@ impl LruPos {
         pos(u64::from(self.id) << LRU_TIME_BITS | self.time, self.target)
     }
 
-    /// Every position of lru @id: lru_start()..=lru_end().
+    /// Every position of lru @id.
     pub fn range(id: LruId) -> RangeInclusive<Self> {
         Self::new(id.id(), 0, 0)..=Self::new(id.id(), LRU_TIME_MAX, u64::MAX)
     }
@@ -139,7 +137,7 @@ impl LruPos {
         LruId::from(self.id)
     }
 
-    /// The key the entry is for: lru_pos_to_bp().
+    /// The key the entry is for.
     pub fn backing(self) -> Bbpos {
         match self.lru_id().lru_type() {
             LruType::stripe_fragmentation | LruType::stripe_reuse => Bbpos {
@@ -154,10 +152,6 @@ impl LruPos {
     }
 }
 
-// ── The key type ─────────────────────────────────────────────────────────
-//
-// An lru entry is a KEY_TYPE_set; KEY_TYPE_lru, with an idx, is obsolete.
-
 impl BkeyOps for Lru {
     fn validate(v: &BkeyValidate<'_, '_, Lru<Unvalidated>>) -> Result<(), BchError> {
         bkey_fsck_err_on!(v, LruPos::from_bpos(v.k.k.p).time == 0, lru_entry_at_time_0,
@@ -170,8 +164,6 @@ impl BkeyOps for Lru {
     }
 }
 
-// ── Setting entries ──────────────────────────────────────────────────────
-
 /// Set or clear @pos's bit - there's none at time 0: nothing to do.
 pub(crate) fn lru_mod(t: &TransAttempt<'_, '_>, pos: LruPos, set: bool) -> Result<(), BchError> {
     if pos.time == 0 {
@@ -180,7 +172,7 @@ pub(crate) fn lru_mod(t: &TransAttempt<'_, '_>, pos: LruPos, set: bool) -> Resul
     t.bit_mod_buffered(Btree::lru, pos.to_bpos(), set)
 }
 
-/// Move @target's entry in lru @id from @old_time to @new_time:
+/// Move @target's entry in lru @id from @old_time to @new_time.
 pub fn lru_change(t: &TransAttempt<'_, '_>, id: LruId, target: u64, old_time: u64, new_time: u64)
     -> Result<(), BchError>
 {
@@ -191,8 +183,6 @@ pub fn lru_change(t: &TransAttempt<'_, '_>, id: LruId, target: u64, old_time: u6
     lru_mod(t, pos(old_time), false)?;
     lru_mod(t, pos(new_time), true)
 }
-
-// ── Removing a device ────────────────────────────────────────────────────
 
 /// Every entry of device @dev's buckets, wherever they are - the old
 /// fs-wide fragmentation lru's are mixed in with every device's.
@@ -214,7 +204,7 @@ fn dev_remove_lru_range(fs: &Fs, id: LruId) -> Result<(), BchError> {
     let range = LruPos::range(id);
     // In a transaction of its own, not the trans's delete_range(), whose
     // transaction_restart_nested this has no attempt to begin again for. The
-    // end is inclusive: lru_end(), not the next lru's start.
+    // end is inclusive: the lru's last position, not the next lru's start.
     fs.btree_delete_range(Btree::lru, range.start().to_bpos(), range.end().to_bpos(),
                           BtreeIterFlags::empty(), UpdateTriggerFlags::empty())
 }
@@ -247,8 +237,6 @@ pub(crate) fn per_dev_fragmentation_lru(fs: &Fs) -> bool {
         MetadataVersion::per_dev_fragmentation_lru
 }
 
-// ── fsck ─────────────────────────────────────────────────────────────────
-
 /// That the entry at @pos, which @referring_k - an alloc or stripe key - says
 /// it has, is there: set it if not, as fsck says. The write buffer is flushed
 /// first, in case it's there, once per referring key - @last_flushed's.
@@ -273,8 +261,7 @@ pub(crate) fn lru_check_set(
     Ok(())
 }
 
-/// The time @k says its entry in an lru of type @ty is at - 0, none:
-/// bkey_lru_type_idx().
+/// The time @k says its entry in an lru of type @ty is at - 0, none.
 fn expected_time(fs: &Fs, ty: LruType, k: BkeySC<'_>) -> u64 {
     use crate::alloc::lru_format::LruType as T;
 

@@ -13,10 +13,11 @@
 //! cached, kept there until it can be rewritten, once we're rw.
 //!
 //! For check_backpointers, two keys claiming the same space: reading one's
-//! replica to see whether it's the bad one, and dropping a device's pointer
-//! from a key and writing it back - for a btree node pointer, an update of
-//! the node's key, a rewrite from memory, or the pointer gone and its
-//! btree's lost data flagged.
+//! replica to see whether it's the bad one, and dropping the loser's pointer
+//! and writing it back - for a btree node pointer, an update of the node's
+//! key, a rewrite from memory, or the pointer gone and its btree's lost data
+//! flagged; any other key left with nothing to read is an error key, its
+//! loss recorded against its file.
 //!
 //! A gc bucket's state is read and written under its lock; between a read and
 //! the write it decides on there's the fsck question, so the two are atomic
@@ -105,11 +106,6 @@ fn btree_ptr_node_key<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, level: u32
     }
 }
 
-/// @loser's pointers to @dev dropped, and its key written back. One left with
-/// nothing to read is, for a btree node pointer, the node rewritten from
-/// memory if it's cached, or the pointer deleted and the btree flagged as
-/// having lost data; for any other key, an error key, the loss counted and
-/// recorded against its file.
 pub(super) fn drop_double_allocation(t: &TransAttempt<'_, '_>, loser: &Claim<'_>, dev: u32)
     -> Result<(), BchError>
 {
@@ -210,16 +206,14 @@ pub(super) fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, c: &Claim<'
     Ok(false)
 }
 
-// ── gc's check of a key's pointers ───────────────────────────────────────
-
 /// What check_fix_ptr() found a pointer needs.
 #[stable_enum(closed)]
 #[mask(PtrFix: u8)]
 #[repr(u8)]
 pub enum PtrFixFlag {
-    DROP = 0,
-    DROP_STRIPE = 1,
-    RESET_GEN = 2,
+    drop = 0,
+    drop_stripe = 1,
+    reset_gen = 2,
 }
 
 /// Pointer @d of @k checked against the bucket it points into, and what it
@@ -235,7 +229,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
     }
 
     let marking = k.to_text(fs);
-    let drop_if = |fix: bool| if fix { PtrFix::DROP } else { PtrFix::empty() };
+    let drop_if = |fix: bool| if fix { PtrFix::drop } else { PtrFix::empty() };
 
     let Some(ca) = fs.dev_get(dev) else {
         let (err, what) = if fs.devs_removed.test(dev as usize) {
@@ -255,7 +249,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
     let cached = p.ptr.cached();
     let ptr_gen = p.ptr.generation();
     let data_type = ptr_data_type(fs, k, d);
-    // what the messages name it, as C's ptr_data_type(): a stripe's are user data
+    // what the messages name it - not ptr_data_type(): a stripe's are user data
     let ptr_type = data_type_str(if k.is::<BtreePtrs>() {
         DataType::btree
     } else if cached {
@@ -270,7 +264,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
                     "bucket {dev}:{b} data type {ptr_type} ptr gen {ptr_gen} missing in alloc btree\n\
                      while marking {marking}")? {
         if cached {
-            return Ok(PtrFix::DROP);
+            return Ok(PtrFix::drop);
         }
 
         let mut g = g.lock.lock();
@@ -284,11 +278,11 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
                     "bucket {dev}:{b} data type {ptr_type} ptr gen in the future: {ptr_gen} > {generation}\n\
                      while marking {marking}")? {
         if cached {
-            return Ok(PtrFix::DROP);
+            return Ok(PtrFix::drop);
         }
 
         // XXX: if it's a data pointer, read it and see if it's good
-        fix |= PtrFix::RESET_GEN;
+        fix |= PtrFix::reset_gen;
     }
 
     if !cached {
@@ -296,13 +290,13 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
                         "bucket {dev}:{b} data type {ptr_type} stale dirty ptr: {ptr_gen} < {generation}\n\
                          while marking {marking}")? {
             // XXX: if it's a data pointer, read it and see if it's good
-            fix |= PtrFix::RESET_GEN;
+            fix |= PtrFix::reset_gen;
         }
     } else if fsck_err_on!(t, i32::from(gen_cmp(generation, ptr_gen)) > BUCKET_GC_GEN_MAX as i32,
                            ptr_gen_newer_than_bucket_gen,
                            "bucket {dev}:{b} gen {generation} data type {ptr_type}: ptr gen {ptr_gen} too stale\n\
                             while marking {marking}")? {
-        return Ok(PtrFix::DROP);
+        return Ok(PtrFix::drop);
     }
 
     if data_type != DataType::btree && ptr_gen != generation {
@@ -338,7 +332,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
         // last readable one, repair_ptrs() records the loss. Seen after a
         // resize freed the bucket holding a backup superblock (#785).
         if bucket_type == DataType::sb {
-            return Ok(fix | PtrFix::DROP);
+            return Ok(fix | PtrFix::drop);
         }
 
         // Left to check_extents_to_backpointers() to resolve; counted as
@@ -361,7 +355,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
                         "pointer to nonexistent stripe {idx}\nwhile marking {marking}")? ||
            fsck_err_on!(t, alive && !matches, ptr_to_incorrect_stripe,
                         "pointer does not match stripe {idx}\nwhile marking {marking}")? {
-            fix |= PtrFix::DROP_STRIPE;
+            fix |= PtrFix::drop_stripe;
         }
     }
 
@@ -448,8 +442,7 @@ pub(crate) fn check_fix_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btr
 /// check_fix_ptrs(), past a key with nothing to read - which may now be an
 /// error key, with no pointers: each pointer checked, and @k replaced by a
 /// copy with the fixes they need. A btree node pointer's replacement is an
-/// update of the node's key, then a restart. Its own function, not a rebinding
-/// of @k: BkeySC is invariant in its lifetime, so the repair's and @k's differ.
+/// update of the node's key, then a restart.
 fn repair_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btree: Btree, level: u32, k: BkeySC<'_>)
     -> Result<(), BchError>
 {
@@ -474,15 +467,15 @@ fn repair_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btree: Btree, lev
         let mut new = kb.adopt(fs, t.bkey_reassemble_room(kb.key(), KEY_ROOM)?);
 
         // a ref, not RCU: the bucket lock sleeps
-        for (ptr, _) in new.ptrs_mut(fs).zip(&fixes).filter(|(_, f)| f.contains(PtrFix::RESET_GEN)) {
+        for (ptr, _) in new.ptrs_mut(fs).zip(&fixes).filter(|(_, f)| f.contains(PtrFix::reset_gen)) {
             let ca = fs.dev_get(ptr.dev().into()).expect("the device the pointer was checked against");
             let g = ca.gc_bucket(ca.ptr_bucket(ptr)).expect("the gc bucket the pointer was checked against");
             ptr.set_generation(g.lock.lock().generation);
         }
 
-        new.drop_ec_mask(fs, mask(PtrFix::DROP_STRIPE));
+        new.drop_ec_mask(fs, mask(PtrFix::drop_stripe));
 
-        Ok(new.drop_ptrs_mask(fs, mask(PtrFix::DROP)))
+        Ok(new.drop_ptrs_mask(fs, mask(PtrFix::drop)))
     })?;
 
     // The drops can leave nothing to read - and no pointers at all is no

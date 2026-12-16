@@ -949,7 +949,7 @@ mod tests {
         assert!(r.validate(sb.sb(), &mut err).unwrap_err().matches(Errcode::invalid_sb_replicas));
     }
 
-    /// An entry cut short at a section's end - C's walk stopped there - is
+    /// An entry cut short at a section's end - the walk stops there - is
     /// dropped at read with a warning, the rest of its u64 zeroed; at write,
     /// it's invalid.
     #[test]

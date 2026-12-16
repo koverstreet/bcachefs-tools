@@ -50,11 +50,11 @@ impl Dev {
     }
 
     /// Its free buckets in @usage, less the open ones and @watermark's
-    /// reserve, at least 0: __dev_buckets_free().
+    /// reserve, at least 0.
     pub fn free_buckets_at(&self, usage: &DevUsage, watermark: Watermark) -> u64 {
         let open = self.nr_open[DataType::free].load(Relaxed);
         let free = usage.buckets[DataType::free];
-        // as C's: u64s, then max_t(s64, 0, ..)
+        // wrapping, then clamped as signed: an underflow is 0
         (free.wrapping_sub(open.into()).wrapping_sub(self.buckets_reserved(watermark)) as i64).max(0) as u64
     }
 

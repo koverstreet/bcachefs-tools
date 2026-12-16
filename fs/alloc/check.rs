@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Alloc btree fsck - check.c's, as it converts: check_alloc_info, which
+//! Alloc btree fsck: check_alloc_info, which
 //! checks the btrees derived from the alloc btree against it - need_discard,
 //! freespace and bucket_gens - and check_alloc_to_lru_refs, the lrus; and
 //! freespace initialization.
@@ -44,8 +44,6 @@ use crate::init::{error::id, passes, progress::Progress};
 use crate::os::kernel::{local_clock, READ};
 use crate::sb::{errors::FsckFlags, members::DevRef};
 use crate::{fsck_err, fsck_err_flags, fsck_err_on, message};
-
-// ── Walking the alloc btree, holes and all ───────────────────────────────
 
 /// A key in the alloc btree, or a hole: positions @start to @end with no key.
 enum KeyOrHole<'k> {
@@ -159,8 +157,6 @@ fn get_key_or_real_bucket_hole<'k, 't>(
         return Ok(Some((&*iter, KeyOrHole::Hole { start, end })));
     }
 }
-
-// ── Alloc keys ───────────────────────────────────────────────────────────
 
 /// A bucket in alloc key @alloc_k incorrectly @set, or not, in need_discard
 /// (@discard) or freespace: reported, and, if @repair, offered to fix.
@@ -353,7 +349,7 @@ struct DerivedIters<'t> {
 }
 
 /// The alloc key or hole at @iter, checked and committed, and @iter on past
-/// it - false at the end: check_btree_alloc_iter().
+/// it - false at the end.
 fn check_btree_alloc_iter<'t>(
     t:            &TransAttempt<'_, 't>,
     ca:           &mut Option<DevRef>,
@@ -415,8 +411,6 @@ fn check_btree_alloc(fs: &Fs, trans: &TransGuard<'_>) -> Result<(), BchError> {
     Ok(())
 }
 
-// ── need_discard, freespace, bucket_gens ─────────────────────────────────
-
 /// Need_discard entry @iter against the bucket's alloc key:
 fn check_discard_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, last_flushed: &mut WbMaybeFlush)
     -> Result<(), BchError>
@@ -449,8 +443,6 @@ fn check_discard_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, last_flushe
     }
     Ok(())
 }
-
-// ── Freespace entries ────────────────────────────────────────────────────
 
 /// Who checks a freespace entry against its bucket's alloc key: how a bad
 /// one's reported, and repaired.
@@ -611,8 +603,6 @@ fn check_bucket_gens_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: Bkey
     Ok(())
 }
 
-// ── check_alloc_info ─────────────────────────────────────────────────────
-
 fn check_alloc_info(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
 
@@ -656,8 +646,6 @@ fn check_alloc_info(fs: &Fs) -> Result<(), BchError> {
 }
 
 crate::recovery_pass!(check_alloc_info => check_alloc_info);
-
-// ── check_alloc_to_lru_refs ──────────────────────────────────────────────
 
 /// Alloc key @alloc_k, at @alloc_iter, against the lrus it should be in - its
 /// device's fragmentation lru, and for cached data, its read lru:
@@ -721,8 +709,6 @@ fn check_alloc_to_lru_refs(fs: &Fs) -> Result<(), BchError> {
 }
 
 crate::recovery_pass!(check_alloc_to_lru_refs => check_alloc_to_lru_refs);
-
-// ── Freespace initialization ─────────────────────────────────────────────
 
 /// The alloc key or hole at @iter, short of @end, into the freespace,
 /// need_discard and need_gc_gens btrees, committed, and @iter on past it:

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Device selection for allocation - foreground.c's: which devices a write's
+//! Device selection for allocation: which devices a write's
 //! copies go to, in what order.
 //!
-//! A DevStripeState is a round robin over the devices - a write point's,
-//! the journal's, a stripe head's: a clock hand per device, the smallest
-//! allocated from, each allocation adding the inverse of the device's free
-//! space, so the round robin favours free space. Hands are rescaled before
-//! they can overflow; a device joining the set starts at the least hand of
-//! the rest, not at 0, where it would win every comparison till it caught up.
+//! A DevStripeState is a weighted fair queue over the devices - a write
+//! point's, the journal's, a stripe head's: a clock hand per device, the
+//! smallest allocated from, each allocation adding the inverse of the
+//! device's free space, so the devices with more win more often. Hands are
+//! rescaled before they can overflow. They're valid for the device mask
+//! they were computed over, cached_devs: when it changes - a target switch,
+//! the rw devices changing, a write point recycled to another stream - a
+//! device joining starts at the least hand of the rest, not at 0, where it
+//! would win every comparison till it caught up.
 //!
 //! The candidates' order puts failure domains first - devices whose domain
 //! holds the fewest copies already chosen, so copies spread across domains;
@@ -29,19 +32,6 @@ use crate::util::{projections::VolatilePeek, rcu::{read_lock, ReadGuard}};
 use core::ops::Deref;
 use cstruct_macros::{MaybeZeroable, Publish, VolatileValue};
 
-/*
- * Per-(write_point, target) WFQ state: next_alloc[i] is the virtual time at
- * which device i should next be served. The smallest hand wins; the per-pick
- * increment is 1/free_space[i], so devs with more free space win more often -
- * the proportional bias is in the increment size.
- *
- * cached_devs records which dev mask the next_alloc values are valid for.
- * On mask change (target switch, rw_devs change, write_point recycled to a
- * different stream) we bump newly-included devs to min(next_alloc[i] of devs
- * that were already in scope), so they join at "current virtual time" rather
- * than at 0 - which would otherwise win every comparison until catching up
- * to the rest of the hands, starving the other devs in the meantime.
- */
 #[derive(Clone, Copy, MaybeZeroable)]
 pub struct DevStripeState {
     pub next_alloc: [u64; MEMBERS_MAX as usize],
@@ -88,9 +78,9 @@ const HAND_MAX: u64     = 1 << 56;    /* the most, after a rescale */
 const HAND_INV: u64     = 1 << 52;    /* the most an allocation adds: no free space */
 
 impl DevStripeState {
-    /// @devs the devices it's choosing between: those new to it join at the
-    /// least hand of the rest - raised to it, never lowered, so one rejoining
-    /// keeps its history, and doesn't win every tie while its siblings starve.
+    /// @devs the devices it's choosing between: those new to it raised to the
+    /// least hand of the rest, never lowered, so one rejoining keeps its
+    /// history.
     fn sync(&mut self, devs: &DevsMask) {
         if likely(self.cached_devs == *devs) {
             return;

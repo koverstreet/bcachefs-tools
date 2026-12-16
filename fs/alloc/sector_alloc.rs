@@ -6,7 +6,7 @@
 //! A write's buckets come from bucket_set.rs's write_point_buckets(), and
 //! when they don't make up its copies, it retries wider before it gives up:
 //! without erasure coding, then on any device if its target isn't required,
-//! then once more on its target's, where an allocation may now block. An
+//! then once more where it last tried, where an allocation may now block. An
 //! allocation that finds fewer devices than copies, or space copygc hasn't
 //! freed yet, writes what it got - degraded, which is counted in the
 //! superblock unless the write asked for best effort.
@@ -59,6 +59,13 @@ impl AllocRequest<'_, '_> {
     fn may_widen(&self) -> bool {
         self.target != TargetEncoded::NONE && !self.flags.contains(WriteFlags::only_specified_devs)
     }
+
+    /// Erasure coding off, and the retries spent re-armed.
+    fn retry_without_ec(&mut self) {
+        self.bits.set_ec(false);
+        self.bits.set_will_retry_target_devices(true);
+        self.bits.set_will_retry_all_devices(self.may_widen());
+    }
 }
 
 impl Fs {
@@ -75,6 +82,19 @@ impl Fs {
             }
             take
         }));
+    }
+
+    /// A write done with @wp, @g its lock: its buckets with less than a
+    /// block left put - after the unlock - the rest kept for the next write,
+    /// and the sectors the write took counted.
+    pub(crate) fn alloc_sectors_done(&self, wp: &WritePoint, mut g: WritePointGuard<'_>) {
+        let block_sectors = (self.block_bytes() >> 9) as u32;
+        let spent: OpenBuckets = g.ptrs.extract_if(.., |i| i.get(self).sectors_free.get() < block_sectors).collect();
+
+        self.event_add_trace(events::sectors_alloc, g.prev_sectors_free.wrapping_sub(g.sectors_free).into(),
+                             |out| write!(out, "{}", data_type_str(wp.alloc.data_type)));
+        drop(g);
+        spent.into_iter().for_each(|i| i.put(self));
     }
 }
 
@@ -115,9 +135,7 @@ impl<'f> TransAttempt<'_, 'f> {
                 if req.flags.contains(WriteFlags::must_ec) {
                     return Err(err.expect("an error"));
                 }
-                req.bits.set_ec(false);
-                req.bits.set_will_retry_target_devices(true);
-                req.bits.set_will_retry_all_devices(req.may_widen());
+                req.retry_without_ec();
                 continue;
             }
 
@@ -145,9 +163,7 @@ impl<'f> TransAttempt<'_, 'f> {
                 if req.flags.contains(WriteFlags::must_ec) {
                     return fs.throw(Errcode::ec_alloc_failed_no_usable_block);
                 }
-                req.bits.set_ec(false);
-                req.bits.set_will_retry_target_devices(true);
-                req.bits.set_will_retry_all_devices(req.may_widen());
+                req.retry_without_ec();
                 continue;
             }
 
@@ -286,22 +302,13 @@ impl<'f> TransAttempt<'_, 'f> {
             }
         }
     }
-}
 
-// ── Writing to a write point ─────────────────────────────────────────────
-
-impl Fs {
-    /// A write done with @wp, @g its lock: its buckets with less than a
-    /// block left put - after the unlock - the rest kept for the next write,
-    /// and the sectors the write took counted.
-    pub(crate) fn alloc_sectors_done(&self, wp: &WritePoint, mut g: WritePointGuard<'_>) {
-        let block_sectors = (self.block_bytes() >> 9) as u32;
-        let spent: OpenBuckets = g.ptrs.extract_if(.., |i| i.get(self).sectors_free.get() < block_sectors).collect();
-
-        self.event_add_trace(events::sectors_alloc, g.prev_sectors_free.wrapping_sub(g.sectors_free).into(),
-                             |out| write!(out, "{}", data_type_str(wp.alloc.data_type)));
-        drop(g);
-        spent.into_iter().for_each(|i| i.put(self));
+    /// @write_point, locked, with buckets allocated for @req.
+    pub fn alloc_sectors(&self, req: &mut AllocRequest<'_, 'f>, write_point: WritePointSpecifier)
+        -> Result<LockedWritePoint<'f>, BchError>
+    {
+        let (wp, g) = self.alloc_sectors_req(req, write_point.spec(self.fs()))?;
+        Ok(LockedWritePoint { fs: self.fs(), wp, g: Some(g) })
     }
 }
 
@@ -315,17 +322,7 @@ pub struct LockedWritePoint<'f> {
     g:  Option<WritePointGuard<'f>>,
 }
 
-impl<'f> TransAttempt<'_, 'f> {
-    /// @write_point, locked, with buckets allocated for @req.
-    pub fn alloc_sectors(&self, req: &mut AllocRequest<'_, 'f>, write_point: WritePointSpecifier)
-        -> Result<LockedWritePoint<'f>, BchError>
-    {
-        let (wp, g) = self.alloc_sectors_req(req, write_point.spec(self.fs()))?;
-        Ok(LockedWritePoint { fs: self.fs(), wp, g: Some(g) })
-    }
-}
-
-impl LockedWritePoint<'_> {
+impl<'f> LockedWritePoint<'f> {
     fn guard(&self) -> &WritePointGuard<'_> {
         self.g.as_ref().expect("locked till it's dropped")
     }
@@ -383,9 +380,7 @@ impl LockedWritePoint<'_> {
         }
         sectors
     }
-}
 
-impl<'f> LockedWritePoint<'f> {
     /// Where its writes go in its stripe's buffer, if one of its buckets is a
     /// block of a stripe being made.
     pub fn ec_buf(&self) -> Option<core::ptr::NonNull<[u8]>> {

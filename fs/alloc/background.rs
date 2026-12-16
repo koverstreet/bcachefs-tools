@@ -449,7 +449,7 @@
  * without interrupting normal operation.
  */
 
-//! Alloc keys, and the alloc trigger - background.c's.
+//! Alloc keys, and the alloc trigger.
 //!
 //! An alloc key has had four versions. v1 packs its fields at fixed widths,
 //! a bit in @fields for each present; v2 and v3 have them as varints, and
@@ -464,11 +464,29 @@
 //! buckets; alloc_read loads a device's generations from them - or, before
 //! they existed, from the alloc keys.
 //!
-//! Where a bucket belongs in the lrus, and in need_discard, freespace and
-//! bucket_gens, is here: the alloc trigger writes its entries, and fsck
-//! checks them, by the same functions. C's allocator reads freespace by
-//! background.h's alloc_freespace_genbits(), which FreespacePos must agree
-//! with exactly - to the C integer types, wrapping and all.
+//! need_discard, freespace and bucket_gens are indexes of the alloc btree,
+//! each with its own encoding of a bucket's position - NeedDiscardPos,
+//! FreespacePos, BucketGensPos, converted to and from a bpos only at the
+//! btree. Where a bucket belongs in them and in the lrus is here: the alloc
+//! trigger writes its entries, and fsck checks them, by the same functions.
+//! The encodings are on disk, written by every kernel before this one too:
+//! they must match theirs exactly, to the integer widths and the wrapping.
+//!
+//! An alloc key's update is a step of the bucket state machine. The
+//! trigger's transactional phase works out the new state - a bucket emptied
+//! goes need_discard, its generation's bumped once it's free to - checks the
+//! transition, and updates what indexes the alloc btree: freespace, the
+//! lrus, bucket_gens, and the device's accounting. The atomic phase, with
+//! the commit's journal seq, stamps the bucket's journal seqs, its in-memory
+//! generation and open bucket, and kicks what the new state wants: a
+//! discard, invalidates, gc_gens.
+//!
+//! The trigger edits the key going in, in place, as all of today's
+//! alloc_v4 - every alloc update is made by alloc_to_v4_mut(), which grows
+//! it - and anything else is a bug the filesystem goes read-only for. Gc
+//! runs it on the keys in the btree, of whatever version, and only reads
+//! them; a deletion is worked through as an empty bucket's state, which goes
+//! nowhere.
 
 use core::mem::offset_of;
 use core::sync::atomic::Ordering;
@@ -502,8 +520,6 @@ use crate::{bkey_fsck_err_on, btree_trans, prt};
 /// it has to be gc'd: the gen is a u8, compared wrapping.
 pub const BUCKET_GC_GEN_MAX: u32 = 96;
 
-// ── Alloc keys before v4 ─────────────────────────────────────────────────
-
 macro_rules! uint {
     (8) => { u8 };
     (16) => { u16 };
@@ -513,7 +529,7 @@ macro_rules! uint {
 
 macro_rules! alloc_unpacked {
     ($(($name:ident, $bits:tt)),* $(,)?) => {
-        /// An alloc key from before v4, unpacked: bkey_alloc_unpacked. Its
+        /// An alloc key from before v4, unpacked. Its
         /// varint fields are BCH_ALLOC_FIELDS_V2()'s, each as wide.
         #[derive(Default)]
         struct AllocUnpacked {
@@ -561,7 +577,7 @@ macro_rules! alloc_v1_fields {
 
         impl AllocUnpacked {
             /// v1's fields, those present - @fields' bits - little endian at
-            /// @data, each its width: alloc_field_v1_get(). Those past a value
+            /// @data, each its width. Those past a value
             /// cut short are 0: validate refuses it, and to_text prints it.
             fn v1_fields(mut self, fields: u8, mut data: &[u8]) -> Self {
                 let mut v = [0u64; ALLOC_V1_FIELD_BYTES.len()];
@@ -628,8 +644,7 @@ impl AllocUnpacked {
     }
 }
 
-/// v1's value size, in u64s, by the fields it says it has:
-/// bch_alloc_v1_val_u64s().
+/// v1's value size, in u64s, by the fields it says it has.
 fn alloc_v1_val_u64s(a: &Alloc<Unvalidated>) -> usize {
     let fields: usize = ALLOC_V1_FIELD_BYTES.iter().enumerate()
         .filter(|&(i, _)| a.fields & 1 << i != 0)
@@ -638,10 +653,8 @@ fn alloc_v1_val_u64s(a: &Alloc<Unvalidated>) -> usize {
     (offset_of!(Alloc, repr.data) + fields).div_ceil(size_of::<u64>())
 }
 
-// ── Alloc keys as v4 ─────────────────────────────────────────────────────
-
 /// Alloc key @k, of whatever version, as a current one - one that isn't an
-/// alloc key, the slot of a bucket without one, as a zeroed one:
+/// alloc key, the slot of a bucket without one, as a zeroed one.
 pub fn alloc_to_v4<V: ?Sized + BkeyVal<State = Validated>>(k: BkeySC<'_, V>) -> AllocV4 {
     // A v4 by its length: fields past it are zero, as written before they
     // existed. Not by BACKPOINTERS_START - a key widened without updating
@@ -699,7 +712,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// The alloc key of bucket @pos for @edit, then queued as its update - the
-    /// update already queued, if there is one, edited in place:
+    /// update already queued, if there is one, edited in place.
     pub fn start_alloc_update<R>(
         &self,
         pos:   Bpos,
@@ -715,7 +728,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         let whole = k.arm::<AllocV4>()
             .filter(|a| a.k.bytes() >= size_of::<BkeyI<AllocV4>>());
         if let Some(a) = whole && self.in_mem(k.val_ptr().cast()) {
-            // by its value, as C's container_of(): the header @k has may be a copy
+            // the key, found from its value: the header @k has may be a copy
             let key = k.val_ptr().cast::<u8>().wrapping_sub(size_of::<Bkey>()).cast_mut();
             let a = unsafe { TransBkey::from_raw_room(self, key.cast(), a.k.u64s.into()) };
             return edit(&mut unsafe { a.whole_unchecked() });
@@ -725,8 +738,6 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.edit_update(&iter, a, flags, edit)
     }
 }
-
-// ── Alloc keys: validate, swab, to_text ──────────────────────────────────
 
 fn alloc_v1_validate(v: &BkeyValidate<'_, '_, Alloc<Unvalidated>>) -> Result<(), BchError> {
     let (have, want) = (v.k.k.val_u64s(), alloc_v1_val_u64s(v.k.v()));
@@ -886,7 +897,7 @@ impl<S: InPlace> AllocV4<S> {
         self.data_type.get()
     }
 
-    /// u32s added as C's, wrapping.
+    /// u32s added wrapping.
     pub(crate) fn sectors_dirty(&self) -> i64 {
         i64::from(self.stripe_sectors().wrapping_add(self.dirty_sectors))
     }
@@ -900,7 +911,7 @@ impl<S: InPlace> AllocV4<S> {
     }
 
     /// The sectors of @ca's bucket that aren't in use, a full bucket of them
-    /// if it's empty but not free - the sectors taken as an int, as C's.
+    /// if it's empty but not free - the sectors taken as an int.
     fn sectors_fragmented(&self, ca: &Dev) -> i64 {
         let d = self.sectors() as i32;
         let bucket_size = i32::from(ca.mi.get().bucket_size);
@@ -915,7 +926,7 @@ impl<S: InPlace> AllocV4<S> {
     }
 
     /// Its time in its device's read lru, 0 for none - only cached data is
-    /// in it: alloc_lru_idx_read().
+    /// in it.
     pub fn lru_idx_read(&self) -> u64 {
         if self.data_type() == DataType::cached {
             self.io_time[READ] & LRU_TIME_MAX
@@ -925,8 +936,7 @@ impl<S: InPlace> AllocV4<S> {
     }
 
     /// Its time in @ca's fragmentation lru, 0 for none - how full it is, as a
-    /// fraction of 1 << 31, for movable data with room it isn't using:
-    /// alloc_lru_idx_fragmentation().
+    /// fraction of 1 << 31, for movable data with room it isn't using.
     pub fn lru_idx_fragmentation(&self, ca: &Dev) -> u64 {
         if self.data_type().known().is_none() ||
            !self.data_type().is_movable() ||
@@ -942,7 +952,7 @@ impl<S: InPlace> AllocV4<S> {
 
     /// Its value's size in u64s by its own account: from where its
     /// backpointers start - v4's original size, if that's unset - and any
-    /// inline: alloc_v4_u64s_noerror().
+    /// inline.
     fn u64s_noerror(&self) -> usize {
         let start = match self.backpointers_start() {
             0 => AllocV4::U64s_V0 as usize,
@@ -951,8 +961,7 @@ impl<S: InPlace> AllocV4<S> {
         start + usize::from(self.nr_backpointers()) * (size_of::<Backpointer>() / size_of::<u64>())
     }
 
-    /// How far its generation is past its oldest pointer's, wrapping:
-    /// alloc_gc_gen().
+    /// How far its generation is past its oldest pointer's, wrapping.
     pub fn gc_gen(&self) -> u8 {
         self.generation.wrapping_sub(self.oldest_gen)
     }
@@ -985,13 +994,6 @@ impl AllocV4 {
     }
 }
 
-// ── Positions in the btrees an alloc key indexes into ────────────────────
-//
-// need_discard, freespace and bucket_gens are indexes of the alloc btree,
-// each with its own encoding of a bucket's position - background.h's
-// inlines, for Rust: positions as their own types, converted to and from
-// bpos at the btree.
-
 /// A bucket's entry in the need_discard btree: the journal seq it became
 /// empty at, then the bucket, as bucket_to_u64().
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1023,12 +1025,11 @@ pub(crate) const FREESPACE_GENBITS_SHIFT: u32 = 56;
 pub(crate) const FREESPACE_GENBITS_NR: u64 = (u8::MAX >> 4) as u64 + 1;
 
 /// A free bucket's place in the freespace btree: the bucket, with the high
-/// bits of its gc gen in the top bits of the offset - alloc_freespace_pos().
+/// bits of its gc gen in the top bits of the offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreespacePos {
     pub bucket:  Bpos,
-    /// The bucket's gc gen >> 4: alloc_freespace_genbits() >> 56. Read from
-    /// the btree, whatever the top 8 bits hold.
+    /// The bucket's gc gen >> 4, read from the btree whatever the top 8 bits hold.
     pub genbits: u8,
 }
 
@@ -1051,8 +1052,7 @@ impl FreespacePos {
 }
 
 /// Where a bucket's generation is in the bucket_gens btree: the key - one per
-/// BucketGens::NR buckets - and its index in the key's gens[]:
-/// alloc_gens_pos().
+/// BucketGens::NR buckets - and its index in the key's gens[].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BucketGensPos {
     pub key: Bpos,
@@ -1068,19 +1068,15 @@ impl BucketGensPos {
         }
     }
 
-    /// The bucket it's the gen of: bucket_gens_pos_to_alloc().
     pub fn bucket(self) -> Bpos {
         pos(self.key.inode, self.key.offset << BucketGens::BITS | self.idx as u64)
     }
 
-    /// The bucket's gen in @k, its bucket_gens key - 0 if it hasn't one:
-    /// alloc_gen().
+    /// The bucket's gen in @k, its bucket_gens key - 0 if it hasn't one.
     pub fn bucket_gen(self, k: BkeySC<'_>) -> u8 {
         k.arm::<BucketGens>().map_or(0, |g| g.v().gens[self.idx])
     }
 }
-
-// ── bucket_gens keys ─────────────────────────────────────────────────────
 
 impl BkeyOps for BucketGens {
     fn validate(v: &BkeyValidate<'_, '_, BucketGens<Unvalidated>>) -> Result<(), BchError> {
@@ -1185,74 +1181,8 @@ fn alloc_read(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(alloc_read => alloc_read);
 
-#[cfg(test)]
-mod tests {
-    //! Unpacking alloc keys from before v4: nothing writes those any more, and
-    //! only an upgrade from a filesystem old enough to have them reads them -
-    //! nothing else would notice them wrong.
-
-    use super::*;
-
-    fn varints(vals: &[u64]) -> ([u8; 64], usize) {
-        let mut out = [0u8; 64];
-        let n = vals.iter().fold(0, |n, &v| n + varint::encode(&mut out[n..], v));
-        (out, n)
-    }
-
-    #[test]
-    fn alloc_v1_fields() {
-        // read_time, data_type and stripe present: bits 0, 2, 6
-        let data = [0x34, 0x12, 0x05, 0x78, 0x56, 0x34, 0x12];
-        let u = AllocUnpacked::default().v1_fields(1 << 0 | 1 << 2 | 1 << 6, &data);
-
-        assert_eq!((u.read_time, u.write_time, u.data_type, u.dirty_sectors, u.stripe),
-                   (0x1234, 0, 5, 0, 0x1234_5678));
-
-        // cut short - to_text prints what validate refuses
-        let u = AllocUnpacked::default().v1_fields(1 << 0 | 1 << 6, &data[..4]);
-        assert_eq!((u.read_time, u.stripe), (0x1234, 0));
-    }
-
-    #[test]
-    fn alloc_varint_fields() {
-        let (d, n) = varints(&[1 << 40, 7, 100, 200, 3]);
-        let u = AllocUnpacked::default().varint_fields(&d[..n], 5).expect("fields that fit");
-        assert_eq!((u.read_time, u.write_time, u.dirty_sectors, u.cached_sectors, u.stripe, u.stripe_redundancy),
-                   (1 << 40, 7, 100, 200, 3, 0));
-
-        // more fields than this version knows: the rest ignored
-        let (d, n) = varints(&[1, 2, 3, 4, 5, 6, 7, 8]);
-        assert!(AllocUnpacked::default().varint_fields(&d[..n], 8).is_some());
-
-        // dirty_sectors is 32 bits
-        let (d, n) = varints(&[0, 0, 1 << 32]);
-        assert!(AllocUnpacked::default().varint_fields(&d[..n], 3).is_none());
-
-        // a varint cut short
-        let (d, n) = varints(&[0, 0, 1 << 20]);
-        assert!(AllocUnpacked::default().varint_fields(&d[..n - 1], 3).is_none());
-    }
-}
-
-// ── The alloc trigger ────────────────────────────────────────────────────
-//
-// An alloc key's update is a step of the bucket state machine. The
-// transactional phase works out the new state - a bucket emptied goes
-// need_discard, its generation's bumped once it's free to - checks the
-// transition, and updates what indexes the alloc btree: freespace, the lrus,
-// bucket_gens, and the device's accounting. The atomic phase, with the
-// commit's journal seq, stamps the bucket's journal seqs, its in-memory
-// generation and open bucket, and kicks what the new state wants: a discard,
-// invalidates, gc_gens.
-//
-// It edits the key going in, in place, as all of today's alloc_v4 - every
-// alloc update is made by alloc_to_v4_mut(), which grows it - and anything
-// else is a bug the filesystem goes read-only for. Gc runs it on the keys in
-// the btree, of whatever version, and only reads them; a deletion is
-// worked through as an empty bucket's state, which goes nowhere.
-
 impl AllocV4 {
-    /// u32s added as C's, wrapping.
+    /// u32s added wrapping.
     fn sectors_total(&self) -> i64 {
         i64::from(self.stripe_sectors.wrapping_add(self.dirty_sectors).wrapping_add(self.cached_sectors))
     }
@@ -1308,7 +1238,7 @@ fn transition_text(fs: &Fs, what: core::fmt::Arguments<'_>, old: BkeySC<'_>, new
     let mut buf = Printbuf::new();
     let out = &mut buf;
     prt!(out, "{what}\nold: {}\nnew: {}\n", old.to_text(fs), new.to_text(fs));
-    // skipping this frame, as C's from the trigger did
+    // skipping this frame
     let _ = prt_current_backtrace(&mut buf, 0);
     buf
 }
@@ -1429,8 +1359,7 @@ fn alloc_check_no_stripe_refs(t: &TransAttempt<'_, '_>, old: BkeySC<'_>, new: Bk
     Ok(())
 }
 
-/// The alloc key going in, @op.new, edited in place - see the top of the
-/// section.
+/// The alloc key going in, @op.new, edited in place - see the file comment.
 fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     use UpdateTriggerFlags as F;
     let fs = t.fs();
@@ -1573,8 +1502,6 @@ fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result
             new_a.io_time[READ] = fs.current_io_time(READ);
         }
 
-        // the ids as C's were, u16s: the device's own as its read lru's, and
-        // bucket_fragmentation_lru()'s
         lru_change(t, LruId::from(p.inode as u16), bucket_to_u64(p),
                    old_a.lru_idx_read(), new_a.lru_idx_read())?;
         lru_change(t, LruId::from((LRU_BUCKET_FRAGMENTATION_START + dev) as u16), bucket_to_u64(p),
@@ -1665,8 +1592,6 @@ fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result
 
 static ALLOC: Trigger = Trigger(trigger_alloc);
 
-// ── Removing a device ────────────────────────────────────────────────────
-
 /// Device @dev's need_discard entries: keyed by journal seq, so found by
 /// scanning.
 fn dev_remove_need_discard(fs: &Fs, dev: u64) -> Result<(), BchError> {
@@ -1696,8 +1621,6 @@ pub(crate) fn dev_remove_alloc(fs: &Fs, ca: &Dev) -> Result<(), BchError> {
     fs.dev_usage_remove(ca)
 }
 
-// ── Bucket IO clocks ─────────────────────────────────────────────────────
-
 /// @bucket's io_time for @rw, made now: a read of its cached data, so its
 /// place in the read lru is as recently used.
 fn bucket_io_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos, rw: usize) -> Result<(), BchError> {
@@ -1721,4 +1644,53 @@ fn bucket_io_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos, rw: usize) -> Re
 pub(crate) fn bucket_read_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos) -> Result<(), BchError> {
     t.relock()?;
     bucket_io_time_reset(t, bucket, READ)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unpacking alloc keys from before v4: nothing writes those any more, and
+    //! only an upgrade from a filesystem old enough to have them reads them -
+    //! nothing else would notice them wrong.
+
+    use super::*;
+
+    fn varints(vals: &[u64]) -> ([u8; 64], usize) {
+        let mut out = [0u8; 64];
+        let n = vals.iter().fold(0, |n, &v| n + varint::encode(&mut out[n..], v));
+        (out, n)
+    }
+
+    #[test]
+    fn alloc_v1_fields() {
+        // read_time, data_type and stripe present: bits 0, 2, 6
+        let data = [0x34, 0x12, 0x05, 0x78, 0x56, 0x34, 0x12];
+        let u = AllocUnpacked::default().v1_fields(1 << 0 | 1 << 2 | 1 << 6, &data);
+
+        assert_eq!((u.read_time, u.write_time, u.data_type, u.dirty_sectors, u.stripe),
+                   (0x1234, 0, 5, 0, 0x1234_5678));
+
+        // cut short - to_text prints what validate refuses
+        let u = AllocUnpacked::default().v1_fields(1 << 0 | 1 << 6, &data[..4]);
+        assert_eq!((u.read_time, u.stripe), (0x1234, 0));
+    }
+
+    #[test]
+    fn alloc_varint_fields() {
+        let (d, n) = varints(&[1 << 40, 7, 100, 200, 3]);
+        let u = AllocUnpacked::default().varint_fields(&d[..n], 5).expect("fields that fit");
+        assert_eq!((u.read_time, u.write_time, u.dirty_sectors, u.cached_sectors, u.stripe, u.stripe_redundancy),
+                   (1 << 40, 7, 100, 200, 3, 0));
+
+        // more fields than this version knows: the rest ignored
+        let (d, n) = varints(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(AllocUnpacked::default().varint_fields(&d[..n], 8).is_some());
+
+        // dirty_sectors is 32 bits
+        let (d, n) = varints(&[0, 0, 1 << 32]);
+        assert!(AllocUnpacked::default().varint_fields(&d[..n], 3).is_none());
+
+        // a varint cut short
+        let (d, n) = varints(&[0, 0, 1 << 20]);
+        assert!(AllocUnpacked::default().varint_fields(&d[..n - 1], 3).is_none());
+    }
 }
