@@ -115,6 +115,12 @@ pub struct ExtentPtrDecoded {
     pub ec: ExtentStripePtr,
 }
 
+impl ExtentPtrDecoded {
+    pub fn in_stripe_block(&self, idx: u64, block: u32) -> bool {
+        self.has_ec && self.ec.idx() == idx && u32::from(self.ec.block()) == block
+    }
+}
+
 #[stable_enum(closed)]
 #[mask(ReadFlags: u32)]
 #[repr(u32)]

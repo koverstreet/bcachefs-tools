@@ -31,7 +31,6 @@ use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::ec::format::Stripe;
 use crate::alloc::capacity::ReservationFlags;
-use crate::data::extents::ExtentPtrDecoded;
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
@@ -150,8 +149,8 @@ fn drop_block_extent(t: &TransAttempt<'_, '_>, idx: u64, block: u32, bp: BkeySC<
     let Some((iter, k)) = ext else { return Ok(()) };
     let Some(kp) = k.arm::<Ptrs>() else { return Ok(()) };
 
-    let ours = |p: &ExtentPtrDecoded| p.has_ec && p.ec.idx() == idx && u32::from(p.ec.block()) == block;
-    let Some(dev) = kp.ptrs_decoded(fs).find(|d| ours(&d.p)).map(|d| u32::from(d.p.ptr.dev())) else {
+    let ours = kp.ptrs_decoded(fs).find(|d| d.p.in_stripe_block(idx, block));
+    let Some(dev) = ours.map(|d| u32::from(d.p.ptr.dev())) else {
         return Ok(());
     };
 
@@ -159,7 +158,7 @@ fn drop_block_extent(t: &TransAttempt<'_, '_>, idx: u64, block: u32, bp: BkeySC<
     {
         let mut kp = n.reborrow().arm::<PtrsMut>().expect("a key with pointers, as it had ours");
         if dev == MEMBER_INVALID {
-            kp.drop_ptrs_noerror(fs, |d| ours(&d.p));
+            kp.drop_ptrs_noerror(fs, |d| d.p.in_stripe_block(idx, block));
         } else {
             kp.drop_ec(fs, dev);
         }
@@ -306,7 +305,7 @@ fn evacuate_block_extent(r: &RepairRound<'_, '_>, t: &TransAttempt<'_, '_>, idx:
     let mut d = DataUpdateOpts { read_dev: u32::MAX, ..::pin_init::zeroed() };
     // the copies killed free nothing till the stripe's rebuilt
     d.bits.set_reserve_killed(true);
-    if !evacuate_ptrs(t, k, &opts, &mut d, |p| p.has_ec && p.ec.idx() == idx && u32::from(p.ec.block()) == block)? {
+    if !evacuate_ptrs(t, k, &opts, &mut d, |p| p.in_stripe_block(idx, block))? {
         return Ok(());
     }
 
