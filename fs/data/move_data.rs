@@ -19,25 +19,19 @@
 //!
 //! The phys walk resolves every backpointer it passes, moving its key or not:
 //! resolving is what repairs a dangling one (backpointer_to_missing_ptr,
-//! autofix). And the audit of each bucket's backpointers against its alloc
-//! key, check_one_bucket_backpointer_mismatch(), run as the walk passes the
-//! bucket, can only see missing backpointers once the dangling ones are gone:
-//! a dangling one still counts its data_type, gen and length in the sums,
-//! hiding the mismatch forever - and copygc livelocks, its is_movable
-//! approving the bucket, evacuation skipping every backpointer and moving
-//! nothing. A walk that finishes audits the buckets past its last
-//! backpointer; one that stopped doesn't - it didn't skip them, it stopped,
-//! and the audit is slow enough to be what someone who hit ctrl-C waits on.
+//! autofix). It walks a bucket at a time, as BpExtents, checked against the
+//! bucket's alloc key: a bucket short of backpointers is walked again after a
+//! flush, and if still short, marked - or copygc livelocks, picking a bucket
+//! whose evacuation can't see what's in it.
 //!
 //! A stripe isn't moved: the phys walk of a scrub checks its blocks against
 //! their checksums instead (ec/repair.rs's scrub_stripe_block()).
 
 use crate::fs::{Dev, Fs};
-use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos};
+use crate::alloc::backpointers::{BpExtents, Extent};
 use crate::alloc::capacity::DiskReservation;
-use crate::alloc::check_backpointers::check_one_bucket_backpointer_mismatch;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{pos, BkeyI, BkeySC};
+use crate::btree::bkey::BkeySC;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::scrub::btree_node_scrub;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels, CommitFlags, TransAttempt};
@@ -66,7 +60,7 @@ use crate::os::kernel::current_id;
 use crate::os::kthread::Daemon;
 use crate::util::Printbuf;
 use crate::{message, warn_once};
-use core::ops::Range;
+use core::ops::{ControlFlow, Range};
 use crate::format::{Bpos, Btree, DataType, DataTypes, Backpointer, CsumType};
 
 /// What to move: of @k, in @btree, with @io_opts, the move's options filled
@@ -268,21 +262,21 @@ impl Moving<'_> {
 
 struct PhysWalk {
     dev:            u32,
-    /// Sectors @start..@end
-    start:          u64,
-    end:            u64,
+    buckets:        Range<u64>,
+    generation:     Option<u8>,
     /// The data types to move
     data_types:     DataTypes,
     /// Scrub: check the device's stripe blocks against their checksums
     verify_stripes: bool,
-    /// Copygc's: the audit schedules its repair ratelimited
+    /// Copygc's: a bucket short of backpointers has its repair scheduled
+    /// ratelimited
     copygc:         bool,
 }
 
 impl PhysWalk {
-    /// Every data type, no stripe scrub, no copygc.
-    fn new(dev: u32, start: u64, end: u64) -> Self {
-        PhysWalk { dev, start, end, data_types: DataTypes::FULL, verify_stripes: false, copygc: false }
+    /// Every generation and data type, no stripe scrub, no copygc.
+    fn new(dev: u32, buckets: Range<u64>) -> Self {
+        PhysWalk { dev, buckets, generation: None, data_types: DataTypes::FULL, verify_stripes: false, copygc: false }
     }
 }
 
@@ -290,53 +284,37 @@ impl PhysWalk {
 struct PhysWalker<'a, 'm, 'p> {
     mover:        Mover<'a, 'm, 'p>,
     w:            &'a PhysWalk,
-    /// The device, audited as the walk passes its buckets: none if @dev isn't
-    /// a member
-    ca:           Option<&'a Dev>,
-    last_flushed: WbMaybeFlush,
-    /// Buckets below it audited
-    audited:      u64,
+    ca:           &'a Dev,
     /// The backpointer whose stripe block was scrubbed last: the scrub closed
     /// the attempt, and the walk comes back to it
     stripe_scrubbed: Option<Bpos>,
 }
 
 impl PhysWalker<'_, '_, '_> {
-    /// The buckets up to @bucket audited.
-    fn audit_to(&mut self, bucket: u64) {
-        let Some(ca) = self.ca else { return };
-        while self.audited < bucket {
-            let _ = check_one_bucket_backpointer_mismatch(self.mover.moving.trans(), ca, self.audited, self.w.copygc,
-                                                          self.last_flushed.borrow());
-            self.audited += 1;
-        }
-    }
-
-    /// Backpointer @k's key resolved - and moved, if it's of a data type
-    /// moved and the predicate picks it. An error stops the walk. Not
-    /// inlined: its iterator and keys aren't needed in the frame the walk
-    /// ratelimits in, running the moves' index updates.
+    /// What backpointer @bp points to moved, if it's of a data type moved and
+    /// the predicate picks it. An error stops the walk. Not inlined: its
+    /// frame isn't needed while the walk ratelimits, running the moves' index
+    /// updates.
     #[inline(never)]
-    fn bp(&mut self, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
-        let Some(bp) = BkeyI::<Backpointer>::from_key(k) else { return Ok(()) };
-        let bp = &bp;
+    fn bp(&mut self, t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
+        -> Result<(), BchError>
+    {
         let fs = t.fs();
         let moving = self.mover.moving;
-        let v = &bp.v;
+        let v = *bp.v();
         let moved = self.w.data_types.has(v.data_type.get());
 
         moving.stats().at.offset.set(bp.k.p.offset >> fs.sb.extent_bp_shift.get());
 
-        let mut iter = BtreeIter::uninit(t.trans());
-        let Some((iter, k)) = backpointer_get_key(t, BkeySC::from(bp), &mut iter, BtreeIterFlags::empty(),
-                                                  self.last_flushed.borrow())? else { return Ok(()) };
+        let Some((iter, k)) = ext else { return Ok(()) };
 
         if v.level == 0 && v.btree_id.get() == Btree::stripes {
-            let Some(ca) = self.ca.filter(|_| self.w.verify_stripes && moved) else { return Ok(()) };
-            if self.stripe_scrubbed == Some(bp.k.p) {
+            let bp_pos = bp.k.p;
+            if !(self.w.verify_stripes && moved) || self.stripe_scrubbed == Some(bp_pos) {
                 return Ok(());
             }
-            let Some((stripe, block)) = stripe_block_to_scrub(ca, k, BkeySC::from(bp)) else { return Ok(()) };
+            let ca = self.ca;
+            let Some((stripe, block)) = stripe_block_to_scrub(ca, k, bp) else { return Ok(()) };
 
             /*
              * The read with no attempt open: the path to the stripe would be
@@ -348,7 +326,7 @@ impl PhysWalker<'_, '_, '_> {
                 let s = BkeySC::from(&stripe).arm::<Stripe>().expect("a stripe");
                 let ret = scrub_stripe_block(moving, trans, ca, s, block);
                 if !ret.as_ref().is_err_and(BchError::is_restart) {
-                    *scrubbed = Some(bp.k.p);
+                    *scrubbed = Some(bp_pos);
                 }
                 ret
             }));
@@ -403,49 +381,30 @@ impl Moving<'_> {
         let trans = self.trans();
         let fs = trans.fs();
 
-        let bp_dev = u64::from(w.dev);
         // userspace might have supplied @dev
-        let ca = fs.dev_get(w.dev);
-
-        let end = ca.as_ref().map_or(w.end, |ca| w.end.min(ca.bucket_to_sector(ca.mi.get().nbuckets)));
-        let shift = fs.sb.extent_bp_shift.get();
-        let bp_end = pos(bp_dev, end << shift);
+        let Some(ca) = fs.dev_get(w.dev) else { return Ok(()) };
 
         let mut walker = PhysWalker {
             mover:        Mover { moving: self, bucket, name, pred },
             w,
-            ca:           ca.as_deref(),
-            last_flushed: WbMaybeFlush::new(),
-            audited:      ca.as_ref().map_or(0, |ca| ca.sector_to_bucket(w.start)),
+            ca:           &ca,
             stripe_scrubbed: None,
         };
-
-        let mut bp_iter = BtreeIter::new(trans, Btree::backpointers, pos(bp_dev, w.start << shift),
-                                         BtreeIterFlags::empty());
+        let mut last_flushed = WbMaybeFlush::new();
 
         match trans.write_buffer_tryflush() {
             Err(e) if e.matches(Errno::EROFS) => return Err(e),
             r => fs.log().err_msg(r, message!("flushing btree write buffer"))?,
         }
 
-        bp_iter.for_each_max(trans, bp_end, |t, _, k| {
-            // the buckets before this backpointer's, which the audit runs
-            // transactions of its own for: then the same position again
-            let bucket = walker.ca.map(|ca| BackpointerPos::from_bpos(fs, k.k.p).bucket(ca).offset);
-            if let Some(bucket) = bucket.filter(|&b| walker.audited < b) {
-                return Err(t.close(CommitFlags::empty(), |_| {
-                    walker.audit_to(bucket);
-                    Ok(())
-                }));
-            }
-
-            walker.bp(t, k)?;
-            // between backpointers: it unlocks, and @k is done with
-            self.ratelimit()
-        })?;
-
-        if let Some(ca) = walker.ca {
-            walker.audit_to(ca.sector_to_bucket(end));
+        for b in w.buckets.start..w.buckets.end.min(ca.mi.get().nbuckets) {
+            BpExtents::bucket(&ca, b, w.generation, w.copygc)
+                .for_each(trans, BtreeIterFlags::empty(), last_flushed.borrow(), |t, bp, ext| {
+                    walker.bp(t, bp, ext)?;
+                    // between backpointers: it unlocks, and the extent is done with
+                    self.ratelimit()?;
+                    Ok(ControlFlow::Continue(()))
+                })?;
         }
         Ok(())
     }
@@ -465,9 +424,9 @@ impl Moving<'_> {
         let Some(ca) = fs.dev_get(bucket.inode as u32) else { return Ok(()) };
 
         let w = PhysWalk {
-            copygc: true,
-            ..PhysWalk::new(bucket.inode as u32, ca.bucket_to_sector(bucket.offset),
-                            ca.bucket_to_sector(bucket.offset + 1))
+            generation: u8::try_from(generation).ok(),
+            copygc:     true,
+            ..PhysWalk::new(bucket.inode as u32, bucket.offset..bucket.offset + 1)
         };
         let mut name = Printbuf::new();
         write!(name, "evacuate_bucket_pred gen={generation}");
@@ -509,7 +468,7 @@ fn scrub(fs: &Fs, me: &Daemon, stats: &MoveStats, arg: IoctlDataScrub) -> Result
     let w = PhysWalk {
         data_types:     arg.data_types,
         verify_stripes: true,
-        ..PhysWalk::new(dev, 0, u64::MAX)
+        ..PhysWalk::new(dev, 0..u64::MAX)
     };
     ctxt.move_data_phys(None, &w, "scrub_pred", &mut |t, _, k, _, data_opts| {
         if !k.is::<BtreePtrV2>() {
