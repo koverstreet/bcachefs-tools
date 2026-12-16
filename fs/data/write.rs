@@ -750,7 +750,7 @@ use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
 use core::fmt;
 use core::pin::Pin;
-use cstruct_macros::{Init, bitfield, stable_enum, TypeInfo, BitfieldMembers};
+use cstruct_macros::{Init, bitfield, stable_enum, BitfieldMembers};
 use nestify::nest;
 
 #[stable_enum(closed)]
@@ -772,8 +772,7 @@ pub enum WriteFlagBit {
 
 nest! {
     /* made by init(): bch2_write_op_init() */
-    #[repr(C)]
-    #[derive(BitfieldMembers, TypeInfo, Init)]
+    #[derive(BitfieldMembers, Init)]
     #[init(by_value)]
     #[init_args(fs: &Fs, opts: IoOpts)]
     pub struct WriteArgs {
