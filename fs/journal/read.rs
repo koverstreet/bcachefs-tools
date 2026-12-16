@@ -161,7 +161,7 @@ impl JournalReplay {
         Ok(r)
     }
 
-    /// XXX: validate_kept() validates the jset in place, and nothing in the
+    /// XXX: validate_entries() validates the jset in place, and nothing in the
     /// type says it has run: a replay should be Unvalidated until then.
     pub fn jset(&self) -> &Jset {
         unsafe { self.j.assume_validated() }
@@ -959,10 +959,11 @@ fn journal_gaps<'a>(fs: &'a Fs, entries: &'a JournalEntries, replay: &Range<u64>
     })
 }
 
-fn journal_check_for_missing(fs: &Fs, entries: &JournalEntries, replay: &Range<u64>)
+fn journal_check_for_missing<'a>(fs: &Fs, replay: &Range<u64>,
+                                 gaps: impl Iterator<Item = (Range<u64>, Option<&'a Replay>, &'a Replay)>)
     -> Result<(), BchError>
 {
-    for (missing, prev, i) in journal_gaps(fs, entries, replay) {
+    for (missing, prev, i) in gaps {
         let mut buf = Printbuf::new();
         prt!(&mut buf, "journal entries {} missing! (replaying {})", Seqs(&missing), Seqs(replay));
 
@@ -1030,13 +1031,15 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
         need_from = need_from.min(p.j.last_seq.get());
     }
 
-    let reread = need_from..fs.journal_replay_seq_start.get();
+    let window = fs.journal_replay_seqs();
+    let reread = need_from..window.start;
     if reread.is_empty() {
         return Ok(());
     }
 
     fs.log().info(message!("journal rewind: re-reading entries {}", Seqs(&reread)));
 
+    let validated_from = entries.kept(..).next().map_or(window.start, |i| i.seq());
     {
         stack_pin_init!(let read: ReadLock<'_> = new_lock!(ReadState {
             entries:         &mut *entries,
@@ -1050,6 +1053,11 @@ pub fn journal_reread_for_rewind(fs: &Fs) -> Result<(), BchError> {
     for i in entries.slots_mut(need_from..).flatten() {
         i.ignore_not_dirty = false;
     }
+
+    validate_entries(fs, entries, need_from..validated_from)?;
+    let window = need_from..window.end;
+    journal_check_for_missing(fs, &window,
+        journal_gaps(fs, entries, &window).take_while(|(missing, ..)| missing.start < reread.end))?;
 
     fs.journal_replay_seq_start.set(need_from);
     Ok(())
@@ -1134,16 +1142,9 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
         }
     }
 
-    for i in state.entries.slots_mut(keep_from..).flatten().filter(|i| !i.ignored()) {
-        if fs.journal_seq_is_blacklisted(i.seq(), true) {
-            fsck_err_on!(fs, !i.j.no_flush(), jset_seq_blacklisted,
-                         "found blacklisted journal entry {}", i.seq())?;
-            i.ignore_blacklisted = true;
-        }
-    }
-
-    journal_check_for_missing(fs, state.entries, &replay)?;
-    validate_kept(fs, rewind_ranges, state.entries, replay.start)?;
+    validate_entries(fs, state.entries, keep_from..)?;
+    journal_check_for_missing(fs, &replay, journal_gaps(fs, state.entries, &replay))?;
+    read_rewind_state(fs, rewind_ranges, state.entries, replay.start);
 
     let rewind_seq = fs.journal.lock.rewind_seq.get();
     if rewound_from.is_some_and(|from| rewind_seq > from) {
@@ -1156,10 +1157,15 @@ pub fn journal_read(fs: &Fs) -> Result<JournalStartInfo, BchError> {
     Ok(JournalStartInfo { cur_seq, clean })
 }
 
-fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<Range<u64>>, entries: &mut JournalEntries, replay_start: u64)
-    -> Result<(), BchError>
-{
-    for i in entries.slots_mut(..).flatten().filter(|i| !i.ignored()) {
+fn validate_entries(fs: &Fs, entries: &mut JournalEntries, seqs: impl RangeBounds<u64>) -> Result<(), BchError> {
+    for i in entries.slots_mut(seqs).flatten().filter(|i| !i.ignored()) {
+        if fs.journal_seq_is_blacklisted(i.seq(), true) {
+            fsck_err_on!(fs, !i.j.no_flush(), jset_seq_blacklisted,
+                         "found blacklisted journal entry {}", i.seq())?;
+            i.ignore_blacklisted = true;
+            continue;
+        }
+
         if i.ptrs().iter().any(|p| !p.csum_good) {
             journal_print_checksum_error(fs, i);
         }
@@ -1173,11 +1179,14 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<Range<u64>>, entries: &mut Jou
             JsetCheck::None => unreachable!("a kept entry's magic was checked when it was read"),
         }
     }
+    Ok(())
+}
 
-    /*
-     * Rewind state only from the entries we replay: one kept for the
-     * journal scrub could hold a rewind range that's long done.
-     */
+/*
+ * Rewind state only from the entries we replay: one kept for the
+ * journal scrub could hold a rewind range that's long done.
+ */
+fn read_rewind_state(fs: &Fs, rewind_ranges: &mut Vec<Range<u64>>, entries: &JournalEntries, replay_start: u64) {
     for i in entries.kept(replay_start..) {
         for entry in i.jset().start.iter() {
             match entry.typed() {
@@ -1194,7 +1203,6 @@ fn validate_kept(fs: &Fs, rewind_ranges: &mut Vec<Range<u64>>, entries: &mut Jou
             }
         }
     }
-    Ok(())
 }
 
 impl Fs {
