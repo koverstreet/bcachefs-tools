@@ -85,7 +85,7 @@ use crate::format::Btree;
 #[repr(C)]
 #[derive(TypeInfo, Init)]
 #[init_for(InodeInfo<New>)]
-#[init_args(sb: &SuperBlock, slot: Slot<'_, InodeInfo>, gfp: Flags)]
+#[init_args(sb: &SuperBlock, list_slot: Slot<'_, InodeInfo>, gfp: Flags)]
 pub struct InodeInfo<St = Live> {
     #[pin]
     #[init(VfsInode::new(sb, gfp))]
@@ -103,7 +103,7 @@ pub struct InodeInfo<St = Live> {
 
     /* its place on the filesystem's list, from before it's made: on it once it's in the cache */
     #[pin]
-    #[init(unsafe { Listed::reserved(slot) })]
+    #[init(unsafe { Listed::reserved(list_slot) })]
     pub ei_listed: Placed<Listed<InodeInfo>, crate::at!(InodeInfo<St>.ei_listed)>,
     pub ei_flags: EnumSet<InodeInfoFlag, AtomicUsize>,
 

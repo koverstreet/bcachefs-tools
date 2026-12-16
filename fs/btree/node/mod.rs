@@ -77,7 +77,7 @@ use pin_init::pin_data;
 #[pin_data]
 #[repr(C)]
 #[derive(Init)]
-#[init_args(fs: &Fs, slot: Slot<'_, BtreeNode>, lock_flags: SixLockInitFlags, gfp: Flags)]
+#[init_args(fs: &Fs, list_slot: Slot<'_, BtreeNode>, lock_flags: SixLockInitFlags, gfp: Flags)]
 pub struct BtreeNode {
     #[pin]
     #[init(BtreeBkeyCachedCommon::init(false, lock_flags, gfp))]
@@ -124,7 +124,7 @@ pub struct BtreeNode {
 
     /* its place in bc->nodes, from before it's made */
     #[pin]
-    #[init(unsafe { Listed::reserved(slot) })]
+    #[init(unsafe { Listed::reserved(list_slot) })]
     pub listed: Placed<Listed<BtreeNode>, crate::at!(BtreeNode.listed)>,
 
     // never moved, nor freed while the fs runs: what linking it promises -
