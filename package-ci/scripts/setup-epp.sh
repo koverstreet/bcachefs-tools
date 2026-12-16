@@ -25,6 +25,7 @@ apt-get install -y \
     sbuild \
     mmdebstrap \
     aptly \
+    cargo-vendor-filterer \
     gnupg \
     devscripts \
     git-buildpackage \
@@ -42,7 +43,7 @@ fi
 
 echo "=== Creating CI directory structure ==="
 CI_DIR="/home/aptbcachefsorg/package-ci"
-mkdir -p "$CI_DIR/scripts" "$CI_DIR/cache/rustup" "$CI_DIR/cache/cargo" "$CI_DIR/cache/apt"
+mkdir -p "$CI_DIR/scripts" "$CI_DIR/cache"
 chown -R aptbcachefsorg:aptbcachefsorg "$CI_DIR"
 
 echo "=== Enabling lingering for rootless podman ==="

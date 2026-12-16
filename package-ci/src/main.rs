@@ -21,6 +21,9 @@
 /// The loop fills the gap. New push = update desired, loop picks it up.
 /// Same pattern as ktest CI and the filesystem's own reconcile pass.
 
+mod cmd;
+mod source;
+
 use anyhow::{Context, Result};
 use chrono::Local;
 use log::{error, info, warn};
@@ -549,8 +552,6 @@ struct Config {
     max_remote_jobs: usize,
     /// Poll interval when idle
     poll_interval: Duration,
-    /// The source build's Rust, by rustup: the binary builds take their distro's
-    rust_version: String,
     /// Maximum time for a single build before it gets killed
     build_timeout: Duration,
 }
@@ -566,7 +567,6 @@ impl Default for Config {
             max_local_jobs:  2,
             max_remote_jobs: 1,
             poll_interval:   Duration::from_secs(60),
-            rust_version:    "1.89.0".into(),
             build_timeout:   Duration::from_secs(2 * 60 * 60), // 2 hours
         }
     }
@@ -896,18 +896,11 @@ impl Orchestrator {
         let log_file = fs::File::create(self.state.log_path(id, "source"))
             .context("creating source build log")?;
 
-        // The tag is an *input*, passed explicitly. build-source.sh no longer
-        // asks git whether this is a release — that question, asked at build
-        // time, is what produced a snapshot version for v1.39.1. An empty
-        // argument means snapshot, and it means it definitively.
-        let tag = build.tag.clone().unwrap_or_default();
-
-        let child = Command::new(&self.config.scripts_dir.join("build-source.sh"))
-            .arg(&build.commit)
+        let child = job_command("source")?
             .arg(&self.config.git_repo)
+            .arg(&build.commit)
             .arg(self.state.fresh_result_dir(id, "source")?)
-            .arg(&self.config.rust_version)
-            .arg(&tag)
+            .args(&build.tag)
             .stdout(Stdio::from(log_file.try_clone()?))
             .stderr(Stdio::from(log_file))
             .spawn()
@@ -1059,7 +1052,28 @@ fn remove_pid_file(state_dir: &Path) {
 // Main
 // ---------------------------------------------------------------------------
 
+/// A job runs as a child of the orchestrator, its own binary: the child's pid
+/// is the job's, its output the log, and a deploy can't change it mid-build.
+fn job_command(job: &str) -> Result<Command> {
+    let mut cmd = Command::new(std::env::current_exe().context("finding our own binary")?);
+    cmd.arg(job);
+    Ok(cmd)
+}
+
+fn run_job(job: &str, args: &[String]) -> Result<()> {
+    match (job, args) {
+        ("source", [repo, commit, result, tag @ ..]) if tag.len() <= 1 =>
+            source::build(repo.as_ref(), commit, tag.first().map(String::as_str), result.as_ref()),
+        _ => anyhow::bail!("unknown job {job} {args:?}"),
+    }
+}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(job) = args.get(1) {
+        return run_job(job, &args[2..]);
+    }
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format(|buf, record| {
             writeln!(buf, "{} [{}] {}",
@@ -1075,7 +1089,6 @@ fn main() -> Result<()> {
     info!("  state dir:   {}", config.state_dir.display());
     info!("  aptly root:  {}", config.aptly_root.display());
     info!("  arm64 host:  {}", config.arm64_host);
-    info!("  rust version: {}", config.rust_version);
 
     // Ensure state directory exists
     fs::create_dir_all(&config.state_dir)

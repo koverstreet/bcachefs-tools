@@ -32,9 +32,9 @@ is older than the MSRV.
 ## Three-phase pipeline
 
 ```
-Phase 1: source package
-  git clone → dpkg-buildpackage -S → .dsc + .orig.tar.xz
-  (runs in podman container, debian:trixie-slim)
+Phase 1: source package (src/source.rs)
+  git archive → dch (a snapshot) → cargo-vendor-filterer → dpkg-source -b
+  → .dsc + .tar.xz, the crates in vendor/: the binary builds need no network
 
 Phase 2: binary builds (matrix)
   dpkg-buildpackage -b per distro×arch
@@ -62,11 +62,8 @@ Phase 3: publish
 ├── desired              ← target commit (written by post-receive hook)
 ├── orchestrator.pid     ← PID of running orchestrator
 ├── config               ← GPG_SIGNING_SUBKEY_FINGERPRINT, APTLY_ROOT, KEEP_VERSIONS
-├── scripts/             ← shell scripts (build-source.sh, etc.)
-├── cache/               ← rustup, cargo, apt caches (persistent across builds)
-│   ├── rustup/
-│   ├── cargo/
-│   └── apt/
+├── scripts/             ← shell scripts (build-binary.sh, etc.)
+├── cache/               ← build-binary.sh's rebuild markers
 └── builds/
     └── $COMMIT/
         ├── source/
