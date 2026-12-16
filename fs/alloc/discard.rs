@@ -47,7 +47,7 @@
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::alloc::background::alloc_to_v4;
-use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos};
+use crate::alloc::backpointers::{BpExtents, Extent};
 use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_one_bucket_backpointer_mismatch;
@@ -60,7 +60,7 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, LoopFlow,
     TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
 use crate::btree::trans::TransGuard;
-use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
+use crate::btree::write_buffer::WbMaybeFlush;
 use crate::c;
 use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::util::errno::Errno;
@@ -872,14 +872,11 @@ fn dev_is_rw(ca: &Dev) -> bool {
 
 /// Drop @ca's pointers from what backpointer @bp points to - its data's lost,
 /// recorded, if that leaves it unreadable.
-fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpointer>,
-                     last_flushed: WbFlush<'_>) -> Result<(), BchError>
+fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
+    -> Result<(), BchError>
 {
     let fs = t.fs();
-    let mut iter = BtreeIter::uninit(t.trans());
-    let Some((iter, k)) = backpointer_get_key(t, bp, &mut iter, BtreeIterFlags::INTENT, last_flushed)? else {
-        return Ok(());
-    };
+    let Some((iter, k)) = ext else { return Ok(()) };
     let Some(k) = k.arm::<Ptrs>() else { return Ok(()) };
 
     let mut n = t.bkey_make_mut_noupdate(k)?;
@@ -904,18 +901,11 @@ fn invalidate_one_bucket_by_bps(trans: &BtreeTrans<'_>, ca: &Dev, bucket: Bpos, 
                                 last_flushed: &mut WbMaybeFlush) -> Result<(), BchError>
 {
     let res = DiskReservation::new(trans.fs());
-    let bp_range = BackpointerPos::bucket_range(ca, bucket);
 
-    BtreeIter::new(trans, Btree::backpointers, *bp_range.start(), BtreeIterFlags::empty())
-        .for_each_max_commit(trans, *bp_range.end(), BtreeIterFlags::empty(), Some(&res),
-                             CommitOpts::new().watermark(Watermark::btree_copygc).flags(CommitFlags::NO_ENOSPC),
-                             |t, _, k| {
-            let Some(bp) = k.arm::<Backpointer>() else { return Ok(()) };
-            if bp.v().bucket_gen != generation {
-                return Ok(());
-            }
-            invalidate_one_bp(t, ca, bp, last_flushed.borrow())
-        })
+    BpExtents::bucket(ca, bucket.offset, Some(generation), true)
+        .for_each_commit(trans, BtreeIterFlags::INTENT, last_flushed.borrow(), Some(&res),
+                         CommitOpts::new().watermark(Watermark::btree_copygc).flags(CommitFlags::NO_ENOSPC),
+                         |t, bp, ext| invalidate_one_bp(t, ca, bp, ext))
 }
 
 /// Invalidate the bucket lru entry @lru_k is for, if it's still cached and
