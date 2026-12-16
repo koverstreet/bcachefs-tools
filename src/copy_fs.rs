@@ -16,7 +16,11 @@ use walkdir::cursor::Cursor;
 use walkdir::os::unix::OpenOptionsExt;
 
 use crate::util::{holes, ranges_sort_merge, walk_error};
-use crate::wrappers::{fs::FsExt, io::MAX_IO_SIZE};
+use crate::wrappers::fs::FsExt;
+use bcachefs_kernel::alloc::write_point::WritePointSpecifier;
+use bcachefs_kernel::data::write::{WriteArgs, WriteFor};
+use bcachefs_kernel::posix::inode_opts;
+use bcachefs_kernel::posix::io::{read_and_wait, write_and_wait};
 use bcachefs_kernel::c;
 use bcachefs_kernel::posix::acl_format::AclEntry;
 use bcachefs_kernel::posix::inode_format::InodeFlags;
@@ -45,6 +49,9 @@ use bcachefs_kernel::fs::Fs;
 
 use bcachefs_kernel::os::{kernel::PAGE_SIZE, bio::io_buf};
 use bcachefs_kernel::util::alloc::{AlignedBox, Flags};
+use bcachefs_kernel::util::refcount::TryRefcount;
+
+const MAX_IO_SIZE: usize = 1 << 20;
 
 /// An extent with any of these can't be linked into bcachefs where it lies.
 pub(crate) const FIEMAP_UNLINKABLE: fiemap::FiemapExtentFlags = fiemap::FiemapExtentFlags::UNKNOWN
@@ -292,8 +299,21 @@ fn write_data(
     offset: u64,
     data: &[u8],
 ) -> Result<(), BchError> {
-    let result = fs.write(dst_inode.bi_inum, offset, 1, 1, data, u64::MAX)?;
-    dst_inode.bi_sectors = (dst_inode.bi_sectors as i64 + result.sectors_delta) as u64;
+    let write = fs.require(fs.writes.tryget(), Errcode::erofs_no_writes_data_write)?;
+
+    let mut op = WriteArgs::new(&write, inode_opts::get_fs(fs, false));
+    op.write_point = WritePointSpecifier::hashed(0);
+    op.bits.set_nr_replicas(1);
+    op.subvol      = 1;
+    op.pos         = spos(dst_inode.bi_inum, offset >> 9, u32::MAX);
+    op.new_i_size  = u64::MAX;
+
+    let mut res = DiskReservation::new(write);
+    res.add((data.len() >> 9) as u64, 1, ReservationFlags::empty())?;
+
+    let written = write_and_wait(fs, &op, &mut res, data, WriteFor::Tools)?;
+    written.ret?;
+    dst_inode.bi_sectors = (dst_inode.bi_sectors as i64 + written.i_sectors_delta) as u64;
     Ok(())
 }
 
@@ -504,7 +524,7 @@ fn copy_sync_file_range(
         rustix::io::pread(src_fd, &mut src_buf[..read_len], start)?;
 
         let mut dst_buf = io_buf(b, Flags::empty())?;
-        fs.read(dst_inum, start, dst, &mut dst_buf)?;
+        read_and_wait(fs, dst_inum, start, dst, &mut dst_buf)?;
 
         let mut offset = 0;
         while let Some(m) = seek_aligned(block_size, offset, |o| seek_mismatch(&src_buf, &dst_buf, o as usize, b)) {

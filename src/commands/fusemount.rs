@@ -71,6 +71,7 @@ use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::Subvol
 use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::posix::{dirent, namei, str_hash, inode};
+use bcachefs_kernel::posix::io::read_and_wait;
 use bcachefs_kernel::posix::xattr::{self, XattrType};
 use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
@@ -265,7 +266,7 @@ fn fuse_truncate(inode: &InodeInfo, bi: &InodeUnpacked, new_size: u64) -> Result
     if tail != 0 {
         let block_start = new_size - tail as u64;
         let mut buf = io_buf(block_size as usize, Flags::empty())?;
-        fs.read(inum, block_start, bi, &mut buf)?;
+        read_and_wait(fs, inum, block_start, bi, &mut buf)?;
 
         if buf[tail..].iter().any(|&b| b != 0) {
             buf[tail..].fill(0);
@@ -860,7 +861,7 @@ impl Filesystem for BcachefsFs {
         let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
         let size = bi.bi_size as usize;
         let mut buf = or_reply!(reply, alloc_buf(size.next_multiple_of(fs.block_bytes() as usize)));
-        or_reply!(reply, fs.read(inum, 0, &bi, &mut buf));
+        or_reply!(reply, read_and_wait(fs, inum, 0, &bi, &mut buf));
 
         let end = buf[..size].iter().position(|&b| b == 0).unwrap_or(size);
         reply.data(&buf[..end]);
@@ -1052,7 +1053,7 @@ impl Filesystem for BcachefsFs {
 
         let (start, pad_start, len) = block_span(offset, read_size, fs.block_bytes());
         let mut buf = or_reply!(reply, alloc_buf(len));
-        or_reply!(reply, fs.read(inum, start, &bi, &mut buf));
+        or_reply!(reply, read_and_wait(fs, inum, start, &bi, &mut buf));
 
         reply.data(&buf[pad_start..pad_start + read_size]);
     }
@@ -1083,14 +1084,14 @@ impl Filesystem for BcachefsFs {
 
         // RMW: read partial start block
         if pad_start > 0 {
-            or_reply!(reply, fs.read(inum, start, &bi, &mut buf[..block_size]));
+            or_reply!(reply, read_and_wait(fs, inum, start, &bi, &mut buf[..block_size]));
         }
 
         // RMW: read partial end block (if different from start)
         let pad_end = len - pad_start - size;
         if pad_end > 0 && !(pad_start > 0 && len == block_size) {
             let end_block = len - block_size;
-            or_reply!(reply, fs.read(inum, start + end_block as u64, &bi, &mut buf[end_block..]));
+            or_reply!(reply, read_and_wait(fs, inum, start + end_block as u64, &bi, &mut buf[end_block..]));
         }
 
         // Overlay user data

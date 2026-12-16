@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 //! Userspace-only `Fs` methods.
 //!
-//! Filesystem open (device paths), buffered read/write over the userspace
-//! data/io ops, accounting readout, device add, and create, link and unlink,
-//! each its own transaction — all depend on std/alloc
-//! or the userspace data/io wrappers. They can't be inherent methods on the
+//! Filesystem open (device paths), accounting readout, device add, and
+//! create, link and unlink, each its own transaction — all depend on
+//! std/alloc. They can't be inherent methods on the
 //! core `Fs` from this crate (orphan rule), so they're an extension trait;
 //! callers `use crate::wrappers::fs::FsExt` to get the method syntax back.
 
@@ -22,17 +21,12 @@ use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::util::Printbuf;
 
-use crate::wrappers::io::{self, WriteResult};
 
 /// Userspace extension methods on the core [`Fs`].
 pub trait FsExt {
     fn open(devs: &[PathBuf], opts: OptsGiven) -> Result<OpenFs, BchError>;
     fn open_with_key(devs: &[PathBuf], opts: OptsGiven, user_key: Option<&Key>)
         -> Result<OpenFs, BchError>;
-    fn write(&self, inum: u64, offset: u64, subvol: u32, replicas: u32, data: &[u8], new_i_size: u64)
-        -> Result<WriteResult, BchError>;
-    fn read(&self, inum: SubvolInum, offset: u64, inode: &InodeUnpacked, buf: &mut [u8])
-        -> Result<(), BchError>;
     fn dev_add(&self, path: &str) -> Result<(), BchError>;
 
     /// @name made in @dir, by @owner: the new inode. @dir_u is @dir, as the
@@ -63,22 +57,6 @@ impl FsExt for Fs {
             .collect();
 
         OpenFs::open(devs.iter().map(CString::as_c_str), &mut opts, user_key)
-    }
-
-    fn write(&self, inum: u64, offset: u64, subvol: u32, replicas: u32, data: &[u8], new_i_size: u64)
-        -> Result<WriteResult, BchError>
-    {
-        io::write(self, inum, offset, subvol, replicas, data, new_i_size)
-    }
-
-    fn read(
-        &self,
-        inum: SubvolInum,
-        offset: u64,
-        inode: &InodeUnpacked,
-        buf: &mut [u8],
-    ) -> Result<(), BchError> {
-        io::read(self, inum, offset, inode, buf)
     }
 
 

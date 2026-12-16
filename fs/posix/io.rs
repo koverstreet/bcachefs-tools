@@ -4,9 +4,11 @@
 //! charged to - reserved before a write, what it allocated accounted after -
 //! fsync's journal flush, and a write whose data is in hand, not the VFS's
 //! pages: write_buf(), at a block boundary, raising i_size no further than
-//! its buffer reaches - and truncate's btree half, truncate_extents(): block
-//! granular, zeroing the rest of the last block the caller's, and the sectors
-//! it frees given back to i_blocks and the quota.
+//! its buffer reaches. read_and_wait() and write_and_wait() run a buffer's IO
+//! as a task and wait for it: FUSE's, and the tools'. And truncate's btree
+//! half, truncate_extents(): block granular, zeroing the rest of the last
+//! block the caller's, and the sectors it frees given back to i_blocks and
+//! the quota.
 
 use core::ops::{Deref, DerefMut};
 
@@ -14,14 +16,15 @@ use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::W
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
-use crate::data::io_misc;
-use crate::data::write::{self, WriteArgs, WriteBio, WriteFlags as w, WriteFor};
+use crate::data::{extents::ReadFlags, io_misc, read::{self, Rbio}};
+use crate::data::write::{self, WriteArgs, WriteBio, WriteFlags as w, WriteFor, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::init::error::{count_fsck_err, id};
-use crate::os::bio::{Bio, BioBox, BioSubmit, Buffer, IoBuf};
+use crate::fs::{Fs, WriteRef};
+use crate::os::bio::{Bio, BioBox, BioSubmit, Buffer, IoBuf, MapBuf};
 use crate::os::kernel::current_id;
 use crate::os::workqueue::Queue;
-use crate::posix::inode;
+use crate::posix::{inode, inode::InodeUnpacked, inode_opts};
 use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, QuotaRes, Vfs};
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
 use crate::snapshots::subvolume::SubvolInum;
@@ -236,9 +239,6 @@ impl InodeInfo {
         let sectors = (buf.len() >> 9) as u64;
         let new_i_size = new_i_size.min(offset + buf.len() as u64);
 
-        let mut bio = BioBox::<Bio<Buffer<IoBuf>>>::new(Buffer::nr_vecs(&buf), c::req_op_REQ_OP_WRITE,
-            |b| b.init_from(|bio| Ok::<_, BchError>(Buffer::fill(bio, buf))))?;
-
         let mut op = WriteArgs::new(&write, self.io_opts());
         op.target      = op.opts.foreground_target;
         op.write_point = WritePointSpecifier::hashed(current_id());
@@ -254,12 +254,7 @@ impl InodeInfo {
         let mut res = DiskReservation::new(write);
         res.add(sectors, op.opts.data_replicas.into(), ReservationFlags::empty())?;
 
-        let mut join = Join::new();
-        let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
-            write::write(&op, &mut res, WriteBio::Bio(bio.bio_mut()), WriteFor::Inode(&self.ei_devs_need_flush),
-                         Resume::queue(Queue::system_dfl())).await
-        }, waiter::Sync::current())?;
-        let written = wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a write's task, ended with what it wrote");
+        let written = write_and_wait(fs, &op, &mut res, buf, WriteFor::Inode(&self.ei_devs_need_flush))?;
 
         self.i_sectors_acct_put(&mut quota_res, written.i_sectors_delta);
         written.ret?;
@@ -277,6 +272,39 @@ impl InodeInfo {
          */
         ret.inspect_err(|_| self.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true))
     }
+}
+
+pub fn write_and_wait<M: MapBuf + Send>(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, buf: M,
+                                        of: WriteFor<'_>) -> Result<Written, BchError> {
+    let mut bio = BioBox::<Bio<Buffer<M>>>::new(Buffer::nr_vecs(&buf), c::req_op_REQ_OP_WRITE,
+        |b| b.init_from(|bio| Ok::<_, BchError>(Buffer::fill(bio, buf))))?;
+
+    let mut join = Join::new();
+    let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
+        write::write(op, res, WriteBio::Bio(bio.bio_mut()), of, Resume::queue(Queue::system_dfl())).await
+    }, waiter::Sync::current())?;
+    Ok(wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a write's task, ended with what it wrote"))
+}
+
+/// @buf read from @offset of inode @inum, by a task, waited for - all of it,
+/// holes and what's past the data as zeroes.
+pub fn read_and_wait(fs: &Fs, inum: SubvolInum, offset: u64, inode: &InodeUnpacked, buf: &mut [u8])
+    -> Result<(), BchError>
+{
+    let opts = inode_opts::get_inode(fs, inode);
+
+    let mut b = BioBox::new(Buffer::nr_vecs(&&mut *buf), c::req_op_REQ_OP_READ, |b| {
+        let into = &mut *buf;
+        Rbio::new(opts, inum.subvol, None, b.init_from(move |bio| Ok(Buffer::fill(bio, into))))
+    })?;
+    b.bio_mut().set_opf(c::req_op_REQ_OP_READ | c::REQ_SYNC);
+    b.bio_mut().set_sector(offset >> 9);
+
+    let flags = ReadFlags::retry_if_stale | ReadFlags::may_promote | ReadFlags::user_mapped;
+    let mut join = Join::new();
+    let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move { read::read(fs, b.erased(), inum, flags).await },
+                          waiter::Sync::current())?;
+    wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a read's task, ended with what it read")
 }
 
 fn inode_journal_seq(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u64, BchError> {
