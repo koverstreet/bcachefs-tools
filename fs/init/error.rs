@@ -20,12 +20,39 @@
 //! message with message!() - a format string, or a ToText - so call sites
 //! read as C's do.
 //!
-//! In order: the fsck error API; the engine reaching a verdict - counted,
-//! ratelimited, decided by the options or asked - under the errors lock;
-//! the paths fsck damaged, for its summary; inode-and-offset messages;
-//! filesystem errors, acted on as the errors option says; IO errors; the
-//! macros. error.c keeps only the printf-style entry points, which format
-//! the message for the *_str exports here.
+//! The macros name the error bare, as C pastes BCH_FSCK_ERR_##err; one chosen
+//! at runtime is parenthesized: fsck_err!(t, (acl.flag_wrong()), ...). Each
+//! reports and repairs through outlined(): the message's arguments and the
+//! error path's frames out of the caller's - a check, often, whose frame is
+//! under btree lookups and lock waits.
+//!
+//! Each kind of fsck error has its state this mount, under the errors lock:
+//! how often it's been seen, the last message, the verdict reached on it, and
+//! a Y or N for all of its kind. A transaction restart reports an error again,
+//! with the same message: that's a repeat, which replays the verdict rather
+//! than ask twice. Past FSCK_ERR_RATELIMIT_NR of a kind, with
+//! ratelimit_errors, the rest aren't printed; the flush at the end of fsck
+//! says how many there were. The lock is taken under btree locks - nothing
+//! takes them under it but a relock after asking, which doesn't block - and
+//! is held across asking: one question at a time.
+//!
+//! The paths fsck damaged are kept for the summary at its end, and debugfs:
+//! deduped by (inum, snapshot), each with the errors that hit it - which makes
+//! a restart's report again a no-op. Recorded with the damage btree's update,
+//! by damage::record(); they go when reporting reads the damage btree.
+//!
+//! A filesystem error - an inconsistency - is acted on as the errors option
+//! says: carry on, go emergency read-only, or panic.
+//!
+//! A device's IO errors are counted as they happen, and writes failing for
+//! write_error_timeout set it read-only - the filesystem, if the device can't
+//! go. That's a work item's, as it takes state_lock, which device removal
+//! holds while it drains ca->ref: so the work holds a ref_outer - the
+//! device's memory only - and rechecks under the lock that it's not being
+//! removed, nor the filesystem stopping.
+//!
+//! error.c keeps only the printf-style entry points, which format the message
+//! for the *_str exports here.
 
 #![allow(non_camel_case_types)]
 
@@ -309,18 +336,6 @@ pub fn bkey_fsck_err(
         e
     }
 }
-
-// ── The fsck error engine ────────────────────────────────────────────────
-//
-// Each kind of fsck error has its state this mount, under the errors lock:
-// how often it's been seen, the last message, the verdict reached on it, and
-// a Y or N for all of its kind. A transaction restart reports an error again,
-// with the same message: that's a repeat, which replays the verdict rather
-// than ask twice. Past FSCK_ERR_RATELIMIT_NR of a kind, with ratelimit_errors,
-// the rest aren't printed; the flush at the end of fsck says how many there
-// were. The lock is taken under btree locks - nothing takes them under it but
-// a relock after asking, which doesn't block - and is held across asking: one
-// question at a time.
 
 const FSCK_ERR_RATELIMIT_NR: u64 = 10;
 
@@ -733,8 +748,6 @@ pub fn bkey_fsck_err_verdict(fs: &Fs, k: AnyKeySC<'_, Unvalidated>, from: &BkeyV
     fsck_err_verdict(fs, None, POS_MIN, flags, err, &msg)
 }
 
-// ── For C: the fsck errors ───────────────────────────────────────────────
-
 pub(crate) fn fsck_errs_seen(fs: &Fs) -> bool {
     !fs.errors.state.lock().msgs.is_empty()
 }
@@ -765,13 +778,6 @@ pub(crate) fn flush_fsck_errs(fs: &Fs, print: bool) {
 pub fn free_fsck_errs(fs: &Fs) {
     flush_fsck_errs(fs, false)
 }
-
-// ── Damaged paths ────────────────────────────────────────────────────────
-//
-// Paths fsck damaged, for the summary at its end, and debugfs: deduped by
-// (inum, snapshot), each with the errors that hit it - which makes a
-// restart's report again a no-op. Recorded with the damage btree's update,
-// by damage::record(); goes when reporting reads the damage btree.
 
 const DAMAGED_PATHS_MAX: usize = 4096;
 const DAMAGED_PATHS_PRINT: usize = 200;
@@ -879,8 +885,6 @@ pub(crate) fn fsck_damaged_paths_to_text(out: &mut Printbuf, fs: &Fs) {
     out.indent_sub(2);
 }
 
-// ── Inode and offset, for an error message ───────────────────────────────
-
 /// "path offset N" for @pos in @subvol - "inum N" for an inode with no
 /// subvolume or snapshot, "inum subvol:N" if there's no path to it - in the
 /// caller's attempt: a restart is the caller's.
@@ -912,8 +916,6 @@ pub fn inum_offset_err_msg(t: &TransAttempt<'_, '_>, out: &mut Printbuf, subvol:
 pub fn inum_offset_err_msg_trans(trans: &BtreeTrans<'_>, out: &mut Printbuf, subvol: u32, pos: Bpos) {
     let _ = trans.lockrestart_do(|t| inum_offset_err_msg(t, out, subvol, pos));
 }
-
-// ── Filesystem errors ────────────────────────────────────────────────────
 
 impl Fs {
     /// An inconsistency, acted on as the errors option says - carry on, go
@@ -989,15 +991,6 @@ impl Fs {
     }
 }
 
-// ── IO errors ────────────────────────────────────────────────────────────
-//
-// A device's IO errors are counted as they happen, and writes failing for
-// write_error_timeout set it read-only - the filesystem, if the device can't
-// go. That's a work item's, as it takes state_lock, which device removal
-// holds while it drains ca->ref: so the work holds a ref_outer - the
-// device's memory only - and rechecks under the lock that it's not being
-// removed, nor the filesystem stopping.
-
 impl Dev {
     /// An IO error of type @ty: counted, and a write's starting the write
     /// error clock, which io_error_work() reads.
@@ -1038,15 +1031,6 @@ pub(crate) fn io_error_work(ca: &Dev) {
     let print = dev || fs.emergency_read_only(&mut buf);
     buf.set_suppressed(!print);
 }
-
-// ── Macros: the functions above, with message!() written for you ──────────
-//
-// The error is named bare, as C pastes BCH_FSCK_ERR_##err; one chosen at
-// runtime is parenthesized: fsck_err!(t, (acl.flag_wrong()), ...).
-//
-// Each reports and repairs through outlined(): the message's arguments and the
-// error path's frames out of the caller's - a check, often, whose frame is
-// under btree lookups and lock waits.
 
 #[doc(hidden)]
 #[cold]
