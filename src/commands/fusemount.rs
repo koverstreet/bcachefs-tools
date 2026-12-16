@@ -1,46 +1,50 @@
-// FUSE mount for bcachefs.
+// FUSE mount for bcachefs: fuser's Filesystem trait over the same code the
+// kernel driver runs, so a filesystem can be mounted without the module.
 //
-// Implements the fuser::Filesystem trait over bcachefs's internal btree
-// operations, allowing a bcachefs filesystem to be mounted without kernel
-// support. Uses the fuser crate (pure Rust FUSE implementation).
+// Daemonizing: we fork before any thread starts - shrinker threads and
+// fs_start come after. The daemon lives as long as the mount, not the process
+// that mounted it, so it gets a systemd scope of its own; otherwise stopping
+// the caller's scope (xfstests stops one per test) kills it and leaves a dead
+// mount.
 //
-// Key design notes:
-// - Daemonization: Must fork() before spawning threads (Linux constraint).
-//   bcachefs's shrinker threads and fs_start happen after fork. The daemon
-//   lives as long as the mount, not the process that mounted it, so it gets
-//   a systemd scope of its own: stopping the caller's scope (xfstests stops
-//   one per test) would otherwise kill it and leave a dead mount.
-// - I/O alignment: All reads and writes must be block-aligned. Unaligned
-//   requests get read-modify-write treatment in the write handler.
-// - Inode lifetime: inodes are the inode cache's, InodeInfo, as the kernel's
-//   are - and the namespace ops InodeInfo's, the kernel driver's own. Each
-//   node the kernel holds (FUSE's lookup count: one per entry we hand it,
-//   dropped by forget) references its inode; the last reference put evicts
-//   it, and an inode with no links left is deleted. FUSE doesn't promise a
-//   forget for every inode at unmount, so destroy() lets go of whatever is
-//   still referenced.
-//   Forget comes whenever the kernel gets round to sending it, though, and
-//   the kernel's own unlink frees the space before returning. So we also
-//   count open files (open/create to release), and an inode whose last link
-//   goes with nothing open on it is let go right away, in unlink, rename or
-//   the last release: see inode_unlinked().
-// - Node IDs: FUSE names inodes by a 64-bit node ID, and an inode number
-//   isn't one - a snapshot shares inode numbers and generations with its
-//   origin. Root subvolume inodes are their own number, so a file handle
-//   (node ID + generation) still resolves after eviction; inodes in other
-//   subvolumes get node IDs from a range that is never reused, so theirs go
-//   stale (ESTALE) instead of resolving to the wrong inode. See NodeMap.
-//   stat() still reports the inode number, as the kernel driver does.
-// - Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon only
-//   finds out when /dev/fuse goes dead - so umount returns while destroy()
-//   and the filesystem's exit() are still running, and an fsck or remount
-//   straight after gets EBUSY. A fuseblk mount (block device source) sends
-//   DESTROY and waits for the reply, so umount returns once the filesystem
-//   is shut down. fuser only mounts plain fuse, so for block devices we mount
-//   fuseblk ourselves and hand fuser the /dev/fuse fd. The kernel claims the
-//   source device exclusively for fuseblk, so we open with noexcl and claim
-//   the other devices ourselves. Image files can't be fuseblk sources and
-//   keep plain fuse, race and all.
+// IO is in whole blocks: a write that isn't block aligned reads the blocks at
+// its ends, and writes them back with the new data.
+//
+// Inodes are the inode cache's, as in the kernel, and the namespace ops are
+// InodeInfo's, the kernel driver's own. Each node the kernel holds references
+// its inode: FUSE counts lookups, one per entry we hand out, and forget drops
+// them. The last reference put evicts the inode, and deletes it if it has no
+// links left. FUSE doesn't promise a forget for every node at unmount, so
+// destroy() puts whatever's still referenced.
+//
+// Forget comes whenever the kernel gets round to it, but unlink should free
+// space before it returns. So we also count opens, and a file whose last link
+// goes with nothing open is let go right away (inode_unlinked()). An open is
+// FUSE_LOOKUP then FUSE_OPEN, and an unlink can land in between: that open
+// gets ENOENT, as if the unlink had come first.
+//
+// Node IDs: FUSE names an inode by a 64-bit node ID, and our inode numbers
+// aren't unique - a snapshot shares them, and generations, with its origin.
+// A root subvolume inode is its own number, so a file handle still resolves
+// after eviction. Other inodes get node IDs from a range that's never reused,
+// so their stale handles get ESTALE rather than the wrong inode (NodeMap).
+// stat() still reports the inode number, as the kernel driver does.
+//
+// The kernel caches names and attributes for good - every change comes
+// through us - except in casefolded directories. There one entry has many
+// names, and the dcache compares them exactly: a cached name would outlive a
+// change made through another. For the same reason casefolding can't be
+// turned on or off here: the kernel would keep the names folded the old way,
+// and FUSE can't drop them from inside a request without risking deadlock.
+//
+// Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon finds out
+// when /dev/fuse goes dead - so umount returns while we're still shutting
+// down, and an fsck or remount right after gets EBUSY. A fuseblk mount (a
+// block device source) sends DESTROY and waits for the reply. fuser only
+// mounts plain fuse, so for block devices we mount fuseblk ourselves and hand
+// fuser the fd. The kernel claims the source device exclusively, so we open
+// it noexcl and claim the others ourselves. Image files can't be fuseblk
+// sources, and keep the race.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
