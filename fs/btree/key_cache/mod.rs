@@ -709,7 +709,8 @@ pub fn btree_key_cache_module_exit(_q: &Quiesced<'_>) {
 }
 
 pub fn btree_key_cache_module_init() -> Result<(), BchError> {
+    // Not SLAB_ACCOUNT, as the btree cache's nodes aren't: see NodeBufs::alloc()
     #[cfg(kernel)]
-    KEY_CACHE.create(c"bcachefs::BkeyCached", c::SLAB_RECLAIM_ACCOUNT | c::SLAB_ACCOUNT)?;
+    KEY_CACHE.create(c"bcachefs::BkeyCached", c::SLAB_RECLAIM_ACCOUNT)?;
     Ok(())
 }

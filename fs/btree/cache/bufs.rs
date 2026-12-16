@@ -221,10 +221,12 @@ impl NodeBufs {
         /*
          * We probably ought to be using __GFP_RECLAIMABLE - but vmalloc barfs.
          *
-         * Shrinkable memory accounting is fubar.
+         * Not memcg accounted: memcg reclaim only calls a shrinker for a
+         * cgroup whose shrinker bit is set, which only list_lru can do from a
+         * module, and nothing tells a module when a cgroup goes away. Charged,
+         * the nodes a walk reads in are counted against its cgroup and never
+         * reclaimed from it, and a walk under memory.high stalls (#976).
          */
-        let gfp = gfp | flags::ACCOUNT;
-
         if self.data.is_null() {
             let layout = self.data_layout();
 
