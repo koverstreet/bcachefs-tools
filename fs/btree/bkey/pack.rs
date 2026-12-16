@@ -592,6 +592,7 @@ pub fn transform(out_f: &BkeyFormat, out: &mut [u64], in_f: &BkeyFormat, k: Thin
 
     let (key, val) = (key.as_slice(), &k.as_slice()[in_f.key_u64s as usize..]);
     let u64s = key.len() + val.len();
+    assert!(u64s <= out.len(), "repacking a {} u64 key, {u64s} u64s repacked, into {} u64s", k.u64s(), out.len());
     out[..key.len()].copy_from_slice(key);
     out[key.len()..u64s].copy_from_slice(val);
     BkeyP::from_slice_mut(&mut out[..u64s]).expect("a transformed key").set_u64s(u64s);

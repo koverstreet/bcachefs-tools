@@ -491,14 +491,13 @@ impl BsetAppender<'_, '_> {
             if !repack {
                 copy_key(room.storage_mut(), 0, k, |_| {});
             } else {
-                let room_u64s = room.storage_mut().len();
-                assert!(room_u64s >= BKEY_U64S + k.val_u64s(&src.format),
-                        "repacking a {} u64 key into a node with {room_u64s} u64s left", k.u64s());
-
                 let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
                 if bkey::transform(&dst.format, room.storage_mut(), k_f, k) {
                     room.set_format(KEY_FORMAT_LOCAL_BTREE as u8);
                 } else {
+                    let room_u64s = room.storage_mut().len();
+                    assert!(room_u64s >= BKEY_U64S + k.val_u64s(&src.format),
+                            "unpacking a {} u64 key into a node with {room_u64s} u64s left", k.u64s());
                     k.unpack_into(src, room.storage_mut());
                 }
             }
