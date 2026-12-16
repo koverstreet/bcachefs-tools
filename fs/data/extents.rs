@@ -80,11 +80,11 @@ pub struct BkeyDurability {
     pub replicas: u8,
 
     /*
-     * Erasure coded, and every stripe it's in to be raised - Stripe's
-     * needs_raise: the redundancy it's short is the stripes' to make up.
+     * In a stripe to decide its redundancy, or lowering (ec/redundancy.rs).
      * durability() only: durability_safe() doesn't look stripes up.
      */
-    pub stripes_raising: bool,
+    pub stripes_deciding: bool,
+    pub stripes_lowering: bool,
 }
 
 #[repr(C)]

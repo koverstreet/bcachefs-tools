@@ -7,6 +7,7 @@ pub mod format;
 pub mod head;
 pub mod io;
 pub mod open;
+pub mod redundancy;
 pub mod repair;
 pub mod stripe;
 pub mod stripe_new;

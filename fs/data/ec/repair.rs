@@ -9,6 +9,8 @@
 //! moves are done. One that can't be reconstructed is rebuilt around the
 //! blocks that read clean, after taking every other block's extents out of it.
 //! Scrub repairs a block that failed the stripe's checksums the same way.
+//! A stripe marked to decide its redundancy (ec/redundancy.rs) is raised by a
+//! rebuild with more parity, or lowered in place.
 //!
 //! Repair runs in rounds, on a stripe its caller has opened (stripe_open()),
 //! each deciding from the stripe as it is then. A narrowing round issues its
@@ -28,8 +30,8 @@ use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
                          TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
-use crate::data::ec::format::Stripe;
+use crate::btree::write_buffer::WbMaybeFlush;
+use crate::data::ec::format::{Stripe, StripeRedundancy};
 use crate::alloc::capacity::ReservationFlags;
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -42,10 +44,11 @@ use crate::data::ec::delete::stripe_delete;
 use crate::data::ec::head::{dev_stripe_state_get, set_pending};
 use crate::data::ec::io::{read_sync, scrub_block};
 use crate::data::ec::open::OpenStripe;
+use crate::data::ec::redundancy::{stripe_decide, stripe_lower, stripe_redundancy_set, Change};
 use crate::data::ec::stripe_new::{discard_held, release_held, StripeNew};
 use crate::data::ec::stripe_new_blocks::{new_stripe_alloc_buckets, stripe_idx_alloc};
 use crate::data::ec::stripe_new_reuse::{init_new_stripe_from_old, OldBuf, Reuse};
-use crate::data::ec::update::{block_extents, block_for_each_extent_norestart};
+use crate::data::ec::update::block_extents;
 use crate::data::moving::{BucketMoves, Moving, MovingShared};
 use crate::data::moving_update;
 use crate::data::move_data::evacuate_ptrs;
@@ -200,6 +203,8 @@ pub(crate) enum StripeRepair<'f> {
     Narrowing { h: OpenStripe<'f>, live: u64, parks: Option<BchError> },
     /// The last round's moves moved nothing
     NoProgress,
+    /// A lower waiting on its misfits to be moved out
+    Waiting,
 }
 
 /// Masks by block: data blocks holding live data, and blocks on a device
@@ -475,7 +480,7 @@ fn stripe_repair_read(trans: &TransGuard<'_>, h: &OpenStripe<'_>,
             t.commit(None, CommitFlags::NO_ENOSPC)?;
             return Ok(None);
         }
-        if b.bad.not_any() && !s.v().needs_raise() {
+        if b.bad.not_any() && !s.v().redundancy().changing() {
             stripe_repair_nothing_to_do(t, &iter, s)?;
             return Ok(None);
         }
@@ -503,53 +508,22 @@ pub(crate) fn stripe_repair<'f>(r: &RepairRound<'_, '_>, h: OpenStripe<'f>, last
         return stripe_repair_opened(r, s, b, h, s.v().nr_redundant.into());
     }
 
-    // Opened to be raised: rebuilt with more parity, carrying all its data
-    // blocks. Its extents are found by backpointer
-    trans.write_buffer_flush_sync()?;
-    let mut last_flushed = WbMaybeFlush::new();
-    match trans.lockrestart_do(|t| stripe_raise_to(t, s, last_flushed.borrow()))? {
-        Some(want) => {
-            fs.event_inc_trace(events::stripe_raise, |out| prt!(out, "to redundancy {want}\n{}", s.to_text(fs)));
-            stripe_repair_opened(r, s, b, h, want)
+    match stripe_decide(trans, s, WbMaybeFlush::new().borrow())? {
+        Change::Raise(to) => {
+            fs.event_inc_trace(events::stripe_raise, |out| prt!(out, "to redundancy {to}\n{}", s.to_text(fs)));
+            return stripe_repair_opened(r, s, b, h, to);
         }
-        None => {
-            // not raised: its extents are back to doing their own work
-            trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
-                let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::INTENT);
-                let (iter, k) = iter.peek_slot_shared(t)?;
-                let Some(k) = k.arm::<Stripe>() else { return Ok(()) };
-                t.bkey_make_mut(iter, k, UpdateTriggerFlags::empty(), |n| n.set_needs_raise(t, false))
-            })?;
-            Ok(StripeRepair::Done)
+        Change::Lower { to, blocked: false } => {
+            fs.event_inc_trace(events::stripe_lower, |out| prt!(out, "to redundancy {to}\n{}", s.to_text(fs)));
+            stripe_lower(trans, idx, to)?;
         }
+        Change::Lower { blocked: true, .. } => {
+            stripe_redundancy_set(trans, idx, StripeRedundancy::lower)?;
+            return Ok(StripeRepair::Waiting);
+        }
+        Change::Keep => stripe_redundancy_set(trans, idx, StripeRedundancy::none)?,
     }
-}
-
-/// The redundancy to raise @s to: the least any extent in its live data
-/// blocks wants by its io options - its reconcile entry may not have caught up
-/// with an option change - if that's more than it has. None if it has no
-/// extents, or one doesn't want more. Backpointers still in the write buffer
-/// aren't seen.
-pub(crate) fn stripe_raise_to(t: &TransAttempt<'_, '_>, s: BkeySC<'_, Stripe<Validated>>,
-                              mut last_flushed: WbFlush<'_>) -> Result<Option<u32>, BchError>
-{
-    let cur = u32::from(s.v().nr_redundant);
-    let no_raise = |want: Option<u32>| want.is_some_and(|w| w <= cur);
-    let mut want = None;
-
-    for block in StripeBlocks::get(t.fs(), s)?.live.iter_ones() {
-        block_for_each_extent_norestart(t, s, block as u32, last_flushed.reborrow(), |t, _, ext| {
-            if let Some((_, e)) = ext {
-                let w = u32::from(get_io_opts(t, None, e)?.data_replicas).saturating_sub(1);
-                want = Some(want.map_or(w, |m: u32| m.min(w)));
-            }
-            Ok(if no_raise(want) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
-        })?;
-        if no_raise(want) {
-            return Ok(None);
-        }
-    }
-    Ok(want)
+    Ok(StripeRepair::Done)
 }
 
 fn stripe_block_at_bp(ca: &Dev, s: BkeySC<'_, Stripe<Validated>>, bp: BkeySC<'_, Backpointer>)

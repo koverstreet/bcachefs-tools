@@ -3,7 +3,7 @@
 use crate::data::extents_format::ExtentPtr;
 use crate::format::{Val, CsumType};
 use crate::types::{Le8, Le16};
-use cstruct_macros::{bitfield, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMembers};
+use cstruct_macros::{bitfield, stable_enum, whole, MaybeZeroable, Plain, TypeInfo, BitfieldMembers};
 use nestify::nest;
 
 nest! {
@@ -17,14 +17,13 @@ nest! {
         #[members]
         #>[bitfield(u8)]
         pub bits: pub struct StripeBits {
-            algorithm:       u3,
+            algorithm:       u2,
             /*
-             * needs_raise: every extent in it wants more redundancy than it
-             * has - data_replicas was raised - so reconcile rebuilds it with
-             * more parity, to the least any of them wants then. Set by an
-             * option change scan, from inline_data_csum (1.40).
+             * redundancy: its high bit is 1.40's needs_raise; its low bit was
+             * algorithm's top one, which 1.40 reads as an algorithm it never
+             * uses, so such a stripe isn't reused there.
              */
-            needs_raise:     bool,
+            #[bits(2)] redundancy: StripeRedundancy,
             needs_reconcile: bool,
             /*
              * can_widen: how many additional data blocks this stripe could grow
@@ -66,4 +65,12 @@ nest! {
 
         pub ptrs: [ExtentPtr; 0],
     }
+}
+
+#[stable_enum(open)]
+#[repr(u8)]
+pub enum StripeRedundancy {
+    none      = 0,
+    decide    = 2,
+    lower     = 3,
 }

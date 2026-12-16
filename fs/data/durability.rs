@@ -17,7 +17,7 @@
 use crate::btree::bkey::{pos, AnyKeySC, BkeySC, BkeyV, BkeyVal};
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
-use crate::data::ec::format::Stripe;
+use crate::data::ec::format::{Stripe, StripeRedundancy};
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, Reservation};
@@ -80,22 +80,21 @@ struct StripeDev {
 /// fills its place, and isn't summed again. The desired sum is deduplicated
 /// within the stripe, not by @seen: it's per pointer, for accounting.
 ///
-/// Returns whether the stripe is to be raised: needs_raise.
 fn stripe_durability(t: &TransAttempt<'_, '_>, ec: ExtentStripePtr, ptr: &ExtentPtr, ret: &mut BkeyDurability,
-                     seen: &mut Seen, desired_total: Option<&mut u32>) -> Result<bool, BchError> {
+                     seen: &mut Seen, desired_total: Option<&mut u32>) -> Result<StripeRedundancy, BchError> {
     let fs = t.fs();
     let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, ec.idx()), BtreeIterFlags::CACHED);
-    let Some(k) = iter.peek_slot(t)? else { return Ok(false) };
-    let Some(s) = k.arm::<Stripe>() else { return Ok(false) };
+    let Some(k) = iter.peek_slot(t)? else { return Ok(StripeRedundancy::none) };
+    let Some(s) = k.arm::<Stripe>() else { return Ok(StripeRedundancy::none) };
 
     // A stale stripe pointer gets nothing, as the stripe_ptr trigger doesn't
     // account it: else we'd report redundancy the data doesn't have
     if !ptr_matches_stripe(s, ec, ptr) {
-        return Ok(false);
+        return Ok(StripeRedundancy::none);
     }
 
     stripe_key_durability(fs, s, ret, seen, desired_total)?;
-    Ok(s.v().needs_raise())
+    Ok(s.v().redundancy())
 }
 
 /// stripe_durability() of the stripe @s, looked up.
@@ -232,7 +231,6 @@ pub trait BkeyVDurability: BkeyV {
         let Some(k) = key.arm::<Ptrs>() else { return Ok(ret) };
         let fs = t.fs();
         let mut seen = Seen::default();
-        let mut stripes_raising = None;
 
         // not a for: into_iter() would move the iterator, 160 bytes, to a
         // second slot of the frame its stripes are looked up under
@@ -249,8 +247,9 @@ pub trait BkeyVDurability: BkeyV {
 
             if let Some(ec) = p.ec {
                 // its stripe's, even as a MEMBER_INVALID placeholder
-                let raising = stripe_durability(t, ec, &p.ptr, &mut ret, &mut seen, Some(&mut desired))?;
-                stripes_raising = Some(stripes_raising.unwrap_or(true) && raising);
+                let r = stripe_durability(t, ec, &p.ptr, &mut ret, &mut seen, Some(&mut desired))?;
+                ret.stripes_deciding  |= r == StripeRedundancy::decide;
+                ret.stripes_lowering |= r == StripeRedundancy::lower;
             } else if dev != MEMBER_INVALID {
                 let rcu = read_lock();
                 let cur = fs.dev_durability(dev, &rcu) as u8;
@@ -268,7 +267,6 @@ pub trait BkeyVDurability: BkeyV {
             let d_min = if p.ec.is_none() && fs.dev_bad_or_evacuating(dev, &read_lock()) { 0 } else { desired };
             ret.min_durability = u32::from(ret.min_durability).min(d_min) as u8;
         }
-        ret.stripes_raising = stripes_raising == Some(true);
         Ok(ret)
     }
 

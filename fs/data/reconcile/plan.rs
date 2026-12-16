@@ -14,8 +14,8 @@
 //!   after a pending scan, which a device added, removed, resized, relabelled
 //!   or changing state requests - or, for work waiting on a device that's
 //!   offline, that device coming back online (park_for_devs()).
-//! - Nothing: a race with the write buffer, a stripe being made from one of
-//!   its buckets, or its stripes being raised.
+//! - Nothing: a race with the write buffer, or a stripe being made from one
+//!   of its buckets.
 //!
 //! plan() reads the key and the devices, and changes nothing: parking is its
 //! caller's, park(), as is the move.
@@ -112,11 +112,6 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
     let Some(&r) = kp.reconcile_opts(fs).filter(|r| !r.need_rb().is_empty()) else { return Ok(Plan::Nothing) };
     let need = |opt: ReconcileOpt| r.need_rb().has(opt);
     let only = |opt: ReconcileOpt| r.need_rb() == ReconcileOpts::of(opt);
-
-    // its stripes are being raised, which makes up its shortfall
-    if only(o::data_replicas) && k.durability(t)?.stripes_raising {
-        return Ok(Plan::Nothing);
-    }
 
     let mut d = DataUpdateOpts {
         type_: DataUpdateType::reconcile,

@@ -129,9 +129,11 @@ pub enum PersistentCounter {
     #[stable(131)] #[flags(counter)] stripe_repair_race,
     /// Stripe repairs evacuating blocks, to narrow the stripe
     #[stable(141)] #[flags(counter)] stripe_repair_narrow,
-    /// Stripe raise attempts, every extent in the stripe wanting more
-    /// redundancy: a rebuild with more parity, or narrowing to fit one
+    /// Stripe raise attempts: a rebuild with more parity, or narrowing to
+    /// fit one
     #[stable(146)] #[flags(counter)] stripe_raise,
+    /// Stripes lowered: trailing parity dropped in place
+    #[stable(147)] #[flags(counter)] stripe_lower,
     /// Copygc runs
     #[stable(40)] #[flags(counter)] copygc,
     /// Obsolete: copygc waits

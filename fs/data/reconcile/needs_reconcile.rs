@@ -11,7 +11,7 @@ use crate::btree::bkey::{BkeySC, BkeyV, BkeyVMut, BkeyVal};
 use sum_refinements::Form;
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
-use crate::data::ec::format::Stripe;
+use crate::data::ec::format::{Stripe, StripeRedundancy};
 use crate::data::{extents_format::ExtentPtr, reflink_format::ReflinkV};
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt, ReconcileOpts, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
@@ -151,11 +151,15 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
     let (durability, acct, min) = (u32::from(dur.total), u32::from(dur.acct), u32::from(dur.min_durability));
     let replicas = u32::from(r.data_replicas());
 
-    if durability.max(ec_redundancy + 1) < replicas {
+    if durability.max(ec_redundancy + 1) < replicas && !dur.stripes_deciding {
         need(&mut r, o::data_replicas);
         r.set_hipri(true);
     }
-    if durability >= replicas + min {
+    let wrong_stripe = ec && r.erasure_code() && replicas > 1 && ec_redundancy + 1 != replicas;
+    if (durability >= replicas + min || wrong_stripe) && !dur.stripes_deciding && !dur.stripes_lowering {
+        need(&mut r, o::data_replicas);
+    }
+    if dur.stripes_lowering && ec_redundancy < replicas {
         need(&mut r, o::data_replicas);
     }
     if !unwritten && r.erasure_code() != ec {
@@ -374,10 +378,10 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
 }
 
 impl TransBkey<'_, '_, Stripe<Validated>> {
-    /// needs_raise made @raise - and needs_reconcile with it, which is what
+    /// Its redundancy made @r - and needs_reconcile with it, which is what
     /// puts the stripe in reconcile's index.
-    pub(crate) fn set_needs_raise(&mut self, t: &TransAttempt<'_, '_>, raise: bool) -> Result<(), BchError> {
-        self.v_mut().bits.set_needs_raise(raise.into());
+    pub(crate) fn set_redundancy(&mut self, t: &TransAttempt<'_, '_>, r: StripeRedundancy) -> Result<(), BchError> {
+        self.v_mut().bits.set_redundancy(r);
         let opts = get_io_opts(t, None, self.as_sc().into())?;
         self.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)
     }

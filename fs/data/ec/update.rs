@@ -4,7 +4,9 @@
 //! stripe's, for the blocks the new one carries - or at their own stripe
 //! again, its parity dropped, as a logged op, resumed after a crash. An
 //! extent's done once its stripe pointer has the stripe's index and
-//! redundancy.
+//! redundancy. Only a new stripe's own blocks - new data, not carried - give a
+//! stripe pointer to an extent with none: in a carried block, one with none
+//! was moved out of the stripe, and stays out.
 //!
 //! A block's extents are found by its bucket's backpointers, or for a block on
 //! a device that's gone, by those they were re-keyed on when it went
@@ -12,8 +14,7 @@
 //! a time, committing after each extent: a block's extents won't fit in one
 //! transaction.
 
-use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos, BpExtents, BpOwner, Extent},
-                   capacity::DiskReservation};
+use crate::alloc::{backpointers::{BackpointerPos, BpExtents, BpOwner, Extent}, capacity::DiskReservation};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
 use sum_refinements::Form;
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf, ToText};
@@ -21,7 +22,7 @@ use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags, Watermark};
-use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
+use crate::btree::write_buffer::WbMaybeFlush;
 use crate::data::ec::format::Stripe;
 use crate::data::extents_format::{ExtentStripePtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -35,7 +36,6 @@ use crate::debug::trace::{events, TraceEvent};
 use crate::sb::errors::FsckFlags;
 use crate::{message, fs_inconsistent, fsck_err_flags, prt};
 use core::mem::size_of;
-use core::ops::ControlFlow;
 use crate::format::{Btree, BkeyType, Backpointer};
 
 /// Block @block's extents: its bucket's backpointers, or those it was re-keyed
@@ -64,52 +64,13 @@ pub(crate) fn block_extents(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u3
     }
 }
 
-/// @f on backpointer @bp_k, one of a block's, and the extent it points to,
-/// looked up with @flags; None for the stripe's own.
-fn block_bp<'k, 't, R>(t: &'k TransAttempt<'_, 't>, bp_k: BkeySC<'k>, flags: BtreeIterFlags,
-                       mut last_flushed: WbFlush<'_>,
-                       f: impl for<'a, 'j, 'e> FnOnce(&'j TransAttempt<'a, 't>, BkeySC<'j, Backpointer>, Extent<'e, 'a>)
-                              -> Result<R, BchError>)
-    -> Result<Option<R>, BchError>
-{
-    let Some(bp) = bp_k.arm::<Backpointer>().filter(|bp| bp.v().target().btree != Btree::stripes) else {
-        return Ok(None);
-    };
-    // a btree node: not erasure coded, so the caller decides how bad
-    if bp.v().level != 0 {
-        return f(t, bp, None).map(Some);
-    }
-
-    last_flushed.inc();
-    let mut iter = BtreeIter::uninit(t.trans());
-    let k = backpointer_get_key(t, bp, &mut iter, flags, last_flushed)?;
-    f(t, bp, k).map(Some)
-}
-
-/// Block @block's extents, read only, in attempt @t: until @f breaks.
-pub(crate) fn block_for_each_extent_norestart<'t, F>(t: &TransAttempt<'_, 't>, s: BkeySC<'_, Stripe<Validated>>,
-                                                     block: u32, mut last_flushed: WbFlush<'_>, mut f: F)
-    -> Result<(), BchError>
-where
-    F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
-           -> Result<ControlFlow<()>, BchError>,
-{
-    let e = block_extents(t.fs(), s, block);
-
-    BtreeIter::new(t, e.btree, *e.range.start(), BtreeIterFlags::empty())
-        .for_each_max_norestart(t, *e.range.end(), |_, bp_k| {
-            Ok(block_bp(t, bp_k, BtreeIterFlags::empty(), last_flushed.reborrow(), &mut f)?
-                .unwrap_or(ControlFlow::Continue(())))
-        })?;
-    Ok(())
-}
-
 /// What became of a backpointer to the old block.
 #[derive(Clone, Copy, ToText, ArrayEnum)]
 #[allow(non_camel_case_types)]
 enum BpOutcome {
     bp_to_deleted,
     no_match,
+    not_in_stripe,
     cached,
     done,
 }
@@ -118,6 +79,7 @@ enum BpOutcome {
 struct BlockUpdate<'o, 'n> {
     old:   Block<'o>,
     new:   Block<'n>,
+    fresh: bool,
     /* backpointers, and their sectors */
     stats: EnumArray<BpOutcome, (u32, u32)>,
 }
@@ -163,6 +125,11 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         });
         return Ok(());
     };
+
+    if p.ec.is_none() && !u.fresh {
+        u.count(BpOutcome::not_in_stripe, bp);
+        return Ok(());
+    }
 
     if let Some(ec) = p.ec {
         if ec.idx() == new_idx && ec.redundancy() == new.v().nr_redundant {
@@ -227,7 +194,12 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         })?;
     }
 
-    n.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other, 0)?;
+    let ctx = if p.ec.map(|ec| ec.redundancy()) != Some(new.v().nr_redundant) {
+        SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change
+    } else {
+        SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_other
+    };
+    n.set_needs_reconcile(t, None, &opts, ctx, 0)?;
     let traced = <events::stripe_update_extent as TraceEvent>::trace_enabled()
         .then(|| BkeyBuf::from_key(n.as_sc()));
     t.update(iter, n, UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)?;
@@ -239,11 +211,11 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     Ok(())
 }
 
-fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, watermark: Watermark)
+fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, fresh: bool, watermark: Watermark)
     -> Result<(), BchError>
 {
     let fs = trans.fs();
-    let mut u = BlockUpdate { old, new, stats: EnumArray::default() };
+    let mut u = BlockUpdate { old, new, fresh, stats: EnumArray::default() };
     let res = DiskReservation::new(fs);
 
     block_extents(fs, old.stripe(), old.idx().into())
@@ -262,9 +234,9 @@ fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, 
 
 /// logged_op_fail_next=stripe_update stops a reuse after its carried blocks,
 /// when the old stripe is empty and recovery may delete it before the op
-/// resumes. A running filesystem would reuse the half-built stripe at once,
-/// so it stands in for a crash: flush the journal and go read-only.
-fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
+/// resumes, and a lower before its extents. Standing in for a crash: flush
+/// the journal and go read-only.
+pub(crate) fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
     let fs = trans.fs();
     let ret = logged_ops::inject_fail(fs, BkeyType::logged_op_stripe_update);
 
@@ -275,7 +247,7 @@ fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
         let mut msg = fs.log().msg();
         // printed once, when we go emergency read-only
         msg.set_suppressed(true);
-        write!(msg, "logged_op_fail_next: stripe update stopped after its carried blocks\n");
+        write!(msg, "logged_op_fail_next: stripe update stopped partway\n");
         fs.emergency_read_only(&mut msg);
     }
     ret
@@ -287,6 +259,20 @@ fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), BchError> {
 pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, Stripe<Validated>>,
                                         new: BkeySC<'k, Stripe<Validated>>, old_block_map: &[u8],
                                         watermark: Watermark)
+    -> Result<(), BchError>
+{
+    update_extents(trans, old, new, old_block_map, old_block_map.len(), watermark)
+}
+
+pub(crate) fn stripe_lower_extents(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, watermark: Watermark)
+    -> Result<(), BchError>
+{
+    update_extents(trans, s, s, &[], s.v().nr_data() as usize, watermark)
+}
+
+fn update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, Stripe<Validated>>,
+                      new: BkeySC<'k, Stripe<Validated>>, old_block_map: &[u8],
+                      fresh_from: usize, watermark: Watermark)
     -> Result<(), BchError>
 {
     let fs = trans.fs();
@@ -304,7 +290,7 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
             stripe_update_inject_crash(trans)?;
         }
         let from = old_block_map.get(j).and_then(|&i| old.data_block(i.into())).unwrap_or(b);
-        stripe_update_bucket(trans, from, b, watermark)?;
+        stripe_update_bucket(trans, from, b, j >= fresh_from, watermark)?;
     }
     Ok(())
 }
@@ -350,7 +336,12 @@ pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), 
         BkeySC::from(b).arm::<Stripe>().expect("a stripe, as read")
     }
     let map = &op.v.old_block_map[..old_blocks_nr.min(op.v.old_block_map.len())];
-    stripe_update_extents(trans, stripe(&old), stripe(&new), map, create_watermark(Watermark::normal).into())
+    let watermark = create_watermark(Watermark::normal);
+    if old_idx == new_idx {
+        stripe_lower_extents(trans, stripe(&new), watermark)
+    } else {
+        update_extents(trans, stripe(&old), stripe(&new), map, op.v.old_blocks_nr.into(), watermark)
+    }
 }
 
 impl crate::btree::bkey::BkeyOps for LoggedOpStripeUpdate {

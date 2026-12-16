@@ -312,9 +312,9 @@ impl Fs {
     }
 
     /// Something changed that might let a parked stripe's repair succeed:
-    /// data moved, copygc freed buckets, or the devices changed. The set is
-    /// small, and a stripe that still can't be repaired parks again: retry
-    /// them all.
+    /// data moved, copygc freed buckets, or the devices or options changed.
+    /// The set is small, and a stripe that still can't be repaired parks
+    /// again: retry them all.
     fn stripes_unpark(&self) {
         self.reconcile.stripes_pending.clear();
     }
@@ -370,8 +370,8 @@ impl MakeTask<StripeRepairTask, MovingRef> for MakeStripeRepair {
 
 /// Stripe @r.idx repaired - held open throughout, round after round, each
 /// waiting out its moves - until it's done, or a round's moves moved nothing.
-/// Then if one failed for want of space or devices it's parked; if not it's
-/// left for a later pass. Passing @_done lets a flush of the context go on.
+/// Then if one failed for want of space or devices, or it's a lower waiting on
+/// its misfits, it's parked; if not it's left for a later pass. Passing @_done lets a flush of the context go on.
 #[in_place(StripeRepairFut)]
 async fn stripe_repair_task<'h>(m: &'h MovingRef, r: &'h StripeRepairTask, _done: Turn<'h>) {
     let (fs, idx): (&Fs, u64) = (&r.fs, r.idx);
@@ -394,6 +394,10 @@ async fn stripe_repair_task<'h>(m: &'h MovingRef, r: &'h StripeRepairTask, _done
                 (h, last_live, last_parks) = (held, Some(live), parks);
             }
             Ok(StripeRepair::Done) => return,
+            Ok(StripeRepair::Waiting) => {
+                let _ = fs.reconcile.stripes_pending.insert(idx);
+                return;
+            }
             Ok(StripeRepair::NoProgress) => {
                 if let Some(e) = last_parks {
                     stripe_park(fs, idx, e);
@@ -753,10 +757,10 @@ impl<'f> Reconciler<'f, '_> {
     fn scan_step(&self, p: &mut Pass<'_, 'f>, cookie: ScanCookie) -> Result<(), BchError> {
         if cookie.scan == ReconcileScan::Pending {
             p.pending = Some(cookie);
-            // what retries pending work - a device added, resized, its state
-            // or label changed
-            self.fs.stripes_unpark();
         }
+        // what retries pending work - a device added, resized, its state or
+        // label changed - and an option change may change a parked lower's
+        self.fs.stripes_unpark();
 
         /*
          * A scan is for options that changed: what was cached before it - a

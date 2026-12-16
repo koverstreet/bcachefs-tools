@@ -16,7 +16,7 @@ use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, POS_MIN, BkeyOps};
 use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvalidated, cast_plain_slice,
     cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
-use crate::data::ec::format::{Stripe, StripeWhole};
+use crate::data::ec::format::{Stripe, StripeRedundancy, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
 use crate::sb::members_format::MEMBER_INVALID;
@@ -29,7 +29,7 @@ use crate::init::error::BkeyValidate;
 use crate::types::Le16;
 use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
-use crate::util::Printbuf;
+use crate::util::{Printbuf, ToText};
 use crate::data_structures::dst_room::DstRoomIn;
 use core::mem::{offset_of, size_of};
 use core::ops::{Range, RangeInclusive};
@@ -58,9 +58,9 @@ impl StripeWhole {
     }
 
     /// What its needs_reconcile should be, @devs_need if a block's device is
-    /// going: that, or needs_raise.
+    /// going: that, or a redundancy change to make.
     pub fn should_need_reconcile(&self, devs_need: bool) -> bool {
-        devs_need || self.needs_raise()
+        devs_need || self.redundancy().changing()
     }
 
     /// How many more data blocks @nr_devs RW members would let it have.
@@ -96,6 +96,12 @@ impl StripeWhole {
     pub(crate) fn val_u64s(&self) -> u32 {
         let csums = u32::from(self.nr_blocks) * self.csums_per_device() * self.csum_bytes().unwrap_or(16);
         (STRIPE_PTRS as u32 + self.ptrs_bytes() as u32 + csums + u32::from(self.nr_blocks) * 2).div_ceil(8)
+    }
+}
+
+impl StripeRedundancy {
+    pub fn changing(self) -> bool {
+        matches!(self, Self::decide | Self::lower)
     }
 }
 
@@ -350,8 +356,9 @@ impl BkeyOps for Stripe {
         if s.needs_reconcile() {
             write!(out, " needs_reconcile");
         }
-        if s.needs_raise() {
-            write!(out, " needs_raise");
+        if s.redundancy() != StripeRedundancy::none {
+            write!(out, " redundancy=");
+            s.redundancy().to_text(out);
         }
         if s.can_widen() != 0 {
             write!(out, " can_widen={}", s.can_widen());
@@ -559,6 +566,27 @@ impl StripeKey {
 
         self.room.k = k;
         plain_bytes_mut(self.room.val_mut())[..size_of::<Stripe>()].copy_from_slice(plain_bytes(v));
+    }
+
+    pub(crate) fn set_lowered(&mut self, s: BkeySC<'_, Stripe<Validated>>, redundancy: u8) {
+        let old = s.v();
+        let mut v: Stripe = old.to_whole();
+        v.nr_blocks -= v.nr_redundant - redundancy;
+        v.nr_redundant = redundancy;
+        self.init(&v);
+        self.room.k.p = s.k.p;
+
+        let n = usize::from(v.nr_blocks);
+        let new = self.stripe_mut();
+        new.block_ptrs_mut().copy_from_slice(&old.block_ptrs()[..n]);
+        new.blockcounts_mut().expect("a known checksum type").copy_from_slice(&old.blockcounts().expect("as old")[..n]);
+
+        let (from, mut to) = (old.csums().expect("as old"), new.csums_mut().expect("a known checksum type"));
+        for b in 0..n as u32 {
+            for g in 0..v.csums_per_device() {
+                to.set(b, g, from.get(b, g));
+            }
+        }
     }
 
     pub(crate) fn k_mut(&mut self) -> &mut Bkey {
