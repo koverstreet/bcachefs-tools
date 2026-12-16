@@ -32,7 +32,7 @@ is older than the MSRV.
 ## Three-phase pipeline
 
 ```
-Phase 1: source package (src/source.rs)
+Phase 1: source package (src/source.rs), in builder/Containerfile's image
   git archive → dch (a snapshot) → cargo-vendor-filterer → dpkg-source -b
   → .dsc + .tar.xz, the crates in vendor/: the binary builds need no network
 

@@ -8,6 +8,7 @@ FROM debian:sid
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         sbuild mmdebstrap piuparts arch-test uidmap ca-certificates \
         debian-archive-keyring ubuntu-archive-keyring \
+        devscripts libdistro-info-perl cargo cargo-vendor-filterer \
     && rm -rf /var/lib/apt/lists/* \
     && echo root:1:65536 > /etc/subuid \
     && echo root:1:65536 > /etc/subgid
@@ -49,6 +50,25 @@ if [ "$VERSION_CODENAME" = trixie ]; then
         > /etc/apt/preferences.d/kernel-from-backports
 fi
 apt-get -y dist-upgrade
+EOF
+
+# The source package, from a git archive: $1 is its version, and $2 a
+# snapshot's changelog entry. The crates are vendored as scripts/release.sh
+# vendors them, so the binary builds need no network.
+COPY --chmod=755 <<'EOF' /usr/local/bin/source
+#!/bin/sh
+set -e
+mkdir -p /src /out
+cd /src
+tar -x
+if [ -n "$2" ]; then
+    DEBEMAIL=kent.overstreet@linux.dev DEBFULLNAME='Kent Overstreet' \
+        dch --newversion "$1" --distribution unstable --urgency medium "$2" >&2
+fi
+cargo-vendor-filterer >> .cargo/config.toml
+cd /out
+dpkg-source -b /src >&2
+tar -c .
 EOF
 
 COPY --chmod=755 <<'EOF' /usr/local/bin/binary

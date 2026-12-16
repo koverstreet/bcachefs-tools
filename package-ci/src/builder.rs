@@ -1,7 +1,7 @@
-//! builder/Containerfile's image, which the binary builds run in: Debian's
-//! tools on any host with podman, this one or another over ssh. A job's input
-//! goes in on the container's stdin and the packages come out on its stdout, as
-//! tar.
+//! builder/Containerfile's image, which the source package and the binary
+//! builds are made in: Debian's tools on any host with podman, this one or
+//! another over ssh. A job's input goes in on the container's stdin and the
+//! packages come out on its stdout, as tar.
 
 use anyhow::{ensure, Context, Result};
 use std::io::Write;

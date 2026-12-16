@@ -74,10 +74,9 @@
         # below; if it ever changes, the deploy is the thing that notices.
         serviceUid = 1034;
 
-        # Not wrapped with a nix PATH: the binary builds run in builder/'s
-        # image, and what runs on the host - podman, git, dch,
-        # cargo-vendor-filterer, dpkg-source, curl, aptly, debsigs, gpg, rsync
-        # - comes from the target (scripts/setup-epp.sh).
+        # Not wrapped with a nix PATH: the Debian tools run in builder/'s
+        # image, and what runs on the host - podman, git, curl, aptly,
+        # debsigs, gpg, rsync - comes from the target (scripts/setup-epp.sh).
         #
         # This supersedes the hand-installed ../bcachefs-package-ci.service.
         # Keeping both would be two sources of truth for one file, and that is

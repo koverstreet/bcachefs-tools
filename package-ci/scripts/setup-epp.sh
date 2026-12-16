@@ -29,10 +29,7 @@ apt-get install -y \
     gnupg \
     rsync \
     curl \
-    git \
-    cargo-vendor-filterer \
-    devscripts \
-    dpkg-dev
+    git
 
 echo "=== Configuring aptbcachefsorg for rootless podman ==="
 # subuids/subgids for rootless podman
