@@ -844,6 +844,13 @@ impl Wbc {
     pub fn write_flags(&self) -> c::blk_opf_t {
         unsafe { c::wbc_to_write_flags(self.0.as_ptr()) }
     }
+
+    /// WB_SYNC_ALL of this inode alone - an fsync's, an O_SYNC write's - not
+    /// a sync(2)'s, which writes back every inode.
+    pub fn syncs_one_inode(&self) -> bool {
+        let wbc = unsafe { self.0.as_ref() };
+        wbc.sync_mode == c::writeback_sync_modes_WB_SYNC_ALL && wbc.for_sync() == 0
+    }
 }
 
 /// write_begin() and write_end()'s first argument, which they don't use: the

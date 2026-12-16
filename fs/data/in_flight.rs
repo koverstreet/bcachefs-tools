@@ -35,6 +35,11 @@ impl Limit {
         let opts = fs.opts();
         Limit { sectors: opts.writeback_bytes_in_flight.get() >> 9, ios: opts.writeback_ios_in_flight.get() }
     }
+
+    /// Whether @ios, counted elsewhere, are under its ios.
+    pub fn ios_under(&self, ios: u32) -> bool {
+        ios < self.ios
+    }
 }
 
 impl InFlight {

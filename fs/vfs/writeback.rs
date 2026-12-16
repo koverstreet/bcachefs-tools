@@ -10,6 +10,14 @@
 //! A folio's sector states are copied out under its lock to the walk's
 //! SectorsCopy: on the stack for a folio of up to 64K, the pool's buffer once
 //! the walk meets a bigger one.
+//!
+//! A sync of one inode - an fsync's - is waited for by its caller, so its
+//! ios' tasks are the caller's: spawned Spawn::Leased on a CallerQueue in
+//! writepages()' frame, run there and not on workers woken for each step -
+//! each holding a lease on it till it's done, so its leases are its ios in
+//! flight. They progress only while it runs them, so where writepages() would
+//! block with some in flight, it runs them instead: throttled, on its own
+//! leases, not the filesystem's count, and for an io's box, the pool's wait.
 
 use core::pin::Pin;
 use crate::c;
@@ -27,12 +35,14 @@ use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::MemallocFlags;
-use crate::util::alloc::{flags, Box};
+use crate::util::alloc::Box;
 use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BioSubmit, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::refcount::TryRefcount;
-use crate::util::task::{exclusive_size, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, CallerQueue, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::alloc::flags;
+use core::cell::Cell;
 use crate::os::kernel::{local_clock, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
@@ -42,7 +52,7 @@ use crate::os::folio::Wbc;
 use super::folio::{Folio, FolioGuard, FolioSpan, Mapping};
 use crate::vfs::folio::Writeback;
 use cstruct_macros::in_place;
-use pin_init::{pin_data, pin_init};
+use pin_init::{pin_data, pin_init, stack_pin_init};
 
 /// Its op's made as it's submitted, of what it's gathered: the home of its
 /// task's box, made in the box, the task started on it once it's gathered.
@@ -82,9 +92,20 @@ pub fn pools_exit(q: &Quiesced<'_>) {
     WRITEPAGES.exit(q);
 }
 
-struct WritepageState {
+struct WritepageState<'s> {
     io:   Option<Slot>,
     opts: IoOpts,
+    /* a sync of one inode's run queue: its ios in flight its leases */
+    sync: Option<&'s CallerQueue>,
+}
+
+/// A sync's ios run till one in flight is done, or none are.
+fn sync_run_one(q: &CallerQueue) {
+    let ios = q.leases();
+    q.run_until(Sleep::UNINTERRUPTIBLE, || {
+        let now = q.leases();
+        (now == 0 || now < ios).then_some(())
+    });
 }
 
 impl BioSubmit for Io {
@@ -190,7 +211,10 @@ fn writepage_do_io(w: &mut WritepageState) {
         return writepage_io_done(io, Written { ret, sectors: 0, i_sectors_delta: 0, inline: false });
     };
 
-    slot.start(Spawn::Inline, fs.tasks(), Start(write));
+    slot.start(w.sync.map_or(Spawn::Inline, |q| Spawn::Leased(q.lend())), fs.tasks(), Start(write));
+    if let Some(q) = w.sync {
+        q.run_ready();
+    }
 }
 
 /*
@@ -202,28 +226,36 @@ fn writepage_do_io(w: &mut WritepageState) {
 fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
                       sector: u64, nr_replicas: u32, res_nr_replicas: u32) {
     let inode = mapping.inode();
-    let res = DiskReserved::default();
-    res.nr_replicas.set(res_nr_replicas);
 
     // by reference: pin_init!() would hold a copy
     let opts = &w.opts;
-    let mut io = Slot::exclusive_bio_in(&*WRITEPAGES, &WRITEPAGE_BVECS, 0, wbc.write_flags(),
+    let mut io = loop {
+        let ours = w.sync.filter(|q| q.leases() != 0);
+        let nowait = ours.map(|_| MemallocFlags::for_gfp(flags::NOWAIT));
+        let io = Slot::exclusive_bio_in(&*WRITEPAGES, &WRITEPAGE_BVECS, 0, wbc.write_flags(),
                                         |bio| pin_init!(Io {
-        mapping,
-        opts:        *opts,
-        nr_replicas,
-        write_point: WritePointSpecifier::hashed(inode.ei_last_dirtied.get() as usize),
-        res,
-        new_i_size:  u64::MAX,
-        i_sectors_delta: 0,
-        in_flight_sectors: 0,
-        wbio <- bio.init::<BchError, _>(),
-    }? BchError)).expect("a writepage io's box: its pool waits for an element");
+            mapping,
+            opts:        *opts,
+            nr_replicas,
+            write_point: WritePointSpecifier::hashed(inode.ei_last_dirtied.get() as usize),
+            res:         DiskReserved { sectors: Cell::new(0), nr_replicas: Cell::new(res_nr_replicas) },
+            new_i_size:  u64::MAX,
+            i_sectors_delta: 0,
+            in_flight_sectors: 0,
+            wbio <- bio.init::<BchError, _>(),
+        }? BchError));
+        drop(nowait);
+        match (io, ours) {
+            (Ok(io), _)       => break io,
+            (Err(_), Some(q)) => sync_run_one(q),
+            (Err(e), None)    => panic!("a writepage io's box: its pool waits for an element: {e}"),
+        }
+    };
     Pin::into_inner(io.home()).wbio.set_sector(sector);
     w.io = Some(io);
 }
 
-fn throttle_writes(fs: &Fs) {
+fn throttle_writes(fs: &Fs, sync: Option<&CallerQueue>) {
     if debug_params::writeback_throttle_disabled() {
         return;
     }
@@ -238,21 +270,22 @@ fn throttle_writes(fs: &Fs) {
         let in_flight_seen = fs.vfs.writeback_done.snapshot();
         let open_buckets_low = unlikely(u32::from(fs.allocator.freelist_lock.open_buckets_nr_free.get()) <= reserved);
         let journal_low = Watermark::normal < fs.journal.watermark() && fs.journal.error().is_ok();
-        let in_flight_full = !fs.vfs.writeback_in_flight.under(limit);
 
-        let start = local_clock();
-        let (stat, Ok(())) = (if open_buckets_low {
-            (TimeStat::blocked_writeback_open_buckets,
-             fs.allocator.open_buckets_events.wait(open_buckets_seen, Sleep::UNINTERRUPTIBLE))
+        let (stat, events, seen) = if open_buckets_low {
+            (TimeStat::blocked_writeback_open_buckets, &fs.allocator.open_buckets_events, open_buckets_seen)
         } else if journal_low {
-            (TimeStat::blocked_writeback_journal,
-             fs.journal.async_wait.wait(journal_seen, Sleep::UNINTERRUPTIBLE))
-        } else if in_flight_full {
-            (TimeStat::blocked_writeback_in_flight,
-             fs.vfs.writeback_done.wait(in_flight_seen, Sleep::UNINTERRUPTIBLE))
+            (TimeStat::blocked_writeback_journal, &fs.journal.async_wait, journal_seen)
+        } else if sync.map_or(!fs.vfs.writeback_in_flight.under(limit), |q| !limit.ios_under(q.leases())) {
+            (TimeStat::blocked_writeback_in_flight, &fs.vfs.writeback_done, in_flight_seen)
         } else {
             break;
-        });
+        };
+
+        let start = local_clock();
+        match sync.filter(|q| q.leases() != 0) {
+            Some(q) => sync_run_one(q),
+            None    => { let Ok(()) = events.wait(seen, Sleep::UNINTERRUPTIBLE); }
+        }
         fs.time(stat).update(start);
     }
 }
@@ -412,16 +445,18 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
     let inode = mapping.inode();
     let fs = inode.fs();
     let mut tmp = SectorsCopy::new(&fs.vfs.writepage_buf_pool);
+    stack_pin_init!(let runq = CallerQueue::init());
     let mut w = WritepageState {
         io:   None,
         opts: inode.io_opts(),
+        sync: wbc.syncs_one_inode().then_some(&*runq),
     };
 
     let ret = plugged(|| {
         let mut ret = 0;
 
         loop {
-            throttle_writes(fs);
+            throttle_writes(fs, w.sync);
             let Some(folio) = wbc.next(mapping, &mut ret) else { break };
             writepage(folio, &wbc, &mut w, &mut tmp);
         }
