@@ -17,6 +17,11 @@
 //! - Nothing: a race with the write buffer, or a stripe being made from one
 //!   of its buckets.
 //!
+//! An erasure coded key with data_replicas work is moved out of a stripe of
+//! another redundancy than it wants - or, being lowered, any (ec/redundancy.rs):
+//! its stripe pointers killed and its replicas written plain, then striped by
+//! its erasure_code work, as a foreground write is.
+//!
 //! plan() reads the key and the devices, and changes nothing: parking is its
 //! caller's, park(), as is the move.
 //!
@@ -151,6 +156,13 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
         } else {
             (kb.none(), kb.none())
         };
+
+        if need(o::data_replicas) && r.erasure_code() {
+            let want = u32::from(r.data_replicas()).wrapping_sub(1);
+            let lowering = k.durability(t)?.stripes_lowering;
+            kill_ec |= kb.where_(fs, |p| p.p.ec.is_some_and(|ec| lowering || u32::from(ec.redundancy()) != want)) &
+                kb.except(fs, kill);
+        }
 
         if need(o::erasure_code) && !r.erasure_code() {
             kill_ec |= kb.where_(fs, |p| p.p.ec.is_some());
