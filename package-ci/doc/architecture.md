@@ -36,14 +36,12 @@ Phase 1: source package (src/source.rs)
   git archive → dch (a snapshot) → cargo-vendor-filterer → dpkg-source -b
   → .dsc + .tar.xz, the crates in vendor/: the binary builds need no network
 
-Phase 2: binary builds (matrix)
-  dpkg-buildpackage -b per distro×arch
-  local: podman container with cached deps image
-  remote (arm64): scp to farm1, build there, scp results back
-  cross (ppc64el): podman with qemu-user-static + cross-gcc
+Phase 2: binary builds (matrix, src/binary.rs)
+  builder/Containerfile's image, on any host with podman: sbuild, then
+  piuparts on its packages - install, upgrade from the live release suite,
+  purge; ppc64el cross-built, its piuparts under qemu
+  remote (arm64): the same, on farm1, over ssh
   max 2 local + 1 remote concurrent
-  then check-install.sh: the debs must install on the distro, and upgrade
-  from its live release without removing a bcachefs package, or the job fails
   then the orchestrator debsigs-signs the debs, once: the published copy is
   aptly's, hardlinked into its pool, and is never rewritten
 
@@ -62,8 +60,7 @@ Phase 3: publish (src/publish.rs)
 ├── desired              ← target commit (written by post-receive hook)
 ├── orchestrator.pid     ← PID of running orchestrator
 ├── config               ← GPG_SIGNING_SUBKEY_FINGERPRINT, APTLY_ROOT, KEEP_VERSIONS
-├── scripts/             ← shell scripts (build-binary.sh, etc.)
-├── cache/               ← build-binary.sh's rebuild markers
+├── scripts/             ← the post-receive hook, setup-epp.sh
 └── builds/
     └── $COMMIT/
         ├── source/
@@ -110,12 +107,13 @@ get auto-recovered on the next reconcile iteration.
 - **SIGUSR1**: wake up immediately (sent by post-receive hook on push)
 - **SIGTERM/SIGINT**: clean shutdown (kill running builds, remove pid file)
 
-## Cached build environments
+## Chroots
 
-Binary builds cache the container image after installing all
-dependencies. Cache key: `ci-deps:$DISTRO-$ARCH-v$CACHE_VERSION`.
-Bump `CACHE_VERSION` in build-binary.sh to force rebuild. Per-job
-cache invalidation: `touch $CACHE_DIR/rebuild-$DISTRO-$ARCH`.
+sbuild keeps each distro's chroot as a tarball in the `package-ci-sbuild`
+podman volume, made by mmdebstrap and remade once it's a week old; remove the
+volume to remake them now. Each build updates its chroot's packages first.
+podman rebuilds the image when builder/Containerfile changes;
+`podman rmi package-ci-builder` brings its packages up to date.
 
 ## Deployment
 

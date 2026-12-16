@@ -22,15 +22,17 @@ echo "=== Installing packages ==="
 apt-get update
 apt-get install -y \
     podman \
-    sbuild \
-    mmdebstrap \
+    uidmap \
+    qemu-user \
     aptly \
-    cargo-vendor-filterer \
+    debsigs \
     gnupg \
+    rsync \
+    curl \
+    git \
+    cargo-vendor-filterer \
     devscripts \
-    git-buildpackage \
-    qemu-user-static \
-    uidmap
+    dpkg-dev
 
 echo "=== Configuring aptbcachefsorg for rootless podman ==="
 # subuids/subgids for rootless podman

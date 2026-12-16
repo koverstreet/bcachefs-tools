@@ -21,6 +21,8 @@
 /// The loop fills the gap. New push = update desired, loop picks it up.
 /// Same pattern as ktest CI and the filesystem's own reconcile pass.
 
+mod binary;
+mod builder;
 mod cmd;
 mod publish;
 mod source;
@@ -100,6 +102,22 @@ impl Arch {
     /// Whether this arch is built on a remote host
     fn is_remote(self) -> bool {
         matches!(self, Arch::Arm64)
+    }
+}
+
+impl std::str::FromStr for Distro {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Self::ALL.iter().copied().find(|d| d.as_str() == s)
+            .with_context(|| format!("unknown distro {s}"))
+    }
+}
+
+impl std::str::FromStr for Arch {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Self::ALL.iter().copied().find(|a| a.as_str() == s)
+            .with_context(|| format!("unknown arch {s}"))
     }
 }
 
@@ -534,8 +552,6 @@ struct Config {
     git_repo:    PathBuf,
     /// Root of the state directory
     state_dir:   PathBuf,
-    /// Path to ci/scripts/ in the repo checkout
-    scripts_dir: PathBuf,
     /// SSH target for arm64 builds
     arm64_host:  String,
     /// Aptly root directory
@@ -555,7 +571,6 @@ impl Default for Config {
         Self {
             git_repo:       PathBuf::from("/var/www/git/bcachefs-tools.git"),
             state_dir:      PathBuf::from("/home/aptbcachefsorg/package-ci"),
-            scripts_dir:    PathBuf::from("/home/aptbcachefsorg/package-ci/scripts"),
             arm64_host:     "farm1.evilpiepirate.org".into(),
             aptly_root:     PathBuf::from("/home/aptbcachefsorg/uploads/aptly"),
             max_local_jobs:  2,
@@ -920,31 +935,17 @@ impl Orchestrator {
         let source_result = self.state.result_dir(commit, "source");
         let build_result = self.state.fresh_result_dir(commit, &name)?;
 
-        let child = if job.arch.is_remote() {
-            // arm64: scp artifacts to farm1, build there, scp results back
-            Command::new(&self.config.scripts_dir.join("build-binary-remote.sh"))
-                .arg(&self.config.arm64_host)
-                .arg(job.distro.as_str())
-                .arg(job.arch.as_str())
-                .arg(commit)
-                .arg(&source_result)
-                .arg(&build_result)
-                .stdout(Stdio::from(log_file.try_clone()?))
-                .stderr(Stdio::from(log_file))
-                .spawn()
-                .with_context(|| format!("spawning remote build for {}", name))?
-        } else {
-            Command::new(&self.config.scripts_dir.join("build-binary.sh"))
-                .arg(job.distro.as_str())
-                .arg(job.arch.as_str())
-                .arg(commit)
-                .arg(&source_result)
-                .arg(&build_result)
-                .stdout(Stdio::from(log_file.try_clone()?))
-                .stderr(Stdio::from(log_file))
-                .spawn()
-                .with_context(|| format!("spawning local build for {}", name))?
-        };
+        let host = if job.arch.is_remote() { self.config.arm64_host.as_str() } else { "" };
+        let child = job_command("binary")?
+            .arg(host)
+            .arg(job.distro.as_str())
+            .arg(job.arch.as_str())
+            .arg(&source_result)
+            .arg(&build_result)
+            .stdout(Stdio::from(log_file.try_clone()?))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .with_context(|| format!("spawning the build for {}", name))?;
 
         self.write_pid(commit, &name, &child)?;
         self.running.push(RunningJob {
@@ -1069,6 +1070,10 @@ fn run_job(job: &str, args: &[String]) -> Result<()> {
     match (job, args) {
         ("source", [repo, commit, result, tag @ ..]) if tag.len() <= 1 =>
             source::build(repo.as_ref(), commit, tag.first().map(String::as_str), result.as_ref()),
+        ("binary", [host, distro, arch, source, result]) =>
+            binary::build(Some(host.as_str()).filter(|h| !h.is_empty()),
+                          Job { distro: distro.parse()?, arch: arch.parse()? },
+                          source.as_ref(), result.as_ref()),
         ("publish", [state_dir, build_dir, suite]) =>
             publish::publish(state_dir.as_ref(), build_dir.as_ref(), suite),
         _ => anyhow::bail!("unknown job {job} {args:?}"),

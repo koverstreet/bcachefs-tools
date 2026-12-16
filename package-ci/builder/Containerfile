@@ -1,0 +1,62 @@
+# package-ci's image: Debian's tools, on any host with podman (src/builder.rs).
+#
+# It runs as root, in a rootless container - root owns the container's 65536
+# subordinate IDs, all an unshare chroot needs.
+
+FROM debian:sid
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        sbuild mmdebstrap piuparts arch-test uidmap ca-certificates \
+        debian-archive-keyring ubuntu-archive-keyring \
+    && rm -rf /var/lib/apt/lists/* \
+    && echo root:1:65536 > /etc/subuid \
+    && echo root:1:65536 > /etc/subgid
+
+# Chroots are kept a week in /root/.cache/sbuild, which the job mounts; an
+# Ubuntu suite's come from Ubuntu's archive, arm64's from its ports.
+COPY <<'EOF' /root/.config/sbuild/config.pl
+$chroot_mode = 'unshare';
+$unshare_mmdebstrap_keep_tarball = 1;
+$piuparts_require_success = 1;
+# sbuild's default for unshare mode, which any option given replaces
+$piuparts_opts = ['--distribution=%SBUILD_DISTRIBUTION', '--arch=%SBUILD_HOST_ARCH',
+                  '--bootstrapcmd=mmdebstrap --skip=check/empty --variant=minbase',
+                  '--scriptsdir=/etc/piuparts/bcachefs'];
+
+my @ubuntu = ('--keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg');
+$unshare_mmdebstrap_extra_args = [
+    'resolute-amd64' => [@ubuntu, map { "deb http://archive.ubuntu.com/ubuntu $_ main universe" }
+                                   qw(resolute resolute-updates resolute-security)],
+    'resolute-arm64' => [@ubuntu, map { "deb http://ports.ubuntu.com/ubuntu-ports $_ main universe" }
+                                   qw(resolute resolute-updates resolute-security)],
+];
+1;
+EOF
+
+# piuparts' chroot, before it records what's there: DKMS builds nothing - the
+# test is the packages, not the module - trixie takes its kernel from
+# backports, as doc/apt.bcachefs.org-README.md tells its users to, and the
+# chroot is brought up to date: a stable release is bootstrapped without its
+# security updates, which an install then pulls in and the purge downgrades.
+COPY --chmod=755 <<'EOF' /etc/piuparts/bcachefs/post_setup_bcachefs
+#!/bin/sh
+set -e
+mkdir -p /etc/dkms
+touch /etc/dkms/no-autoinstall
+. /etc/os-release
+if [ "$VERSION_CODENAME" = trixie ]; then
+    printf 'Package: linux-*\nPin: release n=trixie-backports\nPin-Priority: 500\n' \
+        > /etc/apt/preferences.d/kernel-from-backports
+fi
+apt-get -y dist-upgrade
+EOF
+
+COPY --chmod=755 <<'EOF' /usr/local/bin/binary
+#!/bin/sh
+set -e
+mkdir -p /src /out
+tar -x -C /src
+cd /out
+sbuild --nolog "$@" /src/*.dsc >&2
+tar -c .
+EOF

@@ -74,12 +74,10 @@
         # below; if it ever changes, the deploy is the thing that notices.
         serviceUid = 1034;
 
-        # Deliberately NOT wrapped with a nix PATH. The scripts shell out to
-        # git, dpkg-buildpackage, gbp, dch, aptly and podman, which come from
-        # Debian on the target; the per-distro builds already run inside
-        # podman, so the reproducibility that matters is containerised. Pinning
-        # these to nixpkgs would change the behaviour of a working pipeline for
-        # no benefit we need today.
+        # Not wrapped with a nix PATH: the binary builds run in builder/'s
+        # image, and what runs on the host - podman, git, dch,
+        # cargo-vendor-filterer, dpkg-source, curl, aptly, debsigs, gpg, rsync
+        # - comes from the target (scripts/setup-epp.sh).
         #
         # This supersedes the hand-installed ../bcachefs-package-ci.service.
         # Keeping both would be two sources of truth for one file, and that is
@@ -110,6 +108,9 @@
           # has lingering enabled so /run/user/${toString serviceUid} exists
           # independently of any login session.
           Environment=XDG_RUNTIME_DIR=/run/user/${toString serviceUid}
+          # and a RUN step in podman build asks systemd for its cgroup over
+          # this bus
+          Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${toString serviceUid}/bus
 
           # No extra sandboxing - rootless podman manages its own namespaces
           # and the service already runs unprivileged.
