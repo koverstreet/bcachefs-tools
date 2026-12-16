@@ -27,7 +27,6 @@ apt-get install -y \
     aptly \
     debsigs \
     gnupg \
-    rsync \
     curl \
     git
 

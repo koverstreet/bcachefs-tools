@@ -1,5 +1,8 @@
-//! Publishing a build: its packages into each distro's aptly repo, a snapshot
-//! of the repo published to staging, and staging synced to the live tree.
+//! Publishing a build: its packages into each distro's aptly repo, and the repo
+//! published, straight into the tree the web server serves - aptly writes each
+//! index under a temporary name and its by-hash copy before renaming them all,
+//! so apt never sees half a publish. Then aptly db cleanup deletes the pool's
+//! packages no repo has any more.
 //!
 //! The packages were debsigs-signed as each build finished, and aptly
 //! hardlinks them into its pool: nothing rewrites them. A package already in a
@@ -15,10 +18,6 @@
 //!
 //! A release version is its tag, numbers and dots after the epoch: anything
 //! more in the release suite is a snapshot's version, and publish refuses it.
-//!
-//! staging goes live by rsync --delay-updates, every file renamed into place
-//! at the end, so the live tree is never half old, half new; with no --delete,
-//! as staging has only the suites this run published.
 
 use crate::cmd::{output, run};
 use anyhow::{bail, ensure, Context, Result};
@@ -155,8 +154,6 @@ fn prune(aptly: &Aptly, repo: &str, published: &str, keep: usize) -> Result<()> 
 
 pub fn publish(state_dir: &Path, build_dir: &Path, suite: &str) -> Result<()> {
     let config = Config::read(state_dir)?;
-    let staging = config.aptly_root.join("staging");
-    fs::create_dir_all(&staging)?;
 
     // No -force-overwrite: it rewrites shared pool files in place, staling
     // their hashes
@@ -166,7 +163,7 @@ pub fn publish(state_dir: &Path, build_dir: &Path, suite: &str) -> Result<()> {
         "gpgDisableVerify": true,
         "skipContentsPublishing": true,
         "FileSystemPublishEndpoints": {
-            "public": { "rootDir": staging, "linkMethod": "symlink" }
+            "public": { "rootDir": config.publish_root, "linkMethod": "symlink" }
         }
     }).to_string())?;
 
@@ -193,7 +190,7 @@ pub fn publish(state_dir: &Path, build_dir: &Path, suite: &str) -> Result<()> {
     done.sort();
     let distros: BTreeSet<&str> = done.iter().map(|(d, _)| d.as_str()).collect();
 
-    let date = chrono::Utc::now().format("%Y%m%d%H%M%S");
+    let key = format!("-gpg-key={}", config.signing_key);
     for distro in distros {
         let repo = format!("{distro}-{suite}");
         let dist = format!("bcachefs-tools-{suite}");
@@ -228,23 +225,15 @@ pub fn publish(state_dir: &Path, build_dir: &Path, suite: &str) -> Result<()> {
 
         prune(&aptly, &repo, &version, config.keep_versions)?;
 
-        let snapshot = format!("{repo}-{date}");
-        run(aptly.cmd().args(["snapshot", "create", &snapshot, "from", "repo", &repo]))?;
-
-        let key = format!("-gpg-key={}", config.signing_key);
         if aptly.quietly_succeeds(&["publish", "show", &dist, &prefix]) {
-            run(aptly.cmd().args(["publish", "switch", &key, &dist, &prefix, &snapshot]))?;
+            run(aptly.cmd().args(["publish", "update", &key, &dist, &prefix]))?;
         } else {
-            run(aptly.cmd().args(["publish", "snapshot", &key, "-acquire-by-hash",
+            run(aptly.cmd().args(["publish", "repo", &key, "-acquire-by-hash",
                                   "-origin=apt.bcachefs.org", "-label=apt.bcachefs.org Packages",
-                                  &snapshot, &prefix]))?;
+                                  &repo, &prefix]))?;
         }
     }
-
-    let mut staging_src = staging.into_os_string();
-    staging_src.push("/");
-    run(Command::new("rsync").args(["-rlpt", "--delay-updates"])
-        .arg(staging_src).arg(&config.publish_root))?;
+    run(aptly.cmd().args(["db", "cleanup"]))?;
 
     let keys: Vec<&str> = config.published_keys.split_whitespace().collect();
     let export = |armor: bool, to: &str| -> Result<()> {

@@ -76,7 +76,7 @@
 
         # Not wrapped with a nix PATH: the Debian tools run in builder/'s
         # image, and what runs on the host - podman, git, curl, aptly,
-        # debsigs, gpg, rsync - comes from the target (scripts/setup-epp.sh).
+        # debsigs, gpg - comes from the target (scripts/setup-epp.sh).
         #
         # This supersedes the hand-installed ../bcachefs-package-ci.service.
         # Keeping both would be two sources of truth for one file, and that is

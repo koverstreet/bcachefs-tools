@@ -46,7 +46,7 @@ Phase 2: binary builds (matrix, src/binary.rs)
   aptly's, hardlinked into its pool, and is never rewritten
 
 Phase 3: publish (src/publish.rs)
-  aptly repo add → aptly snapshot → aptly publish
+  aptly repo add → aptly publish repo/update, into the served tree → aptly db cleanup
   runs only when ALL builds are terminal (done or failed)
   publishes per-distro: only distros with ≥1 successful arch get published
   each repo keeps the KEEP_VERSIONS (5) newest versions and the one just published;
