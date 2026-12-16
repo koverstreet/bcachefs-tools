@@ -255,6 +255,7 @@ pub trait GenericVal {}
 
 /// The key's header: its type allowed in its btree, its size and position
 /// what its btree's keys' are.
+#[inline(always)]
 pub fn bkey_header_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     use crate::bkey_fsck_err_on;
     let k = v.k.k;

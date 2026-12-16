@@ -167,6 +167,7 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     /// Whether its value is as long as its type's shortest, which a key
     /// armed to its type is: a check validate makes, so for an Unvalidated
     /// key, made here - a form's Retype::holds().
+    #[inline]
     pub(crate) fn fits(&self) -> bool {
         <V::State as State>::check_with(|| self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
     }
@@ -407,6 +408,7 @@ macro_rules! key_form {
         }
 
         impl<$($g)* V: ?Sized + BkeyVal + 'static, W: ?Sized + 'static> Retype<W> for $form {
+            #[inline]
             fn holds(&self) -> bool {
                 self.as_sc().fits()
             }
@@ -457,6 +459,7 @@ impl<V: ?Sized + BkeyVal + 'static> Form for BkeyI<V> {
 }
 
 impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W> for &'a BkeyI<V> {
+    #[inline]
     fn holds(&self) -> bool {
         BkeySC::from(*self).fits()
     }
@@ -467,6 +470,7 @@ impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W>
 }
 
 impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W> for &'a mut BkeyI<V> {
+    #[inline]
     fn holds(&self) -> bool {
         BkeySC::from(&**self).fits()
     }
@@ -659,6 +663,7 @@ macro_rules! key_types {
 
         impl BkeyType {
             /// Its value's struct: None for a type this code doesn't know.
+            #[inline]
             pub const fn info(self) -> Option<&'static StructInfo> {
                 match self {
                     $(Self::$name => Some(<$ty as TypeInfo>::INFO),)*

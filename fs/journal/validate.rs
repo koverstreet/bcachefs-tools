@@ -99,6 +99,8 @@ impl<'a> Ctx<'a> {
         self.from.bits.flags().contains(ValidateFlags::write)
     }
 
+    #[cold]
+    #[inline(never)]
     fn err(&self, err: SbErrorId, msg: &dyn ToText) -> Result<(), BchError> {
         let mut buf = Printbuf::new();
         err_msg(&mut buf, self.version, self.jset, self.entry);
@@ -180,6 +182,7 @@ fn journal_key_compat(ctx: &Ctx<'_>, k: &mut [u8]) {
     }
 }
 
+#[inline(always)]
 fn journal_validate_key(ctx: &Ctx<'_>, e: &mut [u8], at: usize) -> Result<Key, BchError> {
     let write = ctx.write();
     let next = HEAD + head(e).u64s() * 8;
@@ -237,15 +240,14 @@ fn journal_validate_key(ctx: &Ctx<'_>, e: &mut [u8], at: usize) -> Result<Key, B
     Ok(Key::Kept)
 }
 
-fn journal_entry_btree_keys_validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+fn journal_entry_btree_keys_validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
     let h = head(e);
-    let mut ctx = *ctx;
     ctx.from.level = h.level;
     ctx.from.btree = Btree(h.btree_id.into());
 
     let mut at = HEAD;
     while at < HEAD + head(e).u64s() * 8 {
-        if journal_validate_key(&ctx, e, at)? == Key::Deleted {
+        if journal_validate_key(ctx, e, at)? == Key::Deleted {
             continue;
         }
 
@@ -306,7 +308,7 @@ trait EntryOps: ArmRef + Plain {
     /// whose validate() checks it.
     const SIZE: Size = Size::Any;
 
-    fn validate(_ctx: &Ctx<'_>, _e: &mut [u8]) -> Result<(), BchError> {
+    fn validate(_ctx: &mut Ctx<'_>, _e: &mut [u8]) -> Result<(), BchError> {
         Ok(())
     }
 
@@ -319,7 +321,7 @@ trait EntryOps: ArmRef + Plain {
     }
 }
 
-fn entry_validate<A: EntryOps + ?Sized>(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+fn entry_validate<A: EntryOps + ?Sized>(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
     let len = e.len() - HEAD;
     let bad = match A::SIZE {
         Size::Any          => None,
@@ -334,7 +336,7 @@ fn entry_validate<A: EntryOps + ?Sized>(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(
     A::validate(ctx, e)
 }
 
-fn journal_entry_btree_root_validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+fn journal_entry_btree_root_validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
     let h = head(e);
     let u64s = h.u64s();
     if journal_entry_err_on!(ctx, u64s == 0 || u64s != e[HEAD] as usize, journal_entry_btree_root_bad_size,
@@ -352,25 +354,23 @@ fn journal_entry_btree_root_validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), 
         return Ok(());
     }
 
-    let mut ctx = *ctx;
     ctx.from.root_bits.set_root(true);
     ctx.from.level = h.level + 1;
     ctx.from.btree = Btree(h.btree_id.into());
 
-    journal_validate_key(&ctx, e, HEAD)?;
+    journal_validate_key(ctx, e, HEAD)?;
     Ok(())
 }
 
-fn journal_entry_overwrite_validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
-    let mut ctx = *ctx;
+fn journal_entry_overwrite_validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
     ctx.from.bits.set_flags(ValidateFlags::empty());
-    journal_entry_btree_keys_validate(&ctx, e)
+    journal_entry_btree_keys_validate(ctx, e)
 }
 
 macro_rules! keys_entry_ops {
     ($($t:ident: $validate:ident),* $(,)?) => { $(
         impl EntryOps for $t<Unvalidated> {
-            fn validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+            fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
                 $validate(ctx, e)
             }
 
@@ -404,7 +404,7 @@ impl EntryOps for JsetEntryBlacklist<Unvalidated> {
 impl EntryOps for JsetEntryBlacklistV2<Unvalidated> {
     const SIZE: Size = Size::Exactly(id::journal_entry_blacklist_v2_bad_size);
 
-    fn validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+    fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
         let bl = Self::arm(e);
         if journal_entry_err_on!(ctx, bl.start.get() > bl.end.get(), journal_entry_blacklist_v2_start_past_end,
                                  "invalid journal seq blacklist entry: start > end") {
@@ -436,7 +436,7 @@ fn data_usage_replicas(v: &[u8]) -> Option<SbEntry<'_>> {
 }
 
 impl EntryOps for JsetEntryDataUsage<Unvalidated> {
-    fn validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+    fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
         let Some(r) = data_usage_replicas(&e[HEAD..]) else {
             ctx.err(id::journal_entry_data_usage_bad_size, &message!("invalid journal entry usage: bad size"))?;
             e.fill(0);
@@ -464,7 +464,7 @@ impl EntryOps for JsetEntryDataUsage<Unvalidated> {
 impl EntryOps for JsetEntryClock<Unvalidated> {
     const SIZE: Size = Size::Exactly(id::journal_entry_clock_bad_size);
 
-    fn validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+    fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
         if journal_entry_err_on!(ctx, Self::arm(e).rw > 1, journal_entry_clock_bad_rw, "bad rw") {
             e.fill(0);
         }
@@ -479,7 +479,7 @@ impl EntryOps for JsetEntryClock<Unvalidated> {
 impl EntryOps for JsetEntryDevUsage<Unvalidated> {
     const SIZE: Size = Size::AtLeast(id::journal_entry_dev_usage_bad_size);
 
-    fn validate(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+    fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
         if journal_entry_err_on!(ctx, Self::arm(e).pad != 0, journal_entry_dev_usage_bad_pad, "bad pad") {
             e.fill(0);
         }
@@ -530,7 +530,7 @@ impl EntryOps for JsetEntryRewind<Unvalidated> {
     }
 }
 
-fn entry_validate_typed(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
+fn entry_validate_typed(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
     JsetEntry_by_tag!(head(e).type_, A => entry_validate::<A<Unvalidated>>(ctx, e), _ => Ok(()))
 }
 
@@ -540,8 +540,8 @@ fn entry_validate_typed(ctx: &Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
 pub(crate) fn journal_entry_validate(fs: &Fs, e: &mut [u8], version: MetadataVersion, big_endian: bool,
                                      from: BkeyValidateContext) -> Result<(), BchError>
 {
-    let ctx = Ctx { fs, version, big_endian, jset: None, entry: Some(EntryPos { type_: head(e).type_, offset: 0 }), from };
-    entry_validate_typed(&ctx, e)
+    let mut ctx = Ctx { fs, version, big_endian, jset: None, entry: Some(EntryPos { type_: head(e).type_, offset: 0 }), from };
+    entry_validate_typed(&mut ctx, e)
 }
 
 pub fn journal_entry_to_text(out: &mut Printbuf, fs: Option<&Fs>, e: &JsetEntry<Unvalidated>) {
@@ -566,6 +566,7 @@ pub(crate) fn jset_head_mut(j: &mut [u8]) -> &mut Head<Jset> {
 
 pub(crate) fn jset_validate_entries(fs: &Fs, j: &mut [u8], flags: ValidateFlags) -> Result<(), BchError> {
     let mut ctx = Ctx::jset(fs, jset_head(j), flags);
+    let from = ctx.from;
     let u64s = jset_head(j).u64s();
     let data = &mut j[JSET_HEAD..JSET_HEAD + u64s * 8];
     let mut cut = None;
@@ -576,6 +577,7 @@ pub(crate) fn jset_validate_entries(fs: &Fs, j: &mut [u8], flags: ValidateFlags)
         let t = rest.get(offset_of!(Head<JsetEntry>, type_)).copied();
         let len = if rest.len() >= HEAD { HEAD + head(rest).u64s() * 8 } else { usize::MAX };
 
+        ctx.from = from;
         ctx.from.journal_offset = (off / 8) as u32;
         ctx.entry = t.map(|type_| EntryPos { type_, offset: off / 8 });
 
@@ -585,7 +587,7 @@ pub(crate) fn jset_validate_entries(fs: &Fs, j: &mut [u8], flags: ValidateFlags)
             break;
         }
 
-        entry_validate_typed(&ctx, &mut data[off..off + len])?;
+        entry_validate_typed(&mut ctx, &mut data[off..off + len])?;
         off += len;
     }
 
@@ -612,19 +614,18 @@ pub(crate) fn jset_validate(fs: &Fs, ca: Option<&Dev>, j: &mut [u8], sector: u64
     }
 
     let ctx = Ctx::jset(fs, h, flags);
-    let dev = ca.map(Dev::name);
-    let name = dev_or_fs_name(fs, &dev);
 
     if journal_entry_err_on!(ctx, !version.compatible(), jset_unsupported_version,
                              "{} sector {} seq {}: incompatible journal entry version {}.{}",
-                             name, sector, seq, version.major(), version.minor()) {
+                             dev_or_fs_name(fs, &ca.map(Dev::name)), sector, seq,
+                             version.major(), version.minor()) {
         /* don't try to continue: */
         return fs.throw(Errcode::EINVAL_journal_entry_version_incompatible);
     }
 
     journal_entry_err_on!(ctx, !h.csum_type().valid(fs), jset_unknown_csum,
                           "{} sector {} seq {}: journal entry with unknown csum type {}",
-                          name, sector, seq, h.csum_type());
+                          dev_or_fs_name(fs, &ca.map(Dev::name)), sector, seq, h.csum_type());
 
     /* last_seq is ignored when JSET_NO_FLUSH is true */
     if !h.no_flush() && jset_last_seq_check(fs, jset_head_mut(j), flags)? {
@@ -659,12 +660,11 @@ pub(crate) fn jset_validate_early(fs: &Fs, ca: Option<&Dev>, h: &mut Head<Jset>,
     }
 
     let ctx = Ctx::jset(fs, h, ValidateFlags::empty());
-    let dev = ca.map(Dev::name);
-    let name = dev_or_fs_name(fs, &dev);
 
     if journal_entry_err_on!(ctx, !version.compatible(), jset_unsupported_version,
                              "{} sector {} seq {}: unknown journal entry version {}.{}",
-                             name, sector, seq, version.major(), version.minor()) {
+                             dev_or_fs_name(fs, &ca.map(Dev::name)), sector, seq,
+                             version.major(), version.minor()) {
         /* don't try to continue: */
         return fs.throw(Errcode::EINVAL_journal_validate_version_incompatible);
     }
@@ -673,7 +673,8 @@ pub(crate) fn jset_validate_early(fs: &Fs, ca: Option<&Dev>, h: &mut Head<Jset>,
     let max = (bucket_sectors_left as usize) << 9;
 
     if journal_entry_err_on!(ctx, bytes > max, jset_past_bucket_end,
-                             "{} sector {} seq {}: journal entry too big ({} bytes)", name, sector, seq, bytes) {
+                             "{} sector {} seq {}: journal entry too big ({} bytes)",
+                             dev_or_fs_name(fs, &ca.map(Dev::name)), sector, seq, bytes) {
         h.set_u64s(h.u64s() - (bytes - max) / 8);
     }
     Ok(JsetCheck::Ok)

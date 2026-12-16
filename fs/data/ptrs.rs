@@ -130,6 +130,7 @@ pub struct ExtentEntries<'a, 'f, S: EntryState>(Walk<'a, 'f, S>);
 impl<'a, S: EntryState> Iterator for ExtentEntries<'a, '_, S> {
     type Item = (EntryPos, ExtentEntry<'a>);
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
             Walk::List(w)   => {
