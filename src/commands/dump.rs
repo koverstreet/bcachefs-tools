@@ -532,7 +532,7 @@ fn write_dev_image(
     d: &mut DumpDev,
 ) -> Result<()> {
     let mut open_opts = std::fs::OpenOptions::new();
-    open_opts.write(true).create(true);
+    open_opts.read(true).write(true).create(true);
     if !force {
         open_opts.create_new(true);
     } else {
