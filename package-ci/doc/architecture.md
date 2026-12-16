@@ -47,7 +47,7 @@ Phase 2: binary builds (matrix)
   then the orchestrator debsigs-signs the debs, once: the published copy is
   aptly's, hardlinked into its pool, and is never rewritten
 
-Phase 3: publish
+Phase 3: publish (src/publish.rs)
   aptly repo add → aptly snapshot → aptly publish
   runs only when ALL builds are terminal (done or failed)
   publishes per-distro: only distros with ≥1 successful arch get published

@@ -22,6 +22,7 @@
 /// Same pattern as ktest CI and the filesystem's own reconcile pass.
 
 mod cmd;
+mod publish;
 mod source;
 
 use anyhow::{Context, Result};
@@ -489,16 +490,9 @@ impl BuildState {
         Ok(dir)
     }
 
-    /// @key in $STATE_DIR/config, the KEY=value file publish.sh sources.
     fn config_value(&self, key: &str) -> Result<String> {
-        let path = self.state_dir.join("config");
-        let config = fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        config.lines()
-            .filter_map(|l| l.split_once('='))
-            .find(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim().trim_matches('"').to_string())
-            .with_context(|| format!("{key} not set in {}", path.display()))
+        read_config(&self.state_dir)?.remove(key)
+            .with_context(|| format!("{key} not set in {}", self.state_dir.join("config").display()))
     }
 
     /// The packages a binary build made, debsigs-signed in place, once, as the
@@ -976,10 +970,10 @@ impl Orchestrator {
         let suite = if build.is_release() { "release" } else { "snapshot" };
         info!("[{}] publishing to {} suite", build.short(), suite);
 
-        let child = Command::new(&self.config.scripts_dir.join("publish.sh"))
-            .arg(id)
+        let child = job_command("publish")?
+            .arg(&self.config.state_dir)
+            .arg(self.state.commit_dir(id))
             .arg(suite)
-            .env("STATE_DIR", &self.config.state_dir)
             .stdout(Stdio::from(log_file.try_clone()?))
             .stderr(Stdio::from(log_file))
             .spawn()
@@ -1052,6 +1046,17 @@ fn remove_pid_file(state_dir: &Path) {
 // Main
 // ---------------------------------------------------------------------------
 
+/// $STATE_DIR/config: KEY=value lines - the signing key, aptly's root
+fn read_config(state_dir: &Path) -> Result<std::collections::HashMap<String, String>> {
+    let path = state_dir.join("config");
+    let config = fs::read_to_string(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(config.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        .collect())
+}
+
 /// A job runs as a child of the orchestrator, its own binary: the child's pid
 /// is the job's, its output the log, and a deploy can't change it mid-build.
 fn job_command(job: &str) -> Result<Command> {
@@ -1064,6 +1069,8 @@ fn run_job(job: &str, args: &[String]) -> Result<()> {
     match (job, args) {
         ("source", [repo, commit, result, tag @ ..]) if tag.len() <= 1 =>
             source::build(repo.as_ref(), commit, tag.first().map(String::as_str), result.as_ref()),
+        ("publish", [state_dir, build_dir, suite]) =>
+            publish::publish(state_dir.as_ref(), build_dir.as_ref(), suite),
         _ => anyhow::bail!("unknown job {job} {args:?}"),
     }
 }
