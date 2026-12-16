@@ -125,18 +125,37 @@ impl<'fd> Qcow2Image<'fd> {
     }
 
     fn flush_l2(&mut self) -> Result<()> {
-        if let Some(idx) = self.l1_index {
-            self.l1_table[idx as usize] = self.offset | QCOW_OFLAG_COPIED;
-
+        if let Some(idx) = self.l1_index.take() {
             let mut buf = vec![0u8; self.block_size as usize];
             for (i, &entry) in self.l2_table.iter().enumerate() {
                 buf[i * 8..(i + 1) * 8].copy_from_slice(&entry.to_be_bytes());
             }
-            self.write_raw(&buf)?;
 
-            self.l2_table.fill(0);
-            self.l1_index = None;
+            match self.l1_table[idx as usize] & !QCOW_OFLAG_COPIED {
+                0 => {
+                    self.l1_table[idx as usize] = self.offset | QCOW_OFLAG_COPIED;
+                    self.write_raw(&buf)?;
+                }
+                offset => write_all_at(self.outfd, &buf, offset)?,
+            }
         }
+        Ok(())
+    }
+
+    /// The L2 table for @idx made the current one: as it was last flushed, if
+    /// it was, for callers don't write in offset order.
+    fn load_l2(&mut self, idx: u32) -> Result<()> {
+        self.flush_l2()?;
+
+        let mut buf = vec![0u8; self.block_size as usize];
+        let offset = self.l1_table[idx as usize] & !QCOW_OFLAG_COPIED;
+        if offset != 0 {
+            read_exact_at(self.outfd, &mut buf, offset)?;
+        }
+        for (i, entry) in self.l2_table.iter_mut().enumerate() {
+            *entry = read_be_u64(&buf, i * 8);
+        }
+        self.l1_index = Some(idx);
         Ok(())
     }
 
@@ -146,8 +165,7 @@ impl<'fd> Qcow2Image<'fd> {
         let l2_index = (src_blk % l2_size) as usize;
 
         if self.l1_index != Some(l1_index) {
-            self.flush_l2()?;
-            self.l1_index = Some(l1_index);
+            self.load_l2(l1_index)?;
         }
 
         self.l2_table[l2_index] = dst_offset | QCOW_OFLAG_COPIED;
@@ -269,4 +287,45 @@ pub fn qcow2_to_raw(infd: BorrowedFd<'_>, outfd: BorrowedFd<'_>) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{ftruncate, memfd_create, MemfdFlags};
+    use std::os::fd::{AsFd, OwnedFd};
+
+    fn file(size: u64) -> OwnedFd {
+        let fd = memfd_create(c"qcow2-test", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&fd, size).unwrap();
+        fd
+    }
+
+    /// Each of @writes - offset and length - dumped from a device of @size, in
+    /// that order, then undumped: the device's data there, zeroes elsewhere.
+    fn round_trip(size: u64, block_size: u32, writes: &[(u64, usize)]) {
+        let (dev, img, raw) = (file(size), file(0), file(0));
+        let data = |offset: u64, len: usize| -> Vec<u8> {
+            (offset..offset + len as u64).map(|i| (i / 512 % 251) as u8 + 1).collect()
+        };
+
+        let mut q = Qcow2Image::new(dev.as_fd(), img.as_fd(), block_size).unwrap();
+        for &(offset, len) in writes {
+            write_all_at(dev.as_fd(), &data(offset, len), offset).unwrap();
+            q.write_ranges(&mut vec![offset..offset + len as u64]).unwrap();
+        }
+        q.finish().unwrap();
+        qcow2_to_raw(img.as_fd(), raw.as_fd()).unwrap();
+
+        for &(offset, len) in writes {
+            let mut got = vec![0u8; len];
+            read_exact_at(raw.as_fd(), &mut got, offset).unwrap();
+            assert!(got == data(offset, len), "{len} bytes at {offset:#x} differ after the round trip");
+        }
+    }
+
+    #[test]
+    fn writes_out_of_order_keep_earlier_mappings() {
+        round_trip(8 << 20, 4096, &[(0x10000, 8192), (5 << 20, 4096), (0x80000, 4096)]);
+    }
 }
