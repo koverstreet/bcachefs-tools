@@ -138,8 +138,7 @@ use core::ffi::CStr;
 use core::sync::atomic::{AtomicPtr, Ordering, Ordering::Relaxed};
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::disk_groups_format::SbFieldDiskGroups;
-use crate::alloc::replicas::SbReplicas;
-use crate::alloc::replicas_format::SbFieldReplicas;
+use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldReplicas};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::btree::bkey::ValidateFlags;
 use crate::c;
@@ -180,7 +179,7 @@ use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
+use crate::util::vstructs::{WalkState, cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
     read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
@@ -1704,7 +1703,7 @@ impl Drop for SbWrite<'_> {
 /// Validated, the walk trusts the sections' counts; Unvalidated, each is
 /// checked, and the walk ends at one that doesn't fit - which validate
 /// reports.
-pub trait SbState: InPlace + SbReplicas + Sized {
+pub trait SbState: InPlace + WalkState<ReplicasEntryV1<Self>> + WalkState<ReplicasEntryV0<Self>> + Sized {
     fn field_by_type(sb: &Sb<Self>, ty: SbFieldType) -> Option<&AnySbField<Self>>;
 
     /// Its section of type @F, F's arm in this state: F, its family, is an

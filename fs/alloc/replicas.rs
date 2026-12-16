@@ -162,13 +162,17 @@ impl Entry {
     }
 }
 
-fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoomIn<Entry, B>, data_type: DataType, nr_required: u8,
-                                    devs: &[u8]) {
+fn entry_head(data_type: DataType, nr_required: u8, devs: &[u8]) -> Head<Entry> {
     let mut h = Head::<Entry>::default();
     h.data_type.set(data_type);
     h.nr_devs     = devs.len() as u8;
     h.nr_required = nr_required;
-    room.set_counted(h, devs);
+    h
+}
+
+fn set_entry<B: Storage<Elem = u8>>(room: &mut DstRoomIn<Entry, B>, data_type: DataType, nr_required: u8,
+                                    devs: &[u8]) {
+    room.set_counted(entry_head(data_type, nr_required, devs), devs);
     insertion_sort(&mut room.devs);
 }
 
@@ -208,11 +212,7 @@ pub fn replicas_acct(data_type: DataType, nr_required: u8, devs: &[u8]) -> DiskA
 pub(crate) fn try_replicas_acct(data_type: DataType, nr_required: u8, devs: &[u8])
     -> Option<DiskAccountingPos>
 {
-    let mut e = Head::<ReplicasEntryV1>::default();
-    e.data_type.set(data_type);
-    e.nr_devs     = devs.len() as u8;
-    e.nr_required = nr_required;
-    DiskAccountingPos::from_arm_tailed(e, devs).ok()
+    DiskAccountingPos::from_arm_tailed(entry_head(data_type, nr_required, devs), devs).ok()
 }
 
 pub(crate) fn entry_acct(e: &Entry, data_type: DataType) -> DiskAccountingPos {
@@ -253,48 +253,20 @@ pub(crate) fn bkey_replicas_acct(fs: &Fs, k: BkeySC<'_>, data_type: DataType) ->
     entry_acct(&bkey_to_replicas(fs, k), data_type)
 }
 
-fn v1_entries(f: &SbFieldReplicas<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    f.start.iter().map(Into::into)
-}
-
-fn v0_entries(f: &SbFieldReplicasV0<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-    f.start.iter().map(Into::into)
-}
-
-fn v1_or_v0<'a, V1, V0>(v1: Option<V1>, v0: impl FnOnce() -> Option<V0>) -> impl Iterator<Item = SbEntry<'a>>
-where
-    V1: Iterator<Item = SbEntry<'a>>,
-    V0: Iterator<Item = SbEntry<'a>>,
-{
-    let v0 = v1.is_none().then(v0).flatten();
-    v1.into_iter().flatten().chain(v0.into_iter().flatten())
-}
-
-pub trait SbReplicas: State + Sized {
-    fn sb_entries(sb: &Sb<Self>) -> impl Iterator<Item = SbEntry<'_>>;
-}
-
-impl SbReplicas for Validated {
-    fn sb_entries(sb: &Sb) -> impl Iterator<Item = SbEntry<'_>> {
-        v1_or_v0(sb.field::<SbFieldReplicas>().map(|f| f.start.iter().map(Into::into)),
-                 || sb.field::<SbFieldReplicasV0>().map(|f| f.start.iter().map(Into::into)))
-    }
-}
-
-impl SbReplicas for Unvalidated {
-    fn sb_entries(sb: &Sb<Unvalidated>) -> impl Iterator<Item = SbEntry<'_>> {
-        v1_or_v0(Self::field::<SbFieldReplicas>(sb).map(v1_entries),
-                 || Self::field::<SbFieldReplicasV0>(sb).map(v0_entries))
-    }
-}
-
 impl<S: SbState> Sb<S> {
+    pub fn replicas_entries(&self) -> impl Iterator<Item = SbEntry<'_>> {
+        let v1 = S::field::<SbFieldReplicas>(self);
+        let v0 = v1.is_none().then(|| S::field::<SbFieldReplicasV0>(self)).flatten();
+        v1.into_iter().flat_map(|f| f.start.iter().map(SbEntry::from))
+            .chain(v0.into_iter().flat_map(|f| f.start.iter().map(SbEntry::from)))
+    }
+
     pub fn has_journal(&self) -> bool {
-        S::sb_entries(self).any(|e| u32::from(e.data_type) == DataType::journal.0)
+        self.replicas_entries().any(|e| u32::from(e.data_type) == DataType::journal.0)
     }
 
     pub fn dev_has_data(&self, dev: u32) -> DataTypes {
-        S::sb_entries(self)
+        self.replicas_entries()
             .filter(|e| e.data_type.0 < 32 && e.devs.iter().any(|&d| u32::from(d) == dev))
             .fold(DataTypes::empty(), |m, e| m | e.data_type)
     }
@@ -469,7 +441,6 @@ impl ReplicasCpu {
         self.entries().zip(self.slots.iter())
     }
 
-    /// Not sorted: sort() before searching.
     fn from_entries<'a, I: Iterator<Item = SbEntry<'a>>>(walk: impl Fn() -> I, keep: impl Fn(DataType) -> bool)
         -> Result<Self, AllocError>
     {
@@ -482,6 +453,7 @@ impl ReplicasCpu {
             r.entries.push_with(|room| set_entry(room, e.data_type, e.nr_required.unwrap_or(1), e.devs))?;
             r.slots.push(Slot::default())?;
         }
+        r.sort();
         Ok(r)
     }
 
@@ -585,9 +557,7 @@ impl ReplicasCpu {
         Ok(())
     }
 
-    fn validate<S: SbState>(&mut self, sb: &Sb<S>, err: &mut Printbuf) -> Result<(), BchError> {
-        self.sort();
-
+    fn validate<S: SbState>(&self, sb: &Sb<S>, err: &mut Printbuf) -> Result<(), BchError> {
         let mut prev: Option<usize> = None;
         for i in Eytzinger0::<usize>::new(self.len()).iter() {
             let e = self.entry(i);
@@ -645,21 +615,19 @@ fn section_to_text<'a>(out: &mut Printbuf, entries: impl Iterator<Item = SbEntry
 impl SbFieldOps for SbFieldReplicas<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldReplicas<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        section_validate(sb, || v1_entries(f), err)
+        section_validate(sb, || f.start.iter().map(SbEntry::from), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldReplicas<Unvalidated>) {
-        section_to_text(out, v1_entries(f))
+        section_to_text(out, f.start.iter().map(SbEntry::from))
     }
 
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         assert!(!fs.flags.get(FsFlag::started), "replicas table rebuilt with refs held");
 
-        let mut new = ReplicasCpu::from_entries(|| Validated::sb_entries(sb.sb()), |t| !fs.replicas_obsolete(t))
+        *fs.replicas.write() = ReplicasCpu::from_entries(|| sb.sb().replicas_entries(), |t| !fs.replicas_obsolete(t))
             .map_err(|_| BchError::from(Errcode::ENOMEM_cpu_replicas))?;
-        new.sort();
-        *fs.replicas.write() = new;
         Ok(())
     }
 
@@ -671,12 +639,12 @@ impl SbFieldOps for SbFieldReplicas<Validated> {
 impl SbFieldOps for SbFieldReplicasV0<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldReplicasV0<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        section_validate(sb, || v0_entries(f), err)
+        section_validate(sb, || f.start.iter().map(SbEntry::from), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldReplicasV0<Unvalidated>) {
-        section_to_text(out, v0_entries(f))
+        section_to_text(out, f.start.iter().map(SbEntry::from))
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
@@ -685,14 +653,6 @@ impl SbFieldOps for SbFieldReplicasV0<Validated> {
 }
 
 impl Fs {
-    /// The section rewritten, not written: the caller's.
-    fn replicas_kill(&self, r: &mut ReplicasCpu, sb: &mut SbLockGuard<'_>, i: usize) {
-        r.remove(i);
-        if let Err(e) = r.write_sb(self, sb) {
-            warn(self, format_args!("replicas write_sb() error: {e}"));
-        }
-    }
-
     fn replicas_obsolete(&self, data_type: DataType) -> bool {
         data_type > DataType::btree &&
             self.sb.version_incompat.get() >= MetadataVersion::no_sb_user_data_replicas
@@ -870,14 +830,13 @@ impl Fs {
             }
         }
 
-        let mut sb = self.sb_lock();
-        {
-            let mut r = self.replicas.write();
-            if let Some(i) = r.find(e).filter(|&i| r.slots[i].refs.load(Ordering::Relaxed) == 0) {
-                self.replicas_kill(&mut r, &mut sb, i);
-            }
+        let kill = |r: &mut ReplicasCpu| {
+            let i = r.find(e).filter(|&i| r.slots[i].refs.load(Ordering::Relaxed) == 0);
+            Ok(i.map(|i| r.remove(i)).is_some())
+        };
+        if let Err(err) = self.replicas_edit(kill) {
+            warn(self, format_args!("error writing the superblock without replicas entry {e}: {err}"));
         }
-        self.write_super_replicas(&mut sb);
     }
 
     pub fn replicas_gc_reffed(&self) -> Result<(), BchError> {
@@ -983,11 +942,7 @@ mod tests {
 
         let mut sb = SbHandle::default();
         sb.sb_realloc(0).unwrap();
-        let back = |sb: &SbHandle| {
-            let mut b = ReplicasCpu::from_entries(|| Validated::sb_entries(sb.sb()), |_| true).unwrap();
-            b.sort();
-            b
-        };
+        let back = |sb: &SbHandle| ReplicasCpu::from_entries(|| sb.sb().replicas_entries(), |_| true).unwrap();
 
         assert!(r.to_sb(&mut sb));
         assert!(sb.field::<SbFieldReplicasV0>().is_some());
@@ -1013,7 +968,7 @@ mod tests {
         let mut err = Printbuf::new();
         assert!(r.validate(sb.sb(), &mut err).is_ok());
 
-        let mut r = ReplicasCpu::from_entries(|| [SbEntry::from(&*e); 2].into_iter(), |_| true).unwrap();
+        let r = ReplicasCpu::from_entries(|| [SbEntry::from(&*e); 2].into_iter(), |_| true).unwrap();
         assert!(r.validate(sb.sb(), &mut err).unwrap_err().matches(Errcode::invalid_sb_replicas));
     }
 
@@ -1050,7 +1005,7 @@ mod tests {
         let f = Unvalidated::field::<V0>(&*s).unwrap();
         assert_eq!(f.as_bytes().len(), 8);
         assert!(f.as_bytes()[SECTION_HEAD + 3..].iter().all(|&b| b == 0));
-        assert_eq!(Unvalidated::sb_entries(&*s).count(), 1);
+        assert_eq!(s.replicas_entries().count(), 1);
 
         let (_, ret, err) = validate(true);
         assert!(ret != 0);
