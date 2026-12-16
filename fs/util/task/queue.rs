@@ -17,18 +17,30 @@
 //! queue: always the same one, as a work item is non-reentrant only on one.
 //! Every other dispatch is the push: what a run under way takes, or the run
 //! already queued will.
+//!
+//! A CallerQueue is a Spawn::Leased task's: on the stack of the thread that
+//! made it, which runs it while it waits for its tasks - every await of
+//! theirs, an inline one too. A task has it by a RunqLease, which it gives
+//! back when it's done with the queue - or finishes - and the queue's drop
+//! runs it till every lease is back. A dispatch, or a lease given back, reads
+//! the owner, pushes or counts - its last touch of the queue, which the owner
+//! may then leave at once - and wakes the owner by its task_struct under
+//! rcu_read_lock(), as task_structs are RCU-freed: no lock, and no queue to
+//! free later.
 
+use core::marker::PhantomPinned;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use core::sync::atomic::{fence, AtomicBool, Ordering::{Relaxed, SeqCst}};
+use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use crate::data_structures::llist::{Llist, LlistOwned};
 use crate::llist;
-use crate::os::kernel::SetOnce;
+use crate::os::kernel::{LiveThread, SetOnce, ThreadId};
 use crate::os::workqueue::{CancelledWork, Queue};
 use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
 use crate::util::rcu;
-use crate::util::task::{Header, TaskRef};
+use crate::util::sleep::{sleep_until, Sleep};
+use crate::util::task::{Header, Resume, Target, TaskRef};
 use cstruct_macros::Init;
 use pin_init::{pin_data, pinned_drop};
 
@@ -151,3 +163,117 @@ impl PinnedDrop for SingleThreadQueue {
         assert!(!self.has_ready(), "SingleThreadQueue dropped with tasks dispatched to it");
     }
 }
+
+#[pin_data(PinnedDrop)]
+#[derive(Init)]
+#[init(error = core::convert::Infallible)]
+pub struct CallerQueue {
+    #[init(Llist::new())]
+    ready:  llist!(Dispatched, runq_next),
+    #[init(ThreadId::current())]
+    owner:  ThreadId,
+    /* its RunqLeases out, which its drop waits out */
+    #[init(AtomicU32::new(0))]
+    leases: AtomicU32,
+    #[pin]
+    #[init(PhantomPinned)]
+    _pin:   PhantomPinned,
+}
+
+/// A CallerQueue lent to a task - Spawn::Leased's - which runs on it till
+/// it drops the lease: the queue's drop waits for that, so a lease has no
+/// lifetime.
+pub struct RunqLease(NonNull<CallerQueue>);
+
+unsafe impl Send for RunqLease {}
+
+impl RunqLease {
+    fn queue(&self) -> &CallerQueue {
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The lease, as its queue's address: a task's Target, which holds it
+    /// till the task gives it back with from_raw().
+    pub(super) fn into_raw(self) -> NonNull<CallerQueue> {
+        core::mem::ManuallyDrop::new(self).0
+    }
+
+    /// The lease into_raw() made.
+    ///
+    /// # Safety
+    /// @q is from into_raw(), and this is the one from_raw() of it.
+    pub(super) unsafe fn from_raw(q: NonNull<CallerQueue>) -> Self {
+        RunqLease(q)
+    }
+}
+
+impl Drop for RunqLease {
+    fn drop(&mut self) {
+        let q = self.queue();
+        q.wake_after(|| {
+            q.leases.fetch_sub(1, Release);
+        });
+    }
+}
+
+impl CallerQueue {
+    fn has_ready(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
+    /// Its leases out: the tasks that may still run on it.
+    pub fn leases(&self) -> u32 {
+        self.leases.load(Acquire)
+    }
+
+    pub fn lend(&self) -> RunqLease {
+        self.leases.fetch_add(1, Relaxed);
+        RunqLease(NonNull::from(self))
+    }
+
+    /// @f, then its owner woken: what @f does may be the waker's last touch
+    /// of the queue, which the owner may then leave at once.
+    fn wake_after(&self, f: impl FnOnce()) {
+        let owner = self.owner;
+        let _rcu = rcu::read_lock();
+        f();
+        unsafe { LiveThread::new(owner) }.wake_up();
+    }
+
+    /// Run by its owner, what's ready till nothing is.
+    pub fn run_ready(&self) {
+        while self.has_ready() {
+            for Dispatched(t) in self.ready.take() {
+                unsafe { t.run(Target::of(Resume::caller(NonNull::from(self)))) };
+            }
+        }
+    }
+
+    /// Run by its owner till @cond: what's ready run, asleep as @how only
+    /// with nothing ready.
+    pub fn run_until<T>(&self, how: Sleep, mut cond: impl FnMut() -> Option<T>) -> T {
+        loop {
+            self.run_ready();
+            let Ok(v) = sleep_until(how, || if self.has_ready() { Some(None) } else { cond().map(Some) });
+            if let Some(v) = v {
+                return v;
+            }
+        }
+    }
+}
+
+impl TaskQueue for CallerQueue {
+    unsafe fn dispatch(&self, h: NonNull<Header>) {
+        self.wake_after(|| {
+            self.ready.push(Dispatched(TaskRef(h)));
+        });
+    }
+}
+
+#[pinned_drop]
+impl PinnedDrop for CallerQueue {
+    fn drop(self: Pin<&mut Self>) {
+        self.run_until(Sleep::UNINTERRUPTIBLE, || (self.leases.load(Acquire) == 0).then_some(()));
+    }
+}
+

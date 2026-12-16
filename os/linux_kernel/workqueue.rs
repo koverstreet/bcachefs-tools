@@ -149,8 +149,9 @@ impl Drop for Workqueue {
 }
 
 /// A workqueue by reference: a Workqueue's, a system queue, or one C made and
-/// outlives its use.
-#[repr(transparent)]
+/// outlives its use. Aligned as the C struct is, which bindgen sees opaque:
+/// a task's Resume tags its low bits.
+#[repr(C, align(4))]
 pub struct Queue(Opaque<c::workqueue_struct>);
 
 // SAFETY: work is queued on a workqueue from any thread
@@ -160,7 +161,7 @@ impl Queue {
     /// # Safety
     /// @wq is a workqueue that lives for 'a.
     pub unsafe fn from_raw<'a>(wq: *mut c::workqueue_struct) -> &'a Queue {
-        // SAFETY: the caller's; repr(transparent) over the C struct
+        // SAFETY: the caller's; the C struct at offset 0
         unsafe { &*wq.cast() }
     }
 

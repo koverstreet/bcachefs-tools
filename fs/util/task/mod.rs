@@ -35,6 +35,12 @@
 //! await of nothing: out of an endio's context, say, before it allocates. On
 //! @at already, it runs on.
 //!
+//! Or Spawn::Leased(lease): its first poll, and every resume - an inline one
+//! too - on the lease's CallerQueue, on its caller's stack, which the caller
+//! runs while it waits for the task: an fsync's writeback, run in the fsync's
+//! thread instead of waking a worker for each step. The task gives the lease
+//! back as it finishes, after its done function: on its caller's thread.
+//!
 //! # Running and waiting
 //!
 //! A task is either running, or parked on exactly one Done (completion.rs),
@@ -104,7 +110,7 @@ mod waitlist;
 pub use attachable::Attachable;
 pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWith, DynDone, Return, Unarmed, Waiter};
 pub use list::{TaskList, TASKS};
-pub use queue::{SingleThreadQueue, TaskQueue};
+pub use queue::{CallerQueue, RunqLease, SingleThreadQueue, TaskQueue};
 pub use select::{Select, SelectWait};
 pub use wait_llist::{WaitLlist, WaitLlistCompletion};
 pub use waitlist::{Complete, DynComplete, WaitList, WaitlistCompletion};
@@ -131,10 +137,10 @@ use crate::{new_work, prt};
 use pin_init::{pin_data, pin_init, pin_init_from_closure, pinned_drop, PinInit};
 
 /// Where an await resumes its task: one word, in every await - a queue, a
-/// SingleThreadQueue, tagged in its low bit, or a value neither is at. A
-/// queue's address is even: a workqueue_struct, whose fields are pointers,
-/// wherever it's allocated.
-#[derive(Clone, Copy)]
+/// SingleThreadQueue or a CallerQueue, its type tagged in its low two bits,
+/// or a value none is at. Each is aligned to 4 at least: a workqueue_struct's
+/// fields are pointers, wherever it's allocated.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Resume<'a>(NonNull<Queue>, PhantomData<&'a Queue>);
 
 unsafe impl Send for Resume<'_> {}
@@ -145,7 +151,12 @@ pub enum ResumeAt<'a> {
     Inline,
     Queue(&'a Queue),
     SingleThreadQueue(Pin<&'a SingleThreadQueue>),
+    Caller(&'a CallerQueue),
 }
+
+const TAG_SINGLE_THREAD_QUEUE: usize = 1;
+const TAG_CALLER: usize = 2;
+const TAGS: usize = 3;
 
 impl<'a> Resume<'a> {
     pub const INLINE: Self = Self::at(1);
@@ -154,25 +165,39 @@ impl<'a> Resume<'a> {
         Resume(unsafe { NonNull::new_unchecked(core::ptr::without_provenance_mut(v)) }, PhantomData)
     }
 
+    fn tagged<Q>(q: NonNull<Q>, tag: usize) -> Self {
+        const { assert!(align_of::<Q>() > TAGS) };
+        Resume(q.map_addr(|a| a | tag).cast(), PhantomData)
+    }
+
     pub const fn queue(q: &'a Queue) -> Self {
         Resume(unsafe { NonNull::new_unchecked(core::ptr::from_ref(q).cast_mut()) }, PhantomData)
     }
 
     pub fn single_thread_queue(q: Pin<&'a SingleThreadQueue>) -> Self {
-        const { assert!(align_of::<SingleThreadQueue>() > 1) };
-        let p = core::ptr::from_ref(q.get_ref()).cast_mut().map_addr(|a| a | 1);
-        Resume(unsafe { NonNull::new_unchecked(p.cast()) }, PhantomData)
+        Self::tagged(NonNull::from(q.get_ref()), TAG_SINGLE_THREAD_QUEUE)
+    }
+
+    fn caller(q: NonNull<CallerQueue>) -> Self {
+        Self::tagged(q, TAG_CALLER)
+    }
+
+    /// As a task's header keeps it, past the borrow it was made with.
+    fn erased(self) -> Resume<'static> {
+        Resume(self.0, PhantomData)
     }
 
     pub fn get(self) -> ResumeAt<'a> {
+        const { assert!(align_of::<Queue>() > TAGS) };
         let p = self.0.as_ptr();
-        match p.addr() {
-            1 => ResumeAt::Inline,
-            a if a & 1 != 0 => {
-                let q = p.map_addr(|a| a & !1).cast::<SingleThreadQueue>();
-                ResumeAt::SingleThreadQueue(unsafe { Pin::new_unchecked(&*q) })
-            }
-            _ => ResumeAt::Queue(unsafe { self.0.as_ref() }),
+        if p.addr() == 1 {
+            return ResumeAt::Inline;
+        }
+        let q = p.map_addr(|a| a & !TAGS);
+        match p.addr() & TAGS {
+            TAG_SINGLE_THREAD_QUEUE => ResumeAt::SingleThreadQueue(unsafe { Pin::new_unchecked(&*q.cast()) }),
+            TAG_CALLER              => ResumeAt::Caller(unsafe { &*q.cast() }),
+            _                       => ResumeAt::Queue(unsafe { self.0.as_ref() }),
         }
     }
 }
@@ -262,10 +287,9 @@ impl<A: Resumable> Future for Resumed<'_, A> {
         };
 
         let header = unsafe { task.0.as_ref() };
-        let ours = match this.target.get() {
-            ResumeAt::Inline               => Target::Inline,
-            ResumeAt::Queue(q)             => Target::Queue(NonNull::from(q), *this.cpu),
-            ResumeAt::SingleThreadQueue(q) => Target::SingleThreadQueue(NonNull::from(q.get_ref())),
+        let ours = match header.target.get() {
+            leased if leased.caller().is_some() => leased,
+            _ => Target { at: this.target.erased(), cpu: *this.cpu },
         };
         match *this.recorded {
             None => *this.recorded = Some(Recorded { task, ours, prev: header.target.get() }),
@@ -341,27 +365,30 @@ impl Resumable for Requeue {
     }
 }
 
+/// Where a task runs next: a Resume, and the cpu, where its await names one.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Inline,
-    /* and the cpu, where the await names one */
-    Queue(NonNull<Queue>, Option<u32>),
-    SingleThreadQueue(NonNull<SingleThreadQueue>),
+pub struct Target {
+    at:  Resume<'static>,
+    cpu: Option<u32>,
 }
 
 impl Target {
-    const UNUSED: Target = Target::Inline;
+    const INLINE: Target = Target::of(Resume::INLINE);
+
+    const fn of(at: Resume<'static>) -> Self {
+        Target { at, cpu: None }
+    }
 }
 
-unsafe impl Send for Target {}
-
-#[derive(Clone, Copy)]
 pub enum Spawn<'q, 'n> {
     /// Its first poll run by start(), in the caller's context.
     Inline,
     Queue(&'q Queue),
     SingleThreadQueue(Pin<&'q SingleThreadQueue>),
     Thread(fmt::Arguments<'n>),
+    /// On the lease's CallerQueue, its first poll and every resume, till it
+    /// gives the lease back.
+    Leased(RunqLease),
 }
 
 #[repr(C)]
@@ -374,6 +401,7 @@ pub struct Header {
     #[init(RcuWorkHead::new_work(new_work!(run_raw::<Header>, "bcachefs task")))]
     work:      RcuWorkHead,
     waiting:   AtomicPtr<Done>,
+    /* where it runs next; a Spawn::Leased task's is its CallerQueue for good, holding its lease */
     #[init(Cell::new(target))]
     target:    Cell<Target>,
     #[init(None)]
@@ -397,6 +425,16 @@ pub struct Header {
 // dispatching it, dropping it - and @waiting, its lock, hands it from one to
 // the next
 unsafe impl Sync for Header {}
+
+impl Target {
+    /// A Spawn::Leased task's caller's queue: its lease.
+    fn caller(self) -> Option<NonNull<CallerQueue>> {
+        match self.at.get() {
+            ResumeAt::Caller(q) => Some(NonNull::from(q)),
+            _                   => None,
+        }
+    }
+}
 
 /// What the executor calls on a task without knowing its future's type.
 pub struct TaskVtable {
@@ -443,11 +481,13 @@ impl<'q, F: Future + Send> Task<'q, F> {
         F: 'n,
         'q: 'n,
     {
+        let thread = if let Spawn::Thread(name) = &spawn { Some(*name) } else { None };
         let target = match spawn {
-            Spawn::Inline               => Target::Inline,
-            Spawn::Queue(wq)            => Target::Queue(NonNull::from(wq), None),
-            Spawn::SingleThreadQueue(q) => Target::SingleThreadQueue(NonNull::from(q.get_ref())),
-            Spawn::Thread(_)            => Target::UNUSED,
+            Spawn::Inline               => Target::INLINE,
+            Spawn::Queue(wq)            => Target::of(Resume::queue(wq).erased()),
+            Spawn::SingleThreadQueue(q) => Target::of(Resume::single_thread_queue(q).erased()),
+            Spawn::Thread(_)            => Target::INLINE,
+            Spawn::Leased(l)            => Target::of(Resume::caller(l.into_raw())),
         };
         // made where it lives, by @make: a future is its whole state machine,
         // and a move of one is a copy of all of it
@@ -467,7 +507,7 @@ impl<'q, F: Future + Send> Task<'q, F> {
         }? Errno)
         .pin_chain(move |task| {
             list.add(&task.header.listed);
-            if let Spawn::Thread(name) = spawn {
+            if let Some(name) = thread {
                 let task_ref = task.task();
                 let thread_fn = move || unsafe { task_ref.run_thread() };
                 let thread = unsafe { KthreadRef::create(name, thread_fn) }?;
@@ -620,18 +660,19 @@ impl TaskRef {
             thread.wake();
             return;
         }
-        match header.target.get() {
-            Target::Inline => {
-                unsafe { self.run(Target::Inline) };
+        let target = header.target.get();
+        match target.at.get() {
+            ResumeAt::Inline => {
+                unsafe { self.run(target) };
             }
-            Target::Queue(wq, cpu) => {
-                let wq = unsafe { wq.as_ref() };
-                match cpu {
+            ResumeAt::Queue(wq) => {
+                match target.cpu {
                     Some(cpu) => unsafe { header.work.work().queue_on(wq, cpu) },
                     None      => unsafe { header.work.work().queue(wq) },
                 };
             }
-            Target::SingleThreadQueue(q) => unsafe { q.as_ref().dispatch(self.0) },
+            ResumeAt::SingleThreadQueue(q) => unsafe { q.dispatch(self.0) },
+            ResumeAt::Caller(q)            => unsafe { q.dispatch(self.0) },
         }
     }
 
@@ -647,8 +688,12 @@ impl TaskRef {
         loop {
             if unsafe { (header.vtable.poll)(self.0, &mut cx) }.is_ready() {
                 let finish = header.vtable.finish;
+                // given back after the done function, which may free the task:
+                // the caller then waits for nothing more of ours
+                let lease = header.target.get().caller().map(|q| unsafe { RunqLease::from_raw(q) });
                 header.unlist();
                 unsafe { finish(self.0) };
+                drop(lease);
                 return true;
             }
 
