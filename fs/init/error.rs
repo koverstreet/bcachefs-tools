@@ -178,7 +178,10 @@ impl FsckErrCtx for TransAttempt<'_, '_> {
     }
 }
 
-fn __fsck_err(
+/// Ok(true) to fix, Ok(false) to leave it, Err to stop. @pos, an inode's (0,
+/// inum, snapshot), records the damage against it - which takes a
+/// transaction; POS_MIN for none.
+pub fn fsck_err_flags(
     ctx:   &impl FsckErrCtx,
     pos:   Bpos,
     flags: FsckFlags,
@@ -197,54 +200,24 @@ fn __fsck_err(
     }
 }
 
-/// Fixable or ignorable: Ok(true) to fix, Ok(false) to leave it, Err to stop.
-pub fn fsck_err(
-    ctx: &impl FsckErrCtx,
-    err: SbErrorId,
-    msg: &dyn ToText,
-) -> Result<bool, BchError> {
-    __fsck_err(ctx, POS_MIN,
-               FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE, err, msg)
+pub fn fsck_err(ctx: &impl FsckErrCtx, err: SbErrorId, msg: &dyn ToText) -> Result<bool, BchError> {
+    fsck_err_flags(ctx, POS_MIN, FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE, err, msg)
 }
 
-/// Fixable, not ignorable.
-pub fn mustfix_fsck_err(
-    ctx: &impl FsckErrCtx,
-    err: SbErrorId,
-    msg: &dyn ToText,
-) -> Result<bool, BchError> {
-    __fsck_err(ctx, POS_MIN, FsckFlags::CAN_FIX, err, msg)
+pub fn mustfix_fsck_err(ctx: &impl FsckErrCtx, err: SbErrorId, msg: &dyn ToText) -> Result<bool, BchError> {
+    fsck_err_flags(ctx, POS_MIN, FsckFlags::CAN_FIX, err, msg)
 }
 
-/// Against an inode: @pos, its (0, inum, snapshot), is where fsck_err()
-/// records the damage - which takes a transaction.
-pub fn inode_fsck_err(
-    t:   &TransAttempt<'_, '_>,
-    pos: Bpos,
-    err: SbErrorId,
-    msg: &dyn ToText,
-) -> Result<bool, BchError> {
-    __fsck_err(t, pos,
-               FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE, err, msg)
+pub fn inode_fsck_err(t: &TransAttempt<'_, '_>, pos: Bpos, err: SbErrorId, msg: &dyn ToText)
+    -> Result<bool, BchError>
+{
+    fsck_err_flags(t, pos, FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE, err, msg)
 }
 
-/// For a caller that decides whether the error can be fixed. @pos is POS_MIN
-/// for none.
-pub fn fsck_err_flags(
-    ctx:   &impl FsckErrCtx,
-    pos:   Bpos,
-    flags: FsckFlags,
-    err:   SbErrorId,
-    msg:   &dyn ToText,
-) -> Result<bool, BchError> {
-    __fsck_err(ctx, pos, flags, err, msg)
-}
-
-/// Logged and counted, ignorable, with no repair offered - the caller
-/// repairs, or carries on, whatever's decided: C's log_fsck_err(). Its
-/// error, if fsck stops there.
+/// No repair offered: the caller repairs, or carries on, whatever's decided.
+/// Its error, if fsck stops there.
 pub fn log_fsck_err(ctx: &impl FsckErrCtx, err: SbErrorId, msg: &dyn ToText) -> Result<(), BchError> {
-    __fsck_err(ctx, POS_MIN, FsckFlags::CAN_IGNORE, err, msg).map(|_| ())
+    fsck_err_flags(ctx, POS_MIN, FsckFlags::CAN_IGNORE, err, msg).map(|_| ())
 }
 
 /// Without offering a repair, for damage another pass owns: counted in the
@@ -485,6 +458,17 @@ fn ask(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, question: &mut Printbuf, a
     Ok(a)
 }
 
+#[derive(Clone, Copy)]
+enum Verdict {
+    Fix,
+    NotFix,
+    Continue,
+    Ask,
+    Exit,
+    Shutdown,
+    Unimplemented,
+}
+
 /// "fix?" as "fixing", "recreate?" as "recreating".
 fn prt_actioning(out: &mut Printbuf, action: &[u8]) {
     let action = action.strip_suffix(b"?").expect("an fsck action ends in '?'");
@@ -547,8 +531,31 @@ pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos
     let mut st = fs.errors.state.lock();
     let (mut s, mut cnt) = count_locked(fs, &mut st, err, out.as_bytes());
 
-    // C's goto err_unlock is 'unlock: no report, nothing remembered; its goto
-    // print, 'print
+    let (can_fix, can_ignore) = (flags.contains(FsckFlags::CAN_FIX), flags.contains(FsckFlags::CAN_IGNORE));
+    let in_fsck = fs.flags.get(FsFlag::in_fsck);
+    let autofix = flags.contains(FsckFlags::AUTOFIX) &&
+        (errors == ErrorAction::continue_ || errors == ErrorAction::fix_safe);
+
+    let verdict = if autofix || !in_fsck && errors == ErrorAction::continue_ && (can_fix || can_ignore) {
+        if can_fix { Verdict::Fix } else { Verdict::Continue }
+    } else if !in_fsck {
+        Verdict::Shutdown
+    } else if fix_errors == FsckErrOpt::exit {
+        Verdict::Exit
+    } else if can_fix {
+        match s.as_ref().and_then(|s| s.fix).unwrap_or(fix_errors) {
+            FsckErrOpt::ask => Verdict::Ask,
+            FsckErrOpt::yes => Verdict::Fix,
+            _ if fs.opts.nochanges.get() && !can_ignore => Verdict::Fix,
+            _ => Verdict::NotFix,
+        }
+    } else if can_ignore {
+        Verdict::Continue
+    } else {
+        Verdict::Unimplemented
+    };
+
+    // C's goto err_unlock: no report, nothing remembered
     let ret: BchError = 'unlock: {
         // a restart's repeat: the verdict reached the first time, if one was
         if cnt.repeat {
@@ -557,104 +564,74 @@ pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos
             }
         }
 
-        let ret = 'print: {
-            let ret = if flags.contains(FsckFlags::AUTOFIX) &&
-                         (errors == ErrorAction::continue_ || errors == ErrorAction::fix_safe) {
-                break 'print if flags.contains(FsckFlags::CAN_FIX) {
-                    write!(out, ", ");
-                    prt_actioning(&mut out, action);
-                    fs.err(Errcode::fsck_fix)
-                } else {
-                    write!(out, ", continuing");
-                    fs.err(Errcode::fsck_ignore)
-                };
-            } else if !fs.flags.get(FsFlag::in_fsck) {
-                if errors != ErrorAction::continue_ || !flags.intersects(FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE) {
-                    if flags.contains(FsckFlags::AUTOFIX) {
-                        write!(out, ", shutting down\n\
-                                     error is autofix, but errors={} prevents self-healing\n\
-                                     run fsck or set errors=fix_safe to allow self-healing",
-                               error_action_name(errors));
-                    } else if flags.intersects(FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE) {
-                        write!(out, ", shutting down\n\
-                                     error is fixable, but not marked safe for self-healing\n\
-                                     run fsck");
-                    } else {
-                        write!(out, ", shutting down\n\
-                                     error not marked as autofix and not in fsck\n\
-                                     run fsck, and forward to devs so error can be marked for self-healing");
-                    }
-                    inconsistent = true;
-                    cnt.print = true;
-                    fs.err(Errcode::fsck_errors_not_fixed)
-                } else if flags.contains(FsckFlags::CAN_FIX) {
-                    write!(out, ", ");
-                    prt_actioning(&mut out, action);
-                    fs.err(Errcode::fsck_fix)
-                } else {
-                    write!(out, ", continuing");
-                    fs.err(Errcode::fsck_ignore)
-                }
-            } else if fix_errors == FsckErrOpt::exit {
-                write!(out, ", exiting");
-                fs.err(Errcode::fsck_errors_not_fixed)
-            } else if flags.contains(FsckFlags::CAN_FIX) {
-                let fix = s.as_ref().and_then(|s| s.fix).unwrap_or(fix_errors);
-
-                if fix == FsckErrOpt::ask {
-                    cnt.print = false;
-
-                    let answer = match ask(fs, trans, &mut out, action) {
-                        Ok(ans) => ans,
-                        // relocking after the question restarted: undecided
-                        Err(r) => break 'unlock r,
-                    };
-                    if let Some(s) = s.as_deref_mut() {
-                        match answer {
-                            Answer::AllNo  => s.fix = Some(FsckErrOpt::no),
-                            Answer::AllYes => s.fix = Some(FsckErrOpt::yes),
-                            _ => {}
-                        }
-                    }
-                    fs.err(if matches!(answer, Answer::Yes | Answer::AllYes) {
-                        Errcode::fsck_fix
-                    } else {
-                        Errcode::fsck_ignore
-                    })
-                } else if fix == FsckErrOpt::yes ||
-                          (fs.opts.nochanges.get() && !flags.contains(FsckFlags::CAN_IGNORE)) {
-                    write!(out, ", ");
-                    prt_actioning(&mut out, action);
-                    fs.err(Errcode::fsck_fix)
-                } else {
-                    write!(out, ", not ");
-                    prt_actioning(&mut out, action);
-                    fs.err(Errcode::fsck_ignore)
-                }
-            } else if flags.contains(FsckFlags::CAN_IGNORE) {
+        let mut code = match verdict {
+            Verdict::Fix => {
+                write!(out, ", ");
+                prt_actioning(&mut out, action);
+                Errcode::fsck_fix
+            }
+            Verdict::NotFix => {
+                write!(out, ", not ");
+                prt_actioning(&mut out, action);
+                Errcode::fsck_ignore
+            }
+            Verdict::Continue => {
                 write!(out, ", continuing");
-                fs.err(Errcode::fsck_ignore)
-            } else {
+                Errcode::fsck_ignore
+            }
+            Verdict::Exit => {
+                write!(out, ", exiting");
+                Errcode::fsck_errors_not_fixed
+            }
+            Verdict::Unimplemented => {
                 write!(out, " (repair unimplemented)");
-                fs.err(Errcode::fsck_repair_unimplemented)
-            };
+                Errcode::fsck_repair_unimplemented
+            }
+            Verdict::Shutdown => {
+                write!(out, ", shutting down\n");
+                if flags.contains(FsckFlags::AUTOFIX) {
+                    write!(out, "error is autofix, but errors={} prevents self-healing\n\
+                                 run fsck or set errors=fix_safe to allow self-healing",
+                           error_action_name(errors));
+                } else if can_fix || can_ignore {
+                    write!(out, "error is fixable, but not marked safe for self-healing\nrun fsck");
+                } else {
+                    write!(out, "error not marked as autofix and not in fsck\n\
+                                 run fsck, and forward to devs so error can be marked for self-healing");
+                }
+                inconsistent = true;
+                cnt.print = true;
+                Errcode::fsck_errors_not_fixed
+            }
+            Verdict::Ask => {
+                cnt.print = false;
+                let answer = match ask(fs, trans, &mut out, action) {
+                    Ok(ans) => ans,
+                    // relocking after the question restarted: undecided
+                    Err(r) => break 'unlock r,
+                };
+                if let Some(s) = s.as_deref_mut() {
+                    match answer {
+                        Answer::AllNo  => s.fix = Some(FsckErrOpt::no),
+                        Answer::AllYes => s.fix = Some(FsckErrOpt::yes),
+                        _ => {}
+                    }
+                }
+                if matches!(answer, Answer::Yes | Answer::AllYes) { Errcode::fsck_fix } else { Errcode::fsck_ignore }
+            }
+        };
 
-            let ret = if ret.matches(Errcode::fsck_ignore) &&
-                         (fix_errors == FsckErrOpt::exit || !flags.contains(FsckFlags::CAN_IGNORE)) {
-                fs.err(Errcode::fsck_errors_not_fixed)
-            } else {
-                ret
-            };
-
-            if fs.flags.get(FsFlag::in_fsck) &&
-               !ret.matches(Errcode::fsck_fix) && !ret.matches(Errcode::fsck_ignore) {
+        if !autofix {
+            if code == Errcode::fsck_ignore && (fix_errors == FsckErrOpt::exit || !can_ignore) {
+                code = Errcode::fsck_errors_not_fixed;
+            }
+            if in_fsck && code != Errcode::fsck_fix && code != Errcode::fsck_ignore {
                 exiting = true;
                 cnt.print = true;
             }
-            ret
-        };
+        }
 
-        report(fs, &mut out, s.as_deref_mut(), cnt, inconsistent, exiting, ret)
+        report(fs, &mut out, s.as_deref_mut(), cnt, inconsistent, exiting, fs.err(code))
     };
 
     finish(fs, trans, flags, err, st, ret)
