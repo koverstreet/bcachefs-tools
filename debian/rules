@@ -70,6 +70,10 @@ execute_before_dh_auto_configure:
 
 override_dh_auto_test:
 
+# A vendored crate is checksummed whole: its Cargo.toml.orig too
+override_dh_clean:
+	dh_clean -Xvendor/
+
 # Generate (Static-)Built-Using
 execute_after_dh_auto_install:
 	/usr/share/cargo/bin/dh-cargo-built-using bcachefs-tools
