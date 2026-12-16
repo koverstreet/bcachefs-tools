@@ -1,192 +1,49 @@
-# package-ci: bcachefs-tools .deb build orchestrator
+# package-ci
 
-Self-hosted CI system that builds Debian/Ubuntu packages for
-bcachefs-tools across a matrix of distributions and architectures.
-Publishes to apt.bcachefs.org via aptly.
-
-Runs as `aptbcachefsorg` on evilpiepirate.org.
-
-## Design
-
-Reconcile loop, not a queue. The orchestrator knows the desired state
-(latest commit, packages for every distro×arch) and the current state
-(filesystem). Each iteration fills the gap. Same pattern as ktest CI
-and the filesystem's own reconcile pass.
-
-No external CI service. Git push → post-receive hook writes desired
-commit + SIGUSR1 → orchestrator wakes up → builds → publishes.
-
-## Build matrix
+Builds bcachefs-tools' Debian and Ubuntu packages for every push to master and
+every v* tag, and publishes them to apt.bcachefs.org - snapshots to the
+`bcachefs-tools-snapshot` suite, releases to `bcachefs-tools-release`. It runs
+as `aptbcachefsorg` on angband (evilpiepirate.org); arm64 builds on farm1.
+How it works is in the source's file comments: `src/main.rs` for the loop and
+its state, then `source.rs`, `binary.rs`, `builder.rs` and `publish.rs`.
 
 | | amd64 | ppc64el | arm64 |
 |---|---|---|---|
-| **unstable** | local | cross (local) | remote (farm1) |
-| **forky** | local | cross (local) | remote (farm1) |
-| **trixie** | local | cross (local) | remote (farm1) |
-| **resolute** | local | — | remote (farm1) |
+| unstable | angband | angband, cross | farm1 |
+| forky | angband | angband, cross | farm1 |
+| trixie | angband | angband, cross | farm1 |
+| resolute | angband | - | farm1 |
 
-ppc64el is excluded on Ubuntu distros (cross-compile broken there). Ubuntu
-releases past their end of life are dropped: plucky and questing, whose rustc
-is older than the MSRV.
+A build is a source package, made from the commit with its crates vendored;
+a binary build per distro and arch - sbuild, then piuparts: install, upgrade
+from the live release suite, purge; and publish, once every binary build has
+finished, of the distros with at least one that succeeded. Both kinds of build
+run in `builder/Containerfile`'s image, so a host needs only podman.
 
-## Three-phase pipeline
+## Where things are
 
-```
-Phase 1: source package (src/source.rs), in builder/Containerfile's image
-  git archive → dch (a snapshot) → cargo-vendor-filterer → dpkg-source -b
-  → .dsc + .tar.xz, the crates in vendor/: the binary builds need no network
+- `/home/aptbcachefsorg/package-ci/`: `desired` and `desired-release` (the
+  hook writes them), `config` (the signing key, aptly's root,
+  `KEEP_VERSIONS`), `orchestrator.pid`, and `builds/<id>/<job>/` - `status`,
+  `log`, `result/`.
+- https://apt.bcachefs.org/ci.html and ci-releases.html: the newest builds,
+  linking to their logs.
+- The sbuild chroots: the `package-ci-sbuild` podman volume, remade weekly;
+  `podman volume rm package-ci-sbuild` remakes them now. `podman rmi
+  package-ci-builder` updates the image's packages.
+- `journalctl -u bcachefs-package-ci`: the orchestrator's own log.
 
-Phase 2: binary builds (matrix, src/binary.rs)
-  builder/Containerfile's image, on any host with podman: sbuild, then
-  piuparts on its packages - install, upgrade from the live release suite,
-  purge; ppc64el cross-built, its piuparts under qemu
-  remote (arm64): the same, on farm1, over ssh
-  max 2 local + 1 remote concurrent
-  then the orchestrator debsigs-signs the debs, once: the published copy is
-  aptly's, hardlinked into its pool, and is never rewritten
+## Retrying
 
-Phase 3: publish (src/publish.rs)
-  aptly repo add → aptly publish repo/update, into the served tree → aptly db cleanup
-  runs only when ALL builds are terminal (done or failed)
-  publishes per-distro: only distros with ≥1 successful arch get published
-  each repo keeps the KEEP_VERSIONS (5) newest versions and the one just published;
-  a failed arch keeps what it had until KEEP_VERSIONS newer versions are published
-```
+- A failed job: delete its `status` file; the next pass runs it again.
+- A whole build: `rm -rf builds/<id>`.
+- Another commit: write it to `desired`.
+- Now rather than within the minute: `kill -USR1 $(cat orchestrator.pid)`.
 
-## State directory layout
+A rebuild of a release can't replace what's published: the version is the
+tag's, and publish keeps a package it already has. Replacing a release needs a
+new tag.
 
-```
-/home/aptbcachefsorg/package-ci/
-├── desired              ← target commit (written by post-receive hook)
-├── orchestrator.pid     ← PID of running orchestrator
-├── config               ← GPG_SIGNING_SUBKEY_FINGERPRINT, APTLY_ROOT, KEEP_VERSIONS
-├── scripts/             ← the post-receive hook, setup-epp.sh
-└── builds/
-    └── $COMMIT/
-        ├── source/
-        │   ├── status   ← pending|building|done|failed
-        │   ├── pid      ← PID of build process
-        │   ├── log      ← build log
-        │   └── result/  ← .dsc, .orig.tar.xz, etc.
-        ├── $distro-$arch/
-        │   ├── status
-        │   ├── pid
-        │   ├── log
-        │   └── result/  ← .deb files
-        └── publish/
-            ├── status
-            ├── pid
-            └── log
-```
+## Deploying
 
-## Status page
-
-`$PUBLIC_HTML/ci.html` (https://apt.bcachefs.org/ci.html) is regenerated on
-every status change by `BuildState::regenerate_html()`, which renders the
-`builds/` tree in-process via the shared **ci-dashboard** crate
-(`https://evilpiepirate.org/git/ci-dashboard.git`) — the same renderer the
-module server uses, so there is one status-page implementation, not two. It
-walks `builds/<commit>/<job>/` (template `{commit}/{job}`), reading each job's
-`status` file; failures and stuck builds sort to the top, logs link to
-`/ci-builds/...`.
-
-## Stale build recovery
-
-When the orchestrator restarts, `self.running` is empty. On the next
-reconcile, `effective_status()` checks any "building" jobs:
-
-1. Is the job tracked in `self.running`? → genuinely running
-2. Is the PID in the pid file alive (`kill -0`)? → process exists
-3. Neither → stale build from crashed orchestrator, mark as **failed**
-
-This means: if the orchestrator crashes and restarts, stuck builds
-get auto-recovered on the next reconcile iteration.
-
-## Signals
-
-- **SIGUSR1**: wake up immediately (sent by post-receive hook on push)
-- **SIGTERM/SIGINT**: clean shutdown (kill running builds, remove pid file)
-
-## Chroots
-
-sbuild keeps each distro's chroot as a tarball in the `package-ci-sbuild`
-podman volume, made by mmdebstrap and remade once it's a week old; remove the
-volume to remake them now. Each build updates its chroot's packages first.
-podman rebuilds the image when builder/Containerfile changes;
-`podman rmi package-ci-builder` brings its packages up to date.
-
-## Deployment
-
-See deploy.md. First-time setup of a host: `scripts/setup-epp.sh` (run as root).
-
-## Debugging
-
-```bash
-# Service status and recent logs
-systemctl status bcachefs-package-ci
-journalctl -u bcachefs-package-ci -n 50
-
-# Build status: https://apt.bcachefs.org/ci.html, or a commit's job states
-grep . /home/aptbcachefsorg/package-ci/builds/$COMMIT/*/status
-
-# Per-job build log
-cat /home/aptbcachefsorg/package-ci/builds/$COMMIT/$DISTRO-$ARCH/log
-
-# Force retry of a failed build: delete its status file
-rm /home/aptbcachefsorg/package-ci/builds/$COMMIT/$DISTRO-$ARCH/status
-
-# Force retry of publish
-rm /home/aptbcachefsorg/package-ci/builds/$COMMIT/publish/status
-
-# Manual wake-up
-kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
-
-# Web status page (auto-refreshes every 30s)
-# https://apt.bcachefs.org/ci.html
-```
-
-## Retriggering builds
-
-To rerun a specific commit (e.g. to test whether a regression is from
-a particular change):
-
-```bash
-# Option 1: force retry of a previous commit
-# Write the commit hash into the desired file, then wake the orchestrator
-echo "$COMMIT" > /home/aptbcachefsorg/package-ci/desired
-kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
-
-# Option 2: clear failed status for specific jobs on the current commit
-# The orchestrator will re-attempt them on the next reconcile
-rm /home/aptbcachefsorg/package-ci/builds/$COMMIT/$DISTRO-$ARCH/status
-rm /home/aptbcachefsorg/package-ci/builds/$COMMIT/source/status  # if source failed
-kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
-
-# Option 3: nuke an entire commit's build state to start fresh
-rm -rf /home/aptbcachefsorg/package-ci/builds/$COMMIT
-kill -USR1 $(cat /home/aptbcachefsorg/package-ci/orchestrator.pid)
-```
-
-A rebuild doesn't replace what's already published: a snapshot gets a new
-version from its build time, but a release's version is its tag, and publish
-keeps the published packages of that version, warning about each. Replacing a
-release needs a new tag.
-
-Note: the orchestrator only builds the commit in the `desired` file.
-To test an older commit, you must update `desired`. Remember to set it
-back afterwards.
-
-## Common failure modes
-
-**Publish not running**: Publish requires `!still_running` — all
-binary builds must be in a terminal state (done or failed). Check
-ci.html for jobs stuck in "building". If the orchestrator is
-running, stale builds should auto-recover. If not, restart the service.
-
-**arm64 builds stuck**: Remote builds run over ssh to farm1. If the
-ssh connection drops, the local ssh process dies, stale detection
-catches it. If farm1 is unreachable, builds fail immediately.
-
-**ppc64el cross-compile failures**: Known issue — the cross-compile
-toolchain is fragile. These failures don't block publish (they end
-up as "failed", and publish proceeds with partial results).
+See [deploy.md](deploy.md); a new host's setup is `scripts/setup-epp.sh`.
