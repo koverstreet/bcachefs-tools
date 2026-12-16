@@ -2206,7 +2206,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
         AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::from_cpu(fs, sb), _ => Ok(()))?;
     }
     // members_v2's, mirrored - as C, failing doesn't stop the write
-    let _ = fs.sb_resize(sb).members_cpy_v2_v1();
+    let _ = fs.sb_resize(sb).mirror_members_v1();
 
     for mut dev_sb in fs.dev_sbs_mut(sb, cas).flatten() {
         let _ = dev_sb.sync();

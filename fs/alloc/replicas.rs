@@ -775,12 +775,11 @@ impl Fs {
         Ok(())
     }
 
-    /// @write false for the clean->dirty entry's write.
-    pub fn replicas_write_unwritten(&self, write: bool) -> Result<(), BchError> {
+    pub fn replicas_write_unwritten(&self, write_super: bool) -> Result<(), BchError> {
         if likely(!self.replicas.read().unwritten) {
             return Ok(());
         }
-        if write {
+        if write_super {
             return self.replicas_edit(|r| Ok(r.unwritten));
         }
 
@@ -789,8 +788,7 @@ impl Fs {
         if r.unwritten { r.write_sb(self, &mut sb) } else { Ok(()) }
     }
 
-    /// Only a journal entry with devices is refcounted.
-    fn journal_ref_entry(e: &Entry) -> bool {
+    fn refcounted(e: &Entry) -> bool {
         if e.devs.is_empty() {
             return false;
         }
@@ -801,7 +799,7 @@ impl Fs {
     }
 
     pub fn replicas_entry_get(&self, e: &Entry) -> Result<(), BchError> {
-        if !Self::journal_ref_entry(e) {
+        if !Self::refcounted(e) {
             return Ok(());
         }
 
@@ -813,7 +811,7 @@ impl Fs {
     }
 
     pub fn replicas_entry_put_many(&self, e: &Entry, nr: u32) {
-        if !Self::journal_ref_entry(e) {
+        if !Self::refcounted(e) {
             return;
         }
 

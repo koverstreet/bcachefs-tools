@@ -42,7 +42,7 @@ use crate::locking::{Exclusive, ExclusiveGuard, Guard, Locked, LockedBy, Mutex, 
 use crate::{message, prt};
 use crate::sb::counters::{counters_init, FsCounters};
 use crate::sb::io::{read_super_to, sb_to_fs, Holder, SbCpu, SbWriteFlags};
-use crate::sb::members::{dev_to_text_short, fs_mi_field_upgrades, member_exists, DevKobjRef, DevPieces, SbMembersMut};
+use crate::sb::members::{dev_to_text_short, record_identities, member_exists, DevKobjRef, DevPieces, SbMembersMut};
 use crate::sb::version::prep_for_start;
 use crate::util::{Printbuf, ToText};
 use crate::util::alloc::{Arc, Vec};
@@ -819,7 +819,7 @@ impl Fs {
         {
             let mut sb = self.sb_lock();
             sb_to_fs(&self, &mut sb, sbs[0].sb())?;
-            self.sb_resize(&mut sb).members_v2_init()
+            self.sb_resize(&mut sb).members_v2_make_whole()
                 .ok_or_else(|| self.err(Errcode::ENOSPC_sb_members_v2))?;
         }
 
@@ -1006,7 +1006,7 @@ impl Fs {
             }
         }
 
-        fs_mi_field_upgrades(self);
+        record_identities(self);
 
         Ok(())
     }

@@ -234,7 +234,7 @@ pub fn fsck_err_report(fs: &Fs, err: SbErrorId, msg: &dyn ToText) {
 /// where ratelimiting starts, @msg says so.
 pub fn count_fsck_err(fs: &Fs, err: SbErrorId, msg: &mut Printbuf) -> bool {
     let c = count_locked(fs, &mut fs.errors.state.lock(), err, msg.as_bytes()).1;
-    if c.suppress {
+    if c.ratelimit_starts {
         write!(msg, "Ratelimiting new instances of previous error\n");
     }
     c.print && !c.repeat
@@ -312,25 +312,20 @@ pub fn bkey_fsck_err(
 
 const FSCK_ERR_RATELIMIT_NR: u64 = 10;
 
-/// What an error's declaration adds to its flags: AUTOFIX, for the ones safe to
-/// repair without asking.
-fn flags_extra(err: SbErrorId) -> FsckFlags {
+fn declared_flags(err: SbErrorId) -> FsckFlags {
     crate::warn_on!(err.name().is_none());
     err.flags()
 }
 
-/// Whether the superblock says to keep quiet about @err.
-fn error_silent(fs: &Fs, err: SbErrorId) -> bool {
+fn error_silenced(fs: &Fs, err: SbErrorId) -> bool {
     fs.sb.errors_silent.get().has(err)
 }
 
 #[derive(Default)]
 struct Counted {
-    /// The last message again: a restart's
-    repeat:   bool,
-    print:    bool,
-    /// Where the ratelimiting starts: to say so
-    suppress: bool,
+    repeat:           bool,
+    print:            bool,
+    ratelimit_starts: bool,
 }
 
 /// @id's state - None if there's no memory to keep it - counted, with how to
@@ -365,7 +360,7 @@ fn count_locked<'a>(fs: &Fs, st: &'a mut ErrorsLocked, id: SbErrorId, msg: &[u8]
 
     if fs.opts.ratelimit_errors.get() && s.nr >= FSCK_ERR_RATELIMIT_NR {
         if s.nr == FSCK_ERR_RATELIMIT_NR {
-            c.suppress = true;
+            c.ratelimit_starts = true;
             s.ratelimited = true;
         } else {
             c.print = false;
@@ -487,7 +482,7 @@ fn error_action_name(a: ErrorAction) -> &'static str {
 #[cold]
 pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos, mut flags: FsckFlags,
                         err: SbErrorId, msg: &dyn ToText) -> BchError {
-    flags |= flags_extra(err);
+    flags |= declared_flags(err);
 
     // the error is the damage, whatever's decided: recorded first
     if pos != POS_MIN && !crate::warn_on!(trans.is_none()) {
@@ -501,7 +496,7 @@ pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos
     crate::warn_on!(flags.contains(FsckFlags::CAN_FIX) && !flags.contains(FsckFlags::AUTOFIX) && trans.is_none() &&
                     fs.current_has_btree_trans());
 
-    if flags.contains(FsckFlags::ERR_SILENT) || error_silent(fs, err) {
+    if flags.contains(FsckFlags::ERR_SILENT) || error_silenced(fs, err) {
         fs.flags.set(FsFlag::errors_fixed_silent, true);
         return fs.err(if flags.contains(FsckFlags::CAN_FIX) { Errcode::fsck_fix } else { Errcode::fsck_ignore });
     }
@@ -646,7 +641,7 @@ fn report(fs: &Fs, out: &mut Printbuf, s: Option<&mut FsckErrState>, cnt: Counte
         fs.inconsistent_error(out);
     } else if exiting {
         write!(out, "Unable to continue, halting\n");
-    } else if cnt.suppress {
+    } else if cnt.ratelimit_starts {
         write!(out, "Ratelimiting new instances of previous error\n");
     }
 
@@ -666,8 +661,8 @@ fn report(fs: &Fs, out: &mut Printbuf, s: Option<&mut FsckErrState>, cnt: Counte
 /// After the lock: a fix logged in the journal with its repair, and the
 /// filesystem's error flags.
 fn finish(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, flags: FsckFlags, err: SbErrorId,
-          st: impl Sized, mut ret: BchError) -> BchError {
-    drop(st);
+          errors_lock: impl Sized, mut ret: BchError) -> BchError {
+    drop(errors_lock);
 
     if let Some(t) = trans {
         if !flags.contains(FsckFlags::ERR_NO_LOG) && ret == BchError::from(Errcode::fsck_fix) {
@@ -703,7 +698,7 @@ pub fn bkey_fsck_err_verdict(fs: &Fs, k: AnyKeySC<'_, Unvalidated>, from: &BkeyV
 
     let mut flags = FsckFlags::empty();
     if !vflags.intersects(ValidateFlags::write | ValidateFlags::commit) {
-        if error_silent(fs, err) {
+        if error_silenced(fs, err) {
             return fs.err(Errcode::fsck_delete_bkey);
         }
         flags |= FsckFlags::AUTOFIX | FsckFlags::CAN_FIX;

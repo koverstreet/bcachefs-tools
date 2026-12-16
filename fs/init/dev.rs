@@ -252,7 +252,7 @@ use crate::os::percpu::{Counters, PerCpu};
 use crate::os::workqueue::ReffedWork;
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
-use crate::sb::members::{self, member_exists, mi_field_upgrades, sb_member, sb_member_alloc,
+use crate::sb::members::{self, member_exists, member_set_identity, sb_member, sb_member_alloc,
     DevIdentity, DevIoRef, DevKobjRef, DevName, DevOuterRef, DevReadRefKind, DevRef, DevWriteRefKind,
     MEMBER_DELETED_UUID, MemberCpu};
 use crate::sb::members_format::{MEMBERS_MAX, Member, MemberErrorType, SbFieldMembersV2};
@@ -513,7 +513,7 @@ impl core::ops::DerefMut for FsSb {
 impl FsSb {
     pub fn fs_member_mut(&mut self, dev_idx: u32) -> &mut Member {
         self.member_mut(dev_idx)
-            .expect("a member, whole: members_v2_init() grew them at open")
+            .expect("a member, whole: members_v2_make_whole() grew them at open")
     }
 }
 
@@ -1531,7 +1531,7 @@ impl Fs {
                  */
                 let _ = SbFieldMembersV2::<Validated>::to_cpu(self, &mut w);
 
-                if mi_field_upgrades(&mut w, dev_idx, &identity) {
+                if member_set_identity(&mut w, dev_idx, &identity) {
                     w.dirty();
                 }
 
@@ -1625,7 +1625,7 @@ impl Fs {
         let ca: &Dev = &ca;
 
         if let Some(ca) = ca.io_ref_read.tryget() {
-            ca.mi_field_upgrades();
+            ca.record_identity();
         }
 
         /*

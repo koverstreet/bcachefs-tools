@@ -4,7 +4,7 @@
 //!
 //! A member written before Member grew is shorter, member_bytes wide: reads
 //! copy it into a zeroed Member, and editing grows the section first so every
-//! member is whole, members_v2_init(). A zero uuid is a free slot;
+//! member is whole, members_v2_make_whole(). A zero uuid is a free slot;
 //! MEMBER_DELETED_UUID a removed member, whose slot fsck frees once nothing
 //! points to it. MEMBER_INVALID is a sentinel, never a slot.
 //!
@@ -277,7 +277,7 @@ fn put_member_v1(members: &mut [u8], i: u32, m: &Member) {
 }
 
 pub trait SbMembersMut: SbResize {
-    fn members_cpy_v2_v1(&mut self) -> Result<(), BchError> {
+    fn mirror_members_v1(&mut self) -> Result<(), BchError> {
         if u32::from(self.sb().version_incompat()) > MetadataVersion::extent_flags.0 {
             self.field_delete(SbFieldType::members_v1);
             return Ok(());
@@ -296,8 +296,8 @@ pub trait SbMembersMut: SbResize {
         Ok(())
     }
 
-    /// After, every member of members_v2 is whole. None if there isn't room.
-    fn members_v2_init(&mut self) -> Option<()> {
+    /// None if there isn't room.
+    fn members_v2_make_whole(&mut self) -> Option<()> {
         let nr = u32::from(self.sb().nr_devices);
         let member = size_of::<Member>();
         let u64s = sb_field_u64s::<SbFieldMembersV2>(member * nr as usize);
@@ -646,7 +646,7 @@ fn mi_update_str(dst: &mut [u8], src: &[c_char]) -> bool {
     changed
 }
 
-pub(crate) fn mi_field_upgrades(sb: &mut SbLockGuard<'_>, dev: u32, id: &DevIdentity) -> bool {
+pub(crate) fn member_set_identity(sb: &mut SbLockGuard<'_>, dev: u32, id: &DevIdentity) -> bool {
     let m = sb.fs_member_mut(dev);
     let mut dirty = false;
 
@@ -662,14 +662,14 @@ pub(crate) fn mi_field_upgrades(sb: &mut SbLockGuard<'_>, dev: u32, id: &DevIden
     dirty
 }
 
-pub fn fs_mi_field_upgrades(fs: &Fs) {
+pub fn record_identities(fs: &Fs) {
     for ca in fs.online_members() {
         /*
          * Reads sysfs, so it can't happen under sb_lock - which is why this
          * writes per dirty device instead of once at the end. Only the first
          * mount after these fields were added dirties more than one.
          */
-        ca.mi_field_upgrades();
+        ca.record_identity();
     }
 }
 
@@ -1109,12 +1109,12 @@ impl<C: DevIoCount> RefGuard<C> {
         unsafe { self.disk_sb.bdev.get().as_ref() }.expect("an io ref on a device with no block device")
     }
 
-    pub fn mi_field_upgrades(&self) {
+    pub fn record_identity(&self) {
         let id = identity(self.bdev());
 
         let fs = self.fs();
         let mut sb = fs.sb_lock();
-        if mi_field_upgrades(&mut sb, self.dev_idx.into(), &id) {
+        if member_set_identity(&mut sb, self.dev_idx.into(), &id) {
             fs.write_super(&mut sb);
         }
     }
@@ -1452,7 +1452,7 @@ mod tests {
             put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
         }
 
-        sb.members_v2_init().unwrap();
+        sb.members_v2_make_whole().unwrap();
         let mi = sb.field::<SbFieldMembersV2>().unwrap();
         assert_eq!(usize::from(mi.member_bytes.get()), size_of::<Member>());
         for i in 0..3 {
@@ -1468,7 +1468,7 @@ mod tests {
         put_v2(&mut sb, 3, V1_BYTES);
         assert!(sb.member_mut(0).is_none());
 
-        sb.members_v2_init().unwrap();
+        sb.members_v2_make_whole().unwrap();
         for i in 0..3 {
             let mut want = zeroed::<Member>();
             plain_bytes_mut(&mut want)[..V1_BYTES]
@@ -1500,14 +1500,14 @@ mod tests {
     fn members_v1_mirror() {
         let mut sb = new_sb(2);
         put_v2(&mut sb, 2, size_of::<Member>());
-        sb.members_cpy_v2_v1().unwrap();
+        sb.mirror_members_v1().unwrap();
         for i in 0..2 {
             let m = members_v1(sb.sb()).unwrap().get(i.into()).unwrap();
             assert_eq!(plain_bytes(&m)[..V1_BYTES], plain_bytes(&member(i))[..V1_BYTES]);
         }
 
         sb.sb_mut().set_version_incompat(MetadataVersion(MetadataVersion::extent_flags.0 + 1));
-        sb.members_cpy_v2_v1().unwrap();
+        sb.mirror_members_v1().unwrap();
         assert!(sb.field::<SbFieldMembersV1>().is_none());
     }
 

@@ -282,7 +282,7 @@ impl StateLockWrite<'_> {
         self.init_rw()?;
         {
             let mut sb = fs.sb_lock();
-            fs.sb_resize(&mut sb).members_v2_init()
+            fs.sb_resize(&mut sb).members_v2_make_whole()
                 .ok_or_else(|| fs.err(Errcode::ENOSPC_sb_members_v2))?;
         }
 
