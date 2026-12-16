@@ -23,7 +23,8 @@
 //! only because gc's walk is single threaded today.
 
 use cstruct_macros::stable_enum;
-use crate::alloc::{background::BUCKET_GC_GEN_MAX, buckets::gen_cmp, disk_groups_format::TargetEncoded};
+use crate::alloc::{background::BUCKET_GC_GEN_MAX, buckets::gen_cmp, check_backpointers::Claim,
+    disk_groups_format::TargetEncoded};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeySC, POS_MIN};
@@ -104,16 +105,16 @@ fn btree_ptr_node_key<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, level: u32
     }
 }
 
-/// @dev's pointers dropped from @k, a key at @level of @btree, and the key
-/// written back. One left with nothing to read is, for a btree node pointer,
-/// the node rewritten from memory if it's cached, or the pointer deleted and
-/// the btree flagged as having lost data; for any other key, an error key of
-/// type @error, the loss counted and recorded against its file.
-pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level: u32,
-                                   k: BkeySC<'_, Ptrs>, dev: u32, error: ErrorKeyReason)
+/// @loser's pointers to @dev dropped, and its key written back. One left with
+/// nothing to read is, for a btree node pointer, the node rewritten from
+/// memory if it's cached, or the pointer deleted and the btree flagged as
+/// having lost data; for any other key, an error key, the loss counted and
+/// recorded against its file.
+pub(super) fn drop_double_allocation(t: &TransAttempt<'_, '_>, loser: &Claim<'_>, dev: u32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
+    let (btree, level, k) = (loser.btree, u32::from(loser.level), loser.k);
     let mut n = if k.is::<BtreePtrs>() {
         btree_ptr_node_key(t, btree, level, k)?
     } else {
@@ -136,7 +137,7 @@ pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level
     }
 
     if !n.as_sc().can_read(fs) {
-        n.set_error(fs, error);
+        n.set_error(fs, ErrorKeyReason::double_allocation);
         damage::record_data_loss(t, btree, n.k().p, id::data_lost_double_allocation)?;
     }
 
@@ -145,15 +146,15 @@ pub fn bkey_drop_device_and_update(t: &TransAttempt<'_, '_>, btree: Btree, level
     t.update(iter.iter(), n, UpdateTriggerFlags::empty())
 }
 
-/// Whether @k's replica on @dev was bad, and dropped: read back, its checksum
-/// wrong - or for a btree node, not the node @k points to. @other_k, in
-/// @other_btree, is the key with a replica in the same space, for the report.
-/// Unchecksummed data, and a device that can't be read, can't say: false.
-pub fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>,
-                                    other_btree: Btree, other_k: BkeySC<'_, Ptrs>, dev: u32)
+/// Whether @c's replica on @dev was bad, and dropped: read back, its checksum
+/// wrong - or for a btree node, not the node it points to. @other is the key
+/// with a replica in the same space, for the report. Unchecksummed data, and
+/// a device that can't be read, can't say: false.
+pub(super) fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, c: &Claim<'_>, other: &Claim<'_>, dev: u32)
     -> Result<bool, BchError>
 {
     let fs = t.fs();
+    let (btree, k) = (c.btree, c.k);
     let p = k.ptrs_decoded(fs).find(|d| u32::from(d.p.ptr.dev()) == dev).map(|d| d.p)
         .expect("a pointer to the device whose replica it is");
     let is_btree_ptr = k.is::<BtreePtrs>();
@@ -195,16 +196,15 @@ pub fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, btree: Btree, leve
 
     let mut msg = Printbuf::new();
     prt!(&mut msg, "duplicate extents pointing to same space on dev {dev}, \
-                    checksum bad or wrong btree node - dropping:\n{btree} {}\n{other_btree} {}\n{}",
-         k.to_text(fs), other_k.to_text(fs), why.as_str());
+                    checksum bad or wrong btree node - dropping:\n{btree} {}\n{} {}\n{}",
+         k.to_text(fs), other.btree, other.k.to_text(fs), why.as_str());
 
     // only an extent's position names an inum - not a btree node pointer's,
     // in the extents btree or not; elsewhere report without recording
     let damage_pos = if btree == Btree::extents && !is_btree_ptr { k.k.p } else { POS_MIN };
 
     if inode_fsck_err!(t, damage_pos, dup_backpointer_to_bad_csum_extent, "{}", msg)? {
-        bkey_drop_device_and_update(t, btree, level, k, dev,
-                                    ErrorKeyReason::double_allocation)?;
+        drop_double_allocation(t, c, dev)?;
         return Ok(true);
     }
     Ok(false)

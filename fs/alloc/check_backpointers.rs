@@ -28,7 +28,7 @@ use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointe
     bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
     BucketSectors};
 use crate::alloc::capacity::DiskReservation;
-use crate::alloc::check_data::{bkey_drop_device_and_update, kill_replica_if_checksum_bad};
+use crate::alloc::check_data::{drop_double_allocation, kill_replica_if_checksum_bad};
 use crate::alloc::format::AllocV4;
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;
@@ -46,7 +46,7 @@ use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
 use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Backpointer, BkeyType, Bpos, Btree, DataType, ErrorKeyReason, MetadataVersion};
+use crate::format::{Backpointer, BkeyType, Bpos, Btree, DataType, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::damage;
 use crate::init::error::id;
@@ -166,63 +166,53 @@ fn bkey_dev_ptr_stale(fs: &Fs, k: BkeySC<'_, Ptrs>, dev: u32) -> bool {
     stale
 }
 
-fn drop_double_allocation(t: &TransAttempt<'_, '_>, btree: Btree, level: u8, k: BkeySC<'_, Ptrs>,
-                          dev: u32)
-    -> Result<(), BchError>
-{
-    bkey_drop_device_and_update(t, btree, level.into(), k, dev,
-                                ErrorKeyReason::double_allocation)
+/// One of two keys claiming the same space on a device: where it is, and
+/// its backpointer there.
+pub(super) struct Claim<'k> {
+    pub btree: Btree,
+    pub level: u8,
+    pub k:     BkeySC<'k, Ptrs>,
+    pub bp:    BkeyI<Backpointer>,
 }
 
-/// Of two keys claiming the same space, the loser's pointer has just been
-/// dropped, its update queued; @winner keeps the space. The drop's trigger
-/// deletes the loser's backpointer - blind, through the write buffer, and at
-/// the position the winner's is at. So the drop is committed on its own and
-/// the winner's backpointer written after it, the later write winning; then
-/// the walk restarts, its keys stale. The bucket gc left `multiple` is
-/// check_extents_to_backpointers()'s to recompute, at its end.
-fn double_allocation_dropped(t: &TransAttempt<'_, '_>, winner: BkeySC<'_>,
-                             mut winner_bp: BkeyI<Backpointer>) -> Result<(), BchError> {
-    let winner_k = BkeyBuf::from_key(winner);
+/// The loser's pointer has just been dropped, its update queued; @winner
+/// keeps the space. The drop's trigger deletes the loser's backpointer -
+/// blind, through the write buffer, and at the position the winner's is at.
+/// So the drop is committed on its own and the winner's backpointer written
+/// after it, the later write winning; then the walk restarts, its keys
+/// stale. The bucket gc left `multiple` is check_extents_to_backpointers()'s
+/// to recompute, at its end.
+fn double_allocation_dropped(t: &TransAttempt<'_, '_>, mut winner: Claim<'_>) -> Result<(), BchError> {
+    let winner_k = BkeyBuf::from_key(winner.k.into());
 
     // the drop may pad the key back to its durability, charged to a reservation
     let res = DiskReservation::new(t.fs());
     t.commit(Some(&res), CommitFlags::NO_ENOSPC)?;
 
-    bucket_backpointer_mod(t, (&winner_k).into(), &mut winner_bp, true)?;
+    bucket_backpointer_mod(t, (&winner_k).into(), &mut winner.bp, true)?;
     t.commit(None, CommitFlags::NO_ENOSPC)?;
 
     Err(t.restart(Errcode::transaction_restart_nested))
 }
 
-/// One of two extents sharing physical space, and its logical range in the overlap.
-struct DupExtent<'k> {
-    btree:   Btree,
-    level:   u8,
-    k:       BkeySC<'k>,
-    overlap: core::ops::Range<u64>,
-}
-
-/// Just the overlapping part of each becomes a reflink_p of one shared reflink_v;
-/// the rest of each stays an extent, split off when the reflink_p is inserted.
-fn extents_to_reflink<'a>(t: &TransAttempt<'a, '_>, e1: &DupExtent<'_>, e2: &DupExtent<'_>)
+/// Just the overlapping @len sectors of each claim - from @starts - become a
+/// reflink_p of one shared reflink_v; the rest of each stays an extent,
+/// split off when the reflink_p is inserted.
+fn extents_to_reflink(t: &TransAttempt<'_, '_>, [e1, e2]: [&Claim<'_>; 2], starts: [u64; 2], len: u32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
-    // as C's: a u32
-    let overlap_size = (e1.overlap.end - e1.overlap.start) as u32;
-    assert_eq!(u64::from(overlap_size), e2.overlap.end - e2.overlap.start, "overlaps of different sizes");
 
     let p1 = e1.k.k.p;
     let mut iter1 = BtreeIter::new_level(t, e1.btree, p1, e1.level.into(), BtreeIterFlags::INTENT);
     iter1.traverse(t)?;
 
     // With room for the reflink_p make_extent_indirect() makes it, in place
-    let mut k1_mut = t.bkey_reassemble_room(e1.k, size_of::<BkeyI<ReflinkP>>())?;
+    let mut k1_mut = t.bkey_reassemble_room(e1.k.into(), size_of::<BkeyI<ReflinkP>>())?;
     {
         let mut e = k1_mut.reborrow().arm::<Extents>().expect("an extent");
-        e.cut_front_in_place(fs, spos(p1.inode, e1.overlap.start, p1.snapshot));
-        e.cut_back_in_place(spos(p1.inode, e1.overlap.end, p1.snapshot));
+        e.cut_front_in_place(fs, spos(p1.inode, starts[0], p1.snapshot));
+        e.cut_back_in_place(spos(p1.inode, starts[0] + u64::from(len), p1.snapshot));
     }
 
     let r_v_idx = make_extent_indirect(t, &iter1, k1_mut, false)?.v.idx();
@@ -233,8 +223,8 @@ fn extents_to_reflink<'a>(t: &TransAttempt<'a, '_>, e1: &DupExtent<'_>, e2: &Dup
 
     let mut rp = t.bkey_alloc_typed::<ReflinkP>()?;
     let k = rp.k_mut();
-    k.p = spos(p2.inode, e2.overlap.end, p2.snapshot);
-    k.size = overlap_size;
+    k.p = spos(p2.inode, starts[1] + u64::from(len), p2.snapshot);
+    k.size = len;
     k.bversion = e2.k.k.bversion;
     rp.v_mut().set_idx(r_v_idx);
 
@@ -245,9 +235,7 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
                 other_bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
     let fs = t.fs();
     let dev = bp.k.p.inode as u32;
-    let btree = bp.v.btree_id.get();
     let ov = *other_bp.v();
-    let other_btree = ov.btree_id.get();
 
     let mut other_extent_iter = BtreeIter::uninit(t.trans());
     let other_extent = match get_key(t, other_bp, &mut other_extent_iter, BtreeIterFlags::empty(), None) {
@@ -258,33 +246,32 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
         Ok(Some(k)) => k.arm::<Ptrs>().expect("a key a backpointer matches has pointers"),
     };
 
-    let extent_bp = BkeyI { k: bp.k, v: bp.v };
-    let other_bp = BkeyI { k: *other_bp.k, v: ov };
+    // both at the one lifetime: a BkeySC is invariant in it
+    let me = Claim { btree: bp.v.btree_id.get(), level: bp.v.level, k: extent.as_sc(),
+                     bp: BkeyI { k: bp.k, v: bp.v } };
+    let other = Claim { btree: ov.btree_id.get(), level: ov.level, k: other_extent.as_sc(),
+                        bp: BkeyI { k: *other_bp.k, v: ov } };
 
-    if bkey_dev_ptr_stale(fs, other_extent, dev) {
-        drop_double_allocation(t, other_btree, ov.level, other_extent, dev)?;
-        return double_allocation_dropped(t, extent.into(), extent_bp);
+    if bkey_dev_ptr_stale(fs, other.k, dev) {
+        drop_double_allocation(t, &other, dev)?;
+        return double_allocation_dropped(t, me);
     }
 
-    if extents_match(fs, extent.into(), other_extent.into()) {
+    if extents_match(fs, me.k.into(), other.k.into()) {
         let mut msg = fs.log().msg();
         prt!(&mut msg, "duplicate versions of same extent, deleting smaller\n{}\n{}",
-             extent.to_text(fs), other_extent.to_text(fs));
+             me.k.to_text(fs), other.k.to_text(fs));
 
-        return if other_extent.k.size <= extent.k.size {
-            drop_double_allocation(t, other_btree, ov.level, other_extent, dev)?;
-            double_allocation_dropped(t, extent.into(), extent_bp)
-        } else {
-            drop_double_allocation(t, btree, bp.v.level, extent, dev)?;
-            double_allocation_dropped(t, other_extent.into(), other_bp)
-        };
+        let (loser, winner) = if other.k.k.size <= me.k.k.size { (other, me) } else { (me, other) };
+        drop_double_allocation(t, &loser, dev)?;
+        return double_allocation_dropped(t, winner);
     }
 
-    if kill_replica_if_checksum_bad(t, other_btree, ov.level.into(), other_extent, btree, extent, dev)? {
-        return double_allocation_dropped(t, extent.into(), extent_bp);
+    if kill_replica_if_checksum_bad(t, &other, &me, dev)? {
+        return double_allocation_dropped(t, me);
     }
-    if kill_replica_if_checksum_bad(t, btree, bp.v.level.into(), extent, other_btree, other_extent, dev)? {
-        return double_allocation_dropped(t, other_extent.into(), other_bp);
+    if kill_replica_if_checksum_bad(t, &me, &other, dev)? {
+        return double_allocation_dropped(t, other);
     }
 
     // Both replicas verify clean: a physical region is referenced from two
@@ -295,19 +282,17 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
     // a regular extent.
     //
     // Only valid for leaf extents; btree pointers can't be reflinked.
-    let is_extent = |k: BkeySC<'_, Ptrs>| k.is::<Extent>();
-    if is_extent(extent) && is_extent(other_extent) {
+    if me.k.is::<Extent>() && other.k.is::<Extent>() {
         let (bp_sub, other_bp_sub) = {
             let rcu = read_lock();
             let Some(ca) = fs.dev_rcu(dev, &rcu) else { return Ok(()) };
-            (BackpointerPos::from_bpos(fs, bp.k.p).bucket_and_offset(ca).1,
-             BackpointerPos::from_bpos(fs, other_bp.k.p).bucket_and_offset(ca).1)
+            (BackpointerPos::from_bpos(fs, me.bp.k.p).bucket_and_offset(ca).1,
+             BackpointerPos::from_bpos(fs, other.bp.k.p).bucket_and_offset(ca).1)
         };
 
-        // as C's: u32s
         let overlap_sub_start = bp_sub.max(other_bp_sub);
-        let overlap_sub_end = bp_sub.wrapping_add(bp.v.bucket_len)
-            .min(other_bp_sub.wrapping_add(ov.bucket_len));
+        let overlap_sub_end = bp_sub.wrapping_add(me.bp.v.bucket_len)
+            .min(other_bp_sub.wrapping_add(other.bp.v.bucket_len));
         if overlap_sub_end <= overlap_sub_start {
             return Ok(()); // bps don't actually overlap
         }
@@ -317,48 +302,45 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
         // is the same view of the same data, or can't be repaired here
         let ptr_to_dev = |k: BkeySC<'_, Ptrs>| k.has_device_decode(fs, dev)
             .expect("a pointer to the backpointer's device").p;
-        let (p1, p2) = (ptr_to_dev(extent), ptr_to_dev(other_extent));
-        let (k1_start, k2_start, overlap_len) = if p1.crc.is_compressed() || p2.crc.is_compressed() {
+        let (p1, p2) = (ptr_to_dev(me.k), ptr_to_dev(other.k));
+        let (starts, len) = if p1.crc.is_compressed() || p2.crc.is_compressed() {
             let same_view = p1.ptr.offset() == p2.ptr.offset() &&
                 p1.crc.compressed_size == p2.crc.compressed_size &&
                 p1.crc.offset == p2.crc.offset &&
                 p1.crc.live_size == p2.crc.live_size &&
-                extent.k.size == other_extent.k.size;
+                me.k.k.size == other.k.k.size;
             if !same_view {
                 let mut msg = fs.log().msg();
                 prt!(&mut msg, "duplicate compressed extents pointing to overlapping space on dev {dev}, \
                                 not the same data - can't share them\n{}\n{}",
-                     extent.to_text(fs), other_extent.to_text(fs));
+                     me.k.to_text(fs), other.k.to_text(fs));
                 return fs.throw(Errcode::fsck_repair_unimplemented);
             }
-            (extent.k.start_offset(), other_extent.k.start_offset(), u64::from(extent.k.size))
+            ([me.k.k.start_offset(), other.k.k.start_offset()], me.k.k.size)
         } else {
-            (extent.k.start_offset() + u64::from(overlap_sub_start - bp_sub),
-             other_extent.k.start_offset() + u64::from(overlap_sub_start - other_bp_sub),
-             u64::from(overlap_sub_end - overlap_sub_start))
+            ([me.k.k.start_offset() + u64::from(overlap_sub_start - bp_sub),
+              other.k.k.start_offset() + u64::from(overlap_sub_start - other_bp_sub)],
+             overlap_sub_end - overlap_sub_start)
         };
 
         let mut buf = Printbuf::new();
-        prt!(&mut buf, "duplicate extents pointing to overlapping space on dev {}, converting overlap to reflink\n{}\n{}",
-             { bp.k.p.inode }, extent.to_text(fs), other_extent.to_text(fs));
+        prt!(&mut buf, "duplicate extents pointing to overlapping space on dev {dev}, converting overlap to reflink\n{}\n{}",
+             me.k.to_text(fs), other.k.to_text(fs));
 
         // Both files are damaged - sharing physical space means at least one
         // of them reads the other's bytes. The pos-ful report records against
         // the first inode; record the second explicitly (KEY_TYPE_extent only
         // lives in the extents btree, so both attribute):
-        if inode_fsck_err!(t, extent.k.p, dup_extents_to_reflink, "{}", buf)? {
-            damage::record(t, other_extent.k.p, id::dup_extents_to_reflink)?;
-            extents_to_reflink(t,
-                &DupExtent { btree, level: bp.v.level, k: extent.into(), overlap: k1_start..k1_start + overlap_len },
-                &DupExtent { btree: other_btree, level: ov.level, k: other_extent.into(),
-                             overlap: k2_start..k2_start + overlap_len })?;
+        if inode_fsck_err!(t, me.k.k.p, dup_extents_to_reflink, "{}", buf)? {
+            damage::record(t, other.k.k.p, id::dup_extents_to_reflink)?;
+            extents_to_reflink(t, [&me, &other], starts, len)?;
         }
         return Ok(());
     }
 
     let mut msg = fs.log().msg();
-    prt!(&mut msg, "duplicate extents pointing to same space on dev {}\n{}\n{}",
-         { bp.k.p.inode }, extent.to_text(fs), other_extent.to_text(fs));
+    prt!(&mut msg, "duplicate extents pointing to same space on dev {dev}\n{}\n{}",
+         me.k.to_text(fs), other.k.to_text(fs));
     fs.throw(Errcode::fsck_repair_unimplemented)
 }
 
@@ -753,25 +735,19 @@ fn backpointer_node_has_missing(fs: &Fs, k: BkeySC<'_>) -> bool {
     }
 }
 
-fn btree_node_get_and_pin(t: &TransAttempt<'_, '_>, pins: &BtreeCachePins<'_>, k: &BkeyI, btree: Btree,
-                          level: u32) -> Result<(), BchError> {
-    let mut iter = BtreeIter::new_level(t, btree, k.k.p, level, BtreeIterFlags::empty());
-    if let Some(n) = iter.peek_node(t)? {
-        pins.node(n.node().node());
-    }
-    Ok(())
-}
-
-/// All prefetched first, so they're read in parallel. Returns where the pinned
-/// range ends.
-fn pin_backpointer_nodes_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCachePins<'_>,
-                                      start: Bpos) -> Result<Bpos, BchError> {
+/// The backpointer btree's leaves from @start with buckets short of
+/// backpointers, by their keys a level up, @visit run on each while they fit
+/// in @pins' budget. Whether the budget ran out.
+fn for_each_node_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCachePins<'_>, start: Bpos,
+                              mut visit: impl FnMut(&TransAttempt<'_, '_>, &BtreeIter<'_>, &BkeyI)
+                                                    -> Result<(), BchError>)
+    -> Result<bool, BchError>
+{
     let node_size = i64::from(fs.opts.btree_node_size.get());
-    let mut tmp = BkeyBuf::new();
-
-    pins.unpin();
-
     let mut mem_may_pin = pins.budget() as i64;
+    let mut tmp = BkeyBuf::new();
+    let mut ran_out = false;
+
     let mut iter = BtreeIter::new_level(trans, Btree::backpointers, start, 1, BtreeIterFlags::PREFETCH);
     iter.for_each(trans, |t, iter, k| {
         if !backpointer_node_has_missing(fs, k) {
@@ -780,36 +756,36 @@ fn pin_backpointer_nodes_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &Bt
 
         mem_may_pin -= node_size;
         if mem_may_pin <= 0 {
+            ran_out = true;
             return Ok(ControlFlow::Break(()));
         }
 
         tmp.set_key(k);
-        iter.prefetch_child(t, tmp.as_ref())?;
+        visit(t, iter, tmp.as_ref())?;
         Ok(ControlFlow::Continue(()))
     })?;
+    Ok(ran_out)
+}
 
-    let mut end = SPOS_MAX;
+/// All prefetched first, so they're read in parallel. Returns where the pinned
+/// range ends.
+fn pin_backpointer_nodes_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCachePins<'_>,
+                                      start: Bpos) -> Result<Bpos, BchError> {
+    pins.unpin();
+
+    for_each_node_with_missing(fs, trans, pins, start, |t, iter, k| iter.prefetch_child(t, k))?;
+
     let mut pinned = SPOS_MAX;
-    let mut mem_may_pin = pins.budget() as i64;
-    let mut iter = BtreeIter::new_level(trans, Btree::backpointers, start, 1, BtreeIterFlags::PREFETCH);
-    iter.for_each(trans, |t, _, k| {
-        if !backpointer_node_has_missing(fs, k) {
-            return Ok(ControlFlow::Continue(()));
+    let ran_out = for_each_node_with_missing(fs, trans, pins, start, |t, _, k| {
+        let mut iter = BtreeIter::new_level(t, Btree::backpointers, k.k.p, 0, BtreeIterFlags::empty());
+        if let Some(n) = iter.peek_node(t)? {
+            pins.node(n.node().node());
         }
-
-        mem_may_pin -= node_size;
-        if mem_may_pin <= 0 {
-            end = pinned;
-            return Ok(ControlFlow::Break(()));
-        }
-
-        tmp.set_key(k);
-        btree_node_get_and_pin(t, pins, tmp.as_ref(), Btree::backpointers, 0)?;
-        pinned = tmp.as_ref().k.p;
-        Ok(ControlFlow::Continue(()))
+        pinned = k.k.p;
+        Ok(())
     })?;
 
-    Ok(end)
+    Ok(if ran_out { pinned } else { SPOS_MAX })
 }
 
 fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
