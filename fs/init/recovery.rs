@@ -27,8 +27,7 @@ use crate::init::error::{self, id};
 use crate::init::passes::{self, run_explicit_sb, RecoveryPass, RecoveryPassStables, RunRecoveryPassFlags};
 use crate::journal::init::JournalStartInfo;
 use crate::journal::journal::{JOURNAL_BUF_NR, JOURNAL_UNFLUSHED_MAX};
-use crate::journal::read::{journal_pos_from_member_info_resume, journal_read,
-    journal_reread_for_rewind, Seqs};
+use crate::journal::read::{journal_read, journal_reread_for_rewind, Seqs};
 use crate::journal::sb as journal_sb;
 use crate::journal::seq_blacklist::blacklist_entries_gc;
 use crate::locking::{Alone, Guard, HoldsRef};
@@ -703,7 +702,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
         None
     };
 
-    journal_pos_from_member_info_resume(fs);
+    journal_sb::journal_pos_from_member_info_resume(fs);
 
     let read_journal = !fs.sb.clean.get() ||
         fs.opts.retain_recovery_info.get() ||

@@ -52,10 +52,10 @@ use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::data::extents_format::BtreePtrV2;
 use crate::data_structures::{gap_buffer::GapBuffer, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, Bpos, Btree, Csum, Deleted, Jset, JsetEntryRef, Level};
+use crate::format::{Bkey, Bpos, Btree, Deleted, Jset, JsetEntryRef, Level};
 use crate::fs::{btree_id_is_alloc, Fs, FsFlag};
 use crate::init::recovery::NotRw;
-use crate::journal::read::{JournalEntries, Replay};
+use crate::journal::read::{JournalEntries, JournalReplay, Replay};
 use crate::locking::{ExclusiveGuard, Guard as _, Locked, LockedBy, Mut, Mutex, Ref};
 use crate::os::kernel::{cond_resched, sort_nonatomic};
 use crate::util::alloc::{Box, Global, Vec};
@@ -65,38 +65,10 @@ use crate::util::projections::VolatilePublish;
 use crate::util::rcu::{self, RcuArray, ReadGuard};
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount, WaitableRef};
 use crate::util::thin::{ThinBox, ThinMut};
-use crate::util::vstructs::Unvalidated;
 use crate::{field, message, new_lock, prt};
-use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, Publish, SelfSized};
+use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, Publish};
 use nestify::nest;
 use pin_init::{pin_data, pinned_drop};
-
-#[repr(C)]
-#[derive(Clone, Copy, Default, MaybeZeroable)]
-pub struct JournalPtr {
-    pub csum_good: bool,
-    pub csum: Csum,
-    pub dev: u8,
-    pub bucket: u32,
-    pub bucket_offset: u32,
-    pub sector: u64,
-}
-
-/*
- * Only used for holding the journal entries we read in btree_journal_read()
- * during cache_registration
- */
-#[repr(C)]
-#[derive(SelfSized)]
-pub struct JournalReplay {
-    pub ptrs: Vec<JournalPtr>,
-
-    pub csum_good: bool,
-    pub ignore_blacklisted: bool,
-    pub ignore_not_dirty: bool,
-    /* must be last: */
-    pub j: Jset<Unvalidated>,
-}
 
 nest! {
     #[derive(MaybeZeroable)]*

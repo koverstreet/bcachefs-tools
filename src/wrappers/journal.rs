@@ -12,7 +12,8 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 
 use bcachefs_kernel::format::Jset;
-use bcachefs_kernel::btree::journal_overlay::{JournalKeysRef, JournalReplay};
+use bcachefs_kernel::btree::journal_overlay::JournalKeysRef;
+use bcachefs_kernel::journal::read::JournalReplay;
 use bcachefs_kernel::fs::Fs;
 
 /// The journal's replays, from the journal read: in seq order, pinned until

@@ -55,15 +55,14 @@ use core::ops::{Bound, Range, RangeBounds};
 use core::ptr::NonNull;
 use crate::data_structures::sort::heapsort_by;
 use crate::alloc::accounting_format::DataTypes;
-use crate::btree::{bkey::{BkeyI, ValidateFlags}, journal_overlay::{JournalPtr, JournalReplay}};
+use crate::btree::bkey::{BkeyI, ValidateFlags};
 use crate::c;
 use crate::data::checksum::{csum_vstruct, NONCE_JOURNAL};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Csum, Jset, JsetEntry, JsetEntryRef, JsetHead, MemberState, Nonce,
     REPLICAS_MAX, ScrubJournalOpt};
-use crate::fs::{Dev, Fs, SbLockGuard};
+use crate::fs::{Dev, Fs};
 use crate::init::{dev::DevsList, error::{id, sb_error_count}};
-use crate::journal::buckets::JournalBucketStage;
 use crate::journal::init::JournalStartInfo;
 use crate::journal::journal::JournalFlag;
 use crate::journal::validate::{self, JsetCheck};
@@ -71,7 +70,7 @@ use crate::locking::{Guard as _, Locked, Mut, Mutex, Ref};
 use crate::os::bio::{io_buf, Bio, BioBox, BioOwner, BioSubmit, Buffer, IoBuf};
 use crate::os::kernel::local_clock;
 use crate::os::workqueue::Queue;
-use crate::sb::{members::{sb_member, DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
+use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{GenRadix, Le32};
 use crate::util::alloc::{kvzalloc, AllocError, Flags, Vec};
 use crate::util::par::{self, Backend};
@@ -80,7 +79,8 @@ use crate::util::vstructs::{cast_plain, cast_plain_mut, UnvalidatedWalk, Head, S
 use crate::util::{DateTime, Printbuf, ToText};
 use crate::{field, fs_fatal_error, fsck_err, fsck_err_on, message, new_lock, prt,
     ratelimit, warn_on};
-use pin_init::{stack_pin_init, zeroed, Zeroable};
+use cstruct_macros::{MaybeZeroable, SelfSized};
+use pin_init::{stack_pin_init, Zeroable};
 
 pub use crate::format::JsetEntryType;
 
@@ -125,6 +125,29 @@ impl Jset<Unvalidated> {
                 entry_type(e) == JsetEntryType::btree_keys && e.u64s() != 0
             })
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, MaybeZeroable)]
+pub struct JournalPtr {
+    pub csum_good: bool,
+    pub csum: Csum,
+    pub dev: u8,
+    pub bucket: u32,
+    pub bucket_offset: u32,
+    pub sector: u64,
+}
+
+#[repr(C)]
+#[derive(SelfSized)]
+pub struct JournalReplay {
+    pub ptrs: Vec<JournalPtr>,
+
+    pub csum_good: bool,
+    pub ignore_blacklisted: bool,
+    pub ignore_not_dirty: bool,
+    /* must be last: */
+    pub j: Jset<Unvalidated>,
 }
 
 impl JournalReplay {
@@ -272,36 +295,6 @@ impl Drop for JournalEntries {
     fn drop(&mut self) {
         self.slots_mut(..).for_each(|i| drop(i.take()));
         self.slots.free();
-    }
-}
-
-pub fn journal_pos_from_member_info_set(fs: &Fs, sb: &mut SbLockGuard<'_>) {
-    for ca in fs.members() {
-        let ja = &ca.journal;
-        let m = sb.fs_member_mut(ca.dev_idx.into());
-
-        let cur = ca.with_journal_ring(|r| r.idx(JournalBucketStage::JOURNAL_BUCKET_cur));
-        m.last_journal_bucket = Le32::new(cur);
-        m.last_journal_bucket_offset = Le32::new(u32::from(ca.mi.get().bucket_size) - ja.sectors_free.get());
-    }
-}
-
-pub fn journal_pos_from_member_info_resume(fs: &Fs) {
-    let sb = fs.sb_lock();
-    let _not_rw = fs.not_rw();
-
-    for ca in fs.members() {
-        let m = sb_member(sb.sb(), ca.dev_idx.into()).unwrap_or_else(zeroed);
-
-        let idx = m.last_journal_bucket.get();
-        if idx < ca.journal.nr() {
-            ca.with_journal_ring(|r| r.set_cur(idx));
-        }
-        let offset = m.last_journal_bucket_offset.get();
-        let bucket_size = u32::from(ca.mi.get().bucket_size);
-        if offset <= bucket_size {
-            ca.journal.sectors_free.set(bucket_size - offset);
-        }
     }
 }
 

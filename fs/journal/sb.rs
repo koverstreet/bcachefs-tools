@@ -3,16 +3,19 @@
 //! The superblock's journal buckets, per device: BCH_SB_FIELD_journal, a
 //! bucket per entry, and journal_v2, which replaced it, a run of contiguous
 //! buckets per entry. Both are validated as runs - v1's of one bucket.
+//!
+//! And each member's last_journal_bucket/_offset: where its journal was
+//! writing at a clean shutdown, to resume from.
 
 use core::ops::Range;
 use crate::data_structures::sort::heapsort_by;
 use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Sb, SbFieldJournal, SbFieldJournalV2};
-use crate::fs::{Fs, FsFlag};
-use crate::journal::buckets;
+use crate::fs::{Fs, FsFlag, SbLockGuard};
+use crate::journal::buckets::{self, JournalBucketStage};
 use crate::sb::{io::{sb_field_u64s, DevSbMut, SbFieldOps, SbState}, members::sb_member};
-use crate::types::Le64;
+use crate::types::{Le32, Le64};
 use crate::util::{alloc::Vec, vstructs::{Unvalidated, Validated}, Printbuf};
 use crate::{prt, sb_err_on};
 use pin_init::zeroed;
@@ -143,4 +146,34 @@ pub(crate) fn sb_journal_sort(fs: &Fs) -> Result<(), BchError> {
     }
 
     if dirty { fs.write_super_ret(&mut sb) } else { Ok(()) }
+}
+
+pub fn journal_pos_from_member_info_set(fs: &Fs, sb: &mut SbLockGuard<'_>) {
+    for ca in fs.members() {
+        let ja = &ca.journal;
+        let m = sb.fs_member_mut(ca.dev_idx.into());
+
+        let cur = ca.with_journal_ring(|r| r.idx(JournalBucketStage::JOURNAL_BUCKET_cur));
+        m.last_journal_bucket = Le32::new(cur);
+        m.last_journal_bucket_offset = Le32::new(u32::from(ca.mi.get().bucket_size) - ja.sectors_free.get());
+    }
+}
+
+pub fn journal_pos_from_member_info_resume(fs: &Fs) {
+    let sb = fs.sb_lock();
+    let _not_rw = fs.not_rw();
+
+    for ca in fs.members() {
+        let m = sb_member(sb.sb(), ca.dev_idx.into()).unwrap_or_else(zeroed);
+
+        let idx = m.last_journal_bucket.get();
+        if idx < ca.journal.nr() {
+            ca.with_journal_ring(|r| r.set_cur(idx));
+        }
+        let offset = m.last_journal_bucket_offset.get();
+        let bucket_size = u32::from(ca.mi.get().bucket_size);
+        if offset <= bucket_size {
+            ca.journal.sectors_free.set(bucket_size - offset);
+        }
+    }
 }

@@ -1,10 +1,10 @@
 
 use anyhow::{anyhow, bail, Result};
-use bcachefs_kernel::btree::{bkey::BkeyI, bbpos::Bbpos, journal_overlay::JournalReplay};
+use bcachefs_kernel::btree::{bkey::BkeyI, bbpos::Bbpos};
 use bcachefs_kernel::{BbposRange, bbpos_range_parse};
 use bcachefs_kernel::journal::read::{
     entry_type, entry_btree_id, entry_log_str_eq,
-    journal_missing, JsetEntryType, journal_ptrs_to_text, Seqs,
+    journal_missing, JournalReplay, JsetEntryType, journal_ptrs_to_text, Seqs,
 };
 use bcachefs_kernel::journal::validate::journal_entry_to_text;
 use bcachefs_kernel::fs::Fs;

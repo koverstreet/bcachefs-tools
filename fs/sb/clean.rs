@@ -17,7 +17,7 @@ use crate::format::{Btree, Btrees, FsUsageType, Jset, JsetEntry, JsetEntryClock,
     SbFieldType};
 use crate::fs::{btree_id_is_alloc, Fs, SbLockGuard};
 use crate::journal::entries::{entry_u64s, EntryWriter, NoRoom};
-use crate::journal::read::journal_pos_from_member_info_set;
+use crate::journal::sb::journal_pos_from_member_info_set;
 use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
 use crate::sb::io::{SbFieldOps, SbResize};
 use crate::types::{Le32, Le64};
