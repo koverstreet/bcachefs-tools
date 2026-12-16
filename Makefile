@@ -97,8 +97,11 @@ CARGO=cargo $(CARGO_ARGS)
 
 # Cold paths out of line, as the module's are: fs/Makefile.rust
 export RUSTFLAGS:=$(RUSTFLAGS) -C default-linker-libraries -C llvm-args=-hot-cold-split=true
+
+# A cross build links what it builds for the target with $(CC), and only that:
+# in RUSTFLAGS it would link the host tools cargo runs too.
 ifdef CARGO_BUILD_TARGET
-export RUSTFLAGS+=-C linker=$(CC)
+export CARGO_TARGET_$(shell echo '$(CARGO_BUILD_TARGET)' | tr a-z- A-Z_)_LINKER ?= $(CC)
 endif
 
 # Only query pkg-config for targets that compile or do a full install.
@@ -253,8 +256,9 @@ install_dracut: dracut/90bcachefs/module-setup.sh
 
 # The module's source tree, in $(1), for DKMS or dkms-reload-interactive:
 # dkms/install.rs. In a target directory of its own: dkms-reload runs as root,
-# and root's files in target/debug would fail the user's next build.
-bch-stage-module = $(Q)$(CARGO) run -q -p bcachefs-dkms --target-dir target/dkms -- $(1) \
+# and root's files in target/debug would fail the user's next build. Built for
+# the host, cross compiling or not: it runs here.
+bch-stage-module = $(Q)env -u CARGO_BUILD_TARGET $(CARGO) run -q -p bcachefs-dkms --target-dir target/dkms -- $(1) \
 	$(foreach v,BCACHEFS_VERSION $(BCACHEFS_DKMS_FORWARD),$(if $($(v)),'$(v)=$($(v))'))
 
 .PHONY: install_dkms
