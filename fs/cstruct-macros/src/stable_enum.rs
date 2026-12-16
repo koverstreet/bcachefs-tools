@@ -25,7 +25,9 @@
 //! An open enum's enum and value columns are Options, for the values no
 //! variant has, and its sets empty. A value is an integer literal or any
 //! const expression - BCH_VERSION(1, 40) - and one not written the last's
-//! plus one.
+//! plus one. Where the values are small literals, a column's fn is a table
+//! load, not a match: the kernel is built without jump tables, so a match is a
+//! compare tree, too big to inline.
 //! tagged_union!'s tag enum is one, its arms the union's.
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
@@ -518,12 +520,34 @@ pub(crate) fn generate(e: &EnumDef, arms: &[Arm], columns: &Columns) -> TokenStr
     let name = &e.name;
     // a tag no arm has: none of a set; no value, so a value's is an Option
     let other = e.kind != EnumKind::Closed;
+    let slots = slots(arms);
     let fns: Vec<TokenStream> = columns.iter().enumerate()
         .map(|(i, (col_name, col))| {
+            let ty = col.ty(other);
+            if let Some(slots) = &slots {
+                let n = slots.len();
+                let filler = if other { col.none() } else { col.value(&arms[0].name, &arms[0].cols[i], other) };
+                let cells = slots.iter().map(|s| match *s {
+                    Some(a) => col.value(&arms[a].name, &arms[a].cols[i], other),
+                    None    => filler.clone(),
+                });
+                let lookup = if other {
+                    let none = col.none();
+                    quote!(let i = self.0 as usize; if i < #n { T[i] } else { #none })
+                } else {
+                    quote!(T[self as usize])
+                };
+                return quote! {
+                    #[inline]
+                    pub const fn #col_name(self) -> #ty {
+                        const T: [#ty; #n] = [#(#cells),*];
+                        #lookup
+                    }
+                };
+            }
             let arm_names = arms.iter().map(|a| &a.name);
             let values = arms.iter().map(|a| col.value(&a.name, &a.cols[i], other));
             let none = other.then(|| col.none()).map(|n| quote!(_ => #n,));
-            let ty = col.ty(other);
             quote! {
                 pub const fn #col_name(self) -> #ty {
                     match self {
@@ -538,6 +562,21 @@ pub(crate) fn generate(e: &EnumDef, arms: &[Arm], columns: &Columns) -> TokenStr
         out.extend(quote!(impl #name { #(#fns)* }));
     }
     out
+}
+
+/// Each tag's arm, by tag - None for a tag no arm has - if every arm's tag is
+/// a small non-negative literal: a column's table.
+fn slots(arms: &[Arm]) -> Option<Vec<Option<usize>>> {
+    let tags = arms.iter().map(|a| int_of(&a.value)).collect::<Option<Vec<u64>>>()?;
+    let n = tags.iter().max()? + 1;
+    if n > 256 {
+        return None;
+    }
+    let mut slots = vec![None; n as usize];
+    for (a, &t) in tags.iter().enumerate() {
+        slots[t as usize].get_or_insert(a);
+    }
+    Some(slots)
 }
 
 /// NAME_arms!(cb [pre]): cb! { [pre] (name, value, [Type], [column]..), .. },

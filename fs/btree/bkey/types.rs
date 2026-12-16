@@ -662,22 +662,31 @@ macro_rules! key_types {
         })*
 
         impl BkeyType {
+            const NR_KNOWN: usize = { let mut n = 0; $(if $nr + 1 > n { n = $nr + 1; })* n };
+
             /// Its value's struct: None for a type this code doesn't know.
             #[inline]
             pub const fn info(self) -> Option<&'static StructInfo> {
-                match self {
-                    $(Self::$name => Some(<$ty as TypeInfo>::INFO),)*
-                    _ => None,
-                }
+                const T: [Option<&'static StructInfo>; BkeyType::NR_KNOWN] = {
+                    let mut t = [None; BkeyType::NR_KNOWN];
+                    $(t[$nr] = Some(<$ty as TypeInfo>::INFO);)*
+                    t
+                };
+                let i = self.0 as usize;
+                if i < T.len() { T[i] } else { None }
             }
 
             /// The shortest a valid value is, BkeyTag's - shorter than its
             /// struct is an older version: 0 for a type this code doesn't know.
+            #[inline]
             pub const fn min_val_size(self) -> usize {
-                match self {
-                    $(Self::$name => <$ty as BkeyTag>::MIN_VAL_SIZE,)*
-                    _ => 0,
-                }
+                const T: [usize; BkeyType::NR_KNOWN] = {
+                    let mut t = [0; BkeyType::NR_KNOWN];
+                    $(t[$nr] = <$ty as BkeyTag>::MIN_VAL_SIZE;)*
+                    t
+                };
+                let i = self.0 as usize;
+                if i < T.len() { T[i] } else { 0 }
             }
 
             /// Any bytes are, for a type this code doesn't know.
