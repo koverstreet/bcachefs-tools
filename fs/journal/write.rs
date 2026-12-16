@@ -51,7 +51,7 @@ use crate::util::place::Placed;
 use crate::util::ratelimit::Ratelimit;
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount};
-use crate::util::task::{requeue, waiter, Resume, Spawn, Task, TaskInPlace};
+use crate::util::task::{requeue, waiter, Resume, RunqLease, Spawn, Task, TaskInPlace};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, plain_bytes,
     plain_bytes_mut, Head, SelfSized, Unvalidated};
@@ -1389,13 +1389,15 @@ impl JournalWrite {
 
     /// The task that writes @buf's entry @seq - its write started under
     /// j->lock, @buf holding this write - made where the last write's was, and
-    /// started on the journal's workqueue.
-    fn start(self: Pin<&mut Self>, buf: &'static JournalBuf, seq: u64, data: JsetBuf) {
+    /// started on the journal's workqueue: or on @caller's queue, a flush
+    /// waiter's, which runs it to its done function.
+    fn start(self: Pin<&mut Self>, buf: &'static JournalBuf, seq: u64, data: JsetBuf, caller: Option<RunqLease>) {
         let j = buf.journal();
         let w = self.project();
         assert!(w.data.get_mut().replace(data).is_none(), "a journal write started, holding the last one's buffer");
 
-        w.task.start(Spawn::Queue(&j.wq), j.fs().tasks(), move || write_task(buf, seq), write_task_done)
+        let at = caller.map_or(Spawn::Queue(&j.wq), Spawn::Leased);
+        w.task.start(at, j.fs().tasks(), move || write_task(buf, seq), write_task_done)
             .expect("a task on a workqueue: only a thread's fails");
     }
 
@@ -1597,8 +1599,31 @@ impl Journal {
             Some(self.writes_in_flight.tryget().expect("a journal write after the filesystem's exit"));
 
         let data = w.data.take(g);
+        let caller = g.get_mut_of(&w.caller).take();
         let write = g.get_mut_of(&w.write).as_mut().expect("a journal buf's write, made with its buffer");
-        write.as_pin_mut().start(w, seq, data);
+        write.as_pin_mut().start(w, seq, data, caller);
+    }
+
+    /// @lease, for @seq's write to run in, if it's yet to start and none's
+    /// lent: else given back.
+    pub(crate) fn lend_caller(&self, g: &mut JournalGuard<'_>, seq: u64, lease: RunqLease) {
+        let j = self.in_flight.journal();
+        if seq > g.seq_write_started &&
+           let Some(w) = j.in_flight.locked(g).get(seq) &&
+           g.get_of(&w.caller).is_none() {
+            *g.get_mut_of(&w.caller) = Some(lease);
+        }
+    }
+
+    /// Every lease lent to a write that's yet to start, given back: halted,
+    /// none will.
+    pub(crate) fn callers_return(&self, g: &mut JournalGuard<'_>) {
+        let j = self.in_flight.journal();
+        for seq in g.seq_write_started + 1..=self.fs().journal_cur_seq() {
+            if let Some(w) = j.in_flight.locked(g).get(seq) {
+                drop(g.get_mut_of(&w.caller).take());
+            }
+        }
     }
 
     pub fn do_writes(&self) {

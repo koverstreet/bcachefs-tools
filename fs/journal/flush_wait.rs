@@ -12,7 +12,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use crate::journal::journal::{Journal, JournalBuf};
 use crate::util::alloc::{kbox_zeroed_nofail, KBox};
-use crate::util::task::{waiter, Armable, Completion, DynDone, Unarmed, Waiter};
+use crate::util::task::{waiter, Armable, Completion, DynDone, RunqLease, Unarmed, Waiter};
 use pin_init::pin_data;
 
 /*
@@ -116,10 +116,12 @@ pub struct FlushWait<'a, W: Waiter = waiter::Async> {
 
 /// A FlushWait's right to be attached, lent to what may ask for its flush -
 /// a write's commits: the one that does consumes it. Dropped, nothing did,
-/// and the wait's done.
+/// and the wait's done. With its waiter's CallerQueue, if it runs one while
+/// it waits, lent for the write it'll wait on to run in.
 pub struct Flush<'a> {
-    entry: &'a FlushEntry,
-    done:  Unarmed<'a>,
+    entry:  &'a FlushEntry,
+    done:   Unarmed<'a>,
+    caller: Option<RunqLease>,
 }
 
 impl<'a, W: Waiter> FlushWait<'a, W> {
@@ -128,7 +130,7 @@ impl<'a, W: Waiter> FlushWait<'a, W> {
     pub fn new(mut slot: Pin<&mut Option<Self>>, waiter: W) -> Flush<'_> {
         slot.set(Some(FlushWait { done: None, entry: FlushEntry::of(None) }));
         let w = slot.as_pin_mut().expect("just set").project();
-        Flush { entry: w.entry, done: Armable::new(w.done, waiter) }
+        Flush { entry: w.entry, done: Armable::new(w.done, waiter), caller: None }
     }
 
     /// new(), its flush completing @first - a Select's input - before its
@@ -136,7 +138,7 @@ impl<'a, W: Waiter> FlushWait<'a, W> {
     pub fn chained<'s>(mut slot: Pin<&'s mut Option<Self>>, waiter: W, first: DynDone<'a>) -> Flush<'s> {
         slot.set(Some(FlushWait { done: None, entry: FlushEntry::of(None) }));
         let w = slot.as_pin_mut().expect("just set").project();
-        Flush { entry: w.entry, done: Armable::chained(w.done, waiter, first) }
+        Flush { entry: w.entry, done: Armable::chained(w.done, waiter, first), caller: None }
     }
 
     /// The wait on its flush: done at once, if no commit attached it.
@@ -150,12 +152,17 @@ impl<'a, W: Waiter> FlushWait<'a, W> {
 }
 
 impl Flush<'_> {
+    pub fn lend_caller(mut self, lease: RunqLease) -> Self {
+        self.caller = Some(lease);
+        self
+    }
+
     /// Attached to @seq's flush, in @j: its wait armed, and its entry on a
     /// list - the word returned.
     pub fn attach(self, j: &Journal, seq: u64) -> &AtomicPtr<FlushEntry> {
         // on no list yet: the entry's ours
         unsafe { *self.entry.done.get() = Some(self.done.arm()) };
-        j.__flush_seq_async(seq, self.entry)
+        j.__flush_seq_async(seq, self.entry, self.caller)
     }
 }
 

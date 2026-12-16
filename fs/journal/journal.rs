@@ -156,7 +156,7 @@ use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{AtomicRef, TryRefcount};
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, Select, WaitSync};
+use crate::util::task::{waiter, RunqLease, Select, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::timer::Timer;
 use crate::util::vstructs::{plain_bytes, Head};
@@ -209,6 +209,9 @@ pub struct JournalBuf {
     /* its write's ref on the journal's writes_in_flight */
     #[init(LockedBy::new(None, ()))]
     pub in_flight: BufLocked<Option<JournalWriteRef>>,
+    /* a flush waiter's CallerQueue, lent for its write to run in, till it starts */
+    #[init(LockedBy::new(None, ()))]
+    pub caller: BufLocked<Option<RunqLease>>,
 
     /* its write's, published as it's allocated */
     #[init(LockedBy::new(Default::default(), ()))]
@@ -1592,6 +1595,7 @@ impl Journal {
 
     pub(crate) fn halt_locked(&self, g: &mut JournalGuard<'_>) {
         self.entry_close(g, Close::Error);
+        self.callers_return(g);
         if self.lock.err_seq.get() == 0 {
             g.published().err_seq.set(self.fs().journal_cur_seq());
         }
@@ -1898,8 +1902,12 @@ impl Journal {
     /* journal flushing: */
 
     /// @e, waiting for @seq's flush - which it asks for - till it's
-    /// completed: on a buf's word or flush_wait, the one returned.
-    pub fn __flush_seq_async(&self, mut seq: u64, e: &FlushEntry) -> &AtomicPtr<FlushEntry> {
+    /// completed: on a buf's word or flush_wait, the one returned. @caller,
+    /// its waiter's queue, lent to the buf's write if it cycles the journal -
+    /// which takes the lock the write's started under.
+    pub fn __flush_seq_async(&self, mut seq: u64, e: &FlushEntry, caller: Option<RunqLease>)
+        -> &AtomicPtr<FlushEntry>
+    {
         let mut wait = None;
 
         /*
@@ -1937,6 +1945,7 @@ impl Journal {
          * noflush-tailed journal; without it fsync of such a seq returns before the
          * data is durable.
          */
+        let attached = wait.is_some();
         let wait = wait.unwrap_or_else(|| {
             e.push(&self.flush_wait);
             &self.flush_wait
@@ -1950,7 +1959,12 @@ impl Journal {
             self.flush_waiting()
         };
         if cycle {
-            self.cycle(Cycle::empty());
+            let pins = self.pins();
+            let mut g = self.lock.lock();
+            if let Some(lease) = caller.filter(|_| attached) {
+                self.lend_caller(&mut g, seq, lease);
+            }
+            let _ = self.cycle_locked(&pins, &mut g, Cycle::empty());
         }
 
         self.fs().event_inc_trace(events::journal_flush, |out| prt!(out, "seq {seq}"));
@@ -2019,11 +2033,20 @@ impl Journal {
         let fs = self.fs();
         let start_time = local_clock();
 
+        // the write we wait on may run here, lent with the flush: its done function too
+        //
+        // XXX: not in userspace, where a Sync waiter's Done wakes its word and
+        // a CallerQueue's owner sleeps on its task: wait_running() misses the
+        // flush, and the timer
+        #[cfg(kernel)]
+        stack_pin_init!(let runq = crate::util::task::CallerQueue::init());
         const FLUSHED: u32 = 1 << 0;
         let mut sel = core::pin::pin!(None);
         let (mut wait, [flushed, timed_out]) = Select::new(sel.as_mut(), waiter::Sync::current());
         let mut slot = core::pin::pin!(None);
         let flush = FlushWait::chained(slot.as_mut(), waiter::Sync::current(), flushed);
+        #[cfg(kernel)]
+        let flush = flush.lend_caller(runq.lend());
         let ret = self.flush_seq_async(seq, |j, seq| flush.attach(j, seq));
 
         /*
@@ -2045,7 +2068,11 @@ impl Journal {
 
         if slot.as_ref().as_pin_ref().expect("just made").armed() {
             stack_pin_init!(let _timer = Timer::new(timed_out, total_wait));
-            if wait.wait_sync(Sleep::UNINTERRUPTIBLE) & FLUSHED == 0 {
+            #[cfg(kernel)]
+            let done = wait.wait_running(&runq, Sleep::UNINTERRUPTIBLE);
+            #[cfg(not(kernel))]
+            let done = (&mut wait).wait_sync(Sleep::UNINTERRUPTIBLE);
+            if done & FLUSHED == 0 {
                 let mut msg = fs.log().msg();
                 prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", total_wait / HZ);
                 self.to_text(&mut msg);
@@ -2072,7 +2099,7 @@ impl Journal {
      */
     pub fn flush_async(&self) {
         let _ = self.flush_seq_async(self.lock.seq.load(Relaxed) as u64,
-                                     |j, seq| j.__flush_seq_async(seq, FlushEntry::detached()));
+                                     |j, seq| j.__flush_seq_async(seq, FlushEntry::detached(), None));
     }
 
     /// Everything committed before the call is on disk when it returns

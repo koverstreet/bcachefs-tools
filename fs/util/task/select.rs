@@ -34,7 +34,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll};
 use crate::util::sleep::Sleep;
-use crate::util::task::{park_on, waiter, Done, DynDone, Resumable, Resume, ResumeAt, Resumed, WaitSync, Waiter};
+use crate::util::task::{park_on, waiter, CallerQueue, Done, DynDone, Resumable, Resume, ResumeAt, Resumed, WaitSync, Waiter};
 
 pub struct Select<W: Waiter, const N: usize> {
     done:      Done<W>,
@@ -105,6 +105,19 @@ impl<const N: usize> WaitSync for &mut SelectWait<'_, waiter::Sync, N> {
             }
             let Ok(()) = self.s.done.sleep_until_done(how);
         }
+    }
+}
+
+impl<const N: usize> SelectWait<'_, waiter::Sync, N> {
+    /// wait_sync(), running @q's tasks meanwhile: its owner's, waiting on
+    /// what they do.
+    pub fn wait_running(&mut self, q: &CallerQueue, how: Sleep) -> u32 {
+        let mut done = None;
+        q.run_until(how, || {
+            done = self.poll_next();
+            done.map(|_| ())
+        });
+        done.expect("run_until() returns once its condition's met")
     }
 }
 
