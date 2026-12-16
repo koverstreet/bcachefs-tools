@@ -7,8 +7,8 @@
 //! write awaited there, and its folios' writeback ended.
 
 use core::pin::Pin;
-use crate::btree::bkey::pos;
 use crate::c;
+use crate::btree::bkey::pos;
 use crate::util::errno::Errno;
 use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::WritePointSpecifier};
 use crate::opts::IoOpts;
@@ -151,13 +151,15 @@ fn writepage_io_done(io: &mut Io, written: Written) {
 #[in_place(WritepageFut, Start)]
 async fn writepage_task<'h>(io: &'h mut Io, write_ref: WriteRef) {
     let inode = io.mapping.inode();
-    let op = &mut WriteArgs::new(&write_ref, io.opts);
-    op.target      = io.opts.foreground_target;
+    let op = &mut WriteArgs {
+        subvol:      inode.inum().subvol,
+        pos:         pos(inode.inum().inum, io.wbio.raw().bi_iter.bi_sector),
+        target:      io.opts.foreground_target,
+        write_point: io.write_point,
+        new_i_size:  io.new_i_size,
+        ..WriteArgs::new(&write_ref, io.opts)
+    };
     op.bits.set_nr_replicas(io.nr_replicas as u8);
-    op.write_point = io.write_point;
-    op.subvol      = inode.inum().subvol;
-    op.pos         = pos(inode.inum().inum, io.wbio.raw().bi_iter.bi_sector);
-    op.new_i_size  = io.new_i_size;
 
     let mut res = DiskReservation { c: write_ref, r: core::mem::take(&mut io.res) };
     let written = write(op, &mut res, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),

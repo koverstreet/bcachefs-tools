@@ -301,12 +301,13 @@ fn write_data(
 ) -> Result<(), BchError> {
     let write = fs.require(fs.writes.tryget(), Errcode::erofs_no_writes_data_write)?;
 
-    let mut op = WriteArgs::new(&write, inode_opts::get_fs(fs, false));
-    op.write_point = WritePointSpecifier::hashed(0);
+    let mut op = WriteArgs {
+        subvol:      1,
+        pos:         spos(dst_inode.bi_inum, offset >> 9, u32::MAX),
+        write_point: WritePointSpecifier::hashed(0),
+        ..WriteArgs::new(&write, inode_opts::get_fs(fs, false))
+    };
     op.bits.set_nr_replicas(1);
-    op.subvol      = 1;
-    op.pos         = spos(dst_inode.bi_inum, offset >> 9, u32::MAX);
-    op.new_i_size  = u64::MAX;
 
     let mut res = DiskReservation::new(write);
     res.add((data.len() >> 9) as u64, 1, ReservationFlags::empty())?;

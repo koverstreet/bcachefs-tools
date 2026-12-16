@@ -258,17 +258,18 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
     }
 
     loop {
-        let op = &mut WriteArgs::new(write_ref, opts);
-        op.target      = op.opts.foreground_target;
-        op.write_point = write_point;
-        op.bits.set_nr_replicas(op.opts.data_replicas);
-        op.subvol      = inode.inum().subvol;
-        op.pos         = pos(inode.inum().inum, d.pos >> 9);
+        let op = &mut WriteArgs {
+            subvol: inode.inum().subvol,
+            pos:    pos(inode.inum().inum, d.pos >> 9),
+            target: opts.foreground_target,
+            write_point,
+            flags:  w::check_enospc,
+            ..WriteArgs::new(write_ref, opts)
+        };
 
         if d.flush {
             op.set(w::flush);
         }
-        op.set(w::check_enospc);
 
         let sectors = d.bio_sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
