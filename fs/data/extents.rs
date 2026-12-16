@@ -105,19 +105,18 @@ pub struct ExtentCrcUnpacked {
     pub csum: Csum,
 }
 
-#[derive(Clone, Copy, Default, MaybeZeroable)]
+#[derive(Clone, Copy, Default)]
 pub struct ExtentPtrDecoded {
-    pub has_ec: bool,
     pub do_ec_reconstruct: bool,
     pub crc_retry_nr: u8,
     pub crc: ExtentCrcUnpacked,
     pub ptr: ExtentPtr,
-    pub ec: ExtentStripePtr,
+    pub ec: Option<ExtentStripePtr>,
 }
 
 impl ExtentPtrDecoded {
     pub fn in_stripe_block(&self, idx: u64, block: u32) -> bool {
-        self.has_ec && self.ec.idx() == idx && u32::from(self.ec.block()) == block
+        self.ec.is_some_and(|ec| ec.idx() == idx && u32::from(ec.block()) == block)
     }
 }
 
@@ -383,12 +382,13 @@ fn crc_merge(l: &ExtentCrcUnpacked, r: &ExtentCrcUnpacked) -> CrcMerge {
 /// merged extent.
 fn ptrs_mergeable(fs: &Fs, rcu: &ReadGuard, l: &ExtentPtrDecoded, r: &ExtentPtrDecoded) -> bool {
     let (lc, rc) = (&l.crc, &r.crc);
+    let stripe = |p: &ExtentPtrDecoded| p.ec.map(|ec| (ec.idx(), ec.block(), ec.redundancy()));
 
     if l.ptr.offset() + u64::from(lc.offset) + u64::from(lc.live_size) != r.ptr.offset() + u64::from(rc.offset) ||
         l.ptr.dev() != r.ptr.dev() ||
         l.ptr.generation() != r.ptr.generation() ||
         l.ptr.unwritten() != r.ptr.unwritten() ||
-        l.has_ec != r.has_ec {
+        stripe(l) != stripe(r) {
         return false;
     }
 
@@ -396,13 +396,6 @@ fn ptrs_mergeable(fs: &Fs, rcu: &ReadGuard, l: &ExtentPtrDecoded, r: &ExtentPtrD
     match fs.dev_rcu(l.ptr.dev().into(), rcu) {
         Some(ca) if ca.ptr_bucket(&l.ptr) == ca.ptr_bucket(&r.ptr) => {}
         _ => return false,
-    }
-
-    if l.has_ec &&
-        (l.ec.block() != r.ec.block() ||
-         l.ec.redundancy() != r.ec.redundancy() ||
-         l.ec.idx() != r.ec.idx()) {
-        return false;
     }
 
     if lc.compression_type != rc.compression_type || lc.nonce != rc.nonce {

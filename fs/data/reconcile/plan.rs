@@ -158,7 +158,7 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
         };
 
         if need(o::erasure_code) && !r.erasure_code() {
-            kill_ec |= kb.where_(fs, |p| p.p.has_ec);
+            kill_ec |= kb.where_(fs, |p| p.p.ec.is_some());
         }
 
         let rcu = read_lock();
@@ -282,7 +282,9 @@ fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>
             }
         }
 
-        let ec = n.where_(fs, |p| p.p.has_ec && !p.p.ptr.cached() && (online_floor || offline(p.p.ptr.dev().into())));
+        let ec = n.where_(fs, |p| {
+            p.p.ec.is_some() && !p.p.ptr.cached() && (online_floor || offline(p.p.ptr.dev().into()))
+        });
 
         for (_, bit) in ec.iter() {
             let mut sim = Sim::new(n.key().into());

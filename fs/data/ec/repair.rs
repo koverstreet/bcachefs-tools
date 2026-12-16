@@ -134,7 +134,7 @@ fn readable_now(fs: &Fs, k: BkeySC<'_>) -> bool {
     let rcu = read_lock();
     k.arm::<Ptrs>().is_some_and(|kp| kp.ptrs_decoded(fs).any(|d| {
         !d.p.ptr.cached() &&
-            (d.p.has_ec || fs.dev_rcu(d.p.ptr.dev().into(), &rcu).is_some_and(|ca| ca.is_online()))
+            (d.p.ec.is_some() || fs.dev_rcu(d.p.ptr.dev().into(), &rcu).is_some_and(|ca| ca.is_online()))
     }))
 }
 

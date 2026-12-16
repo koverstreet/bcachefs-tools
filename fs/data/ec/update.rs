@@ -162,20 +162,20 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
         return Ok(());
     };
 
-    if p.has_ec {
-        if p.ec.idx() == new_idx {
+    if let Some(ec) = p.ec {
+        if ec.idx() == new_idx {
             return Ok(());
         }
         // only a carried extent has a stripe pointer to drop
-        if p.ec.idx() != old_idx {
+        if ec.idx() != old_idx {
             fsck_err_flags!(t, POS_MIN, FsckFlags::CAN_IGNORE, stripe_update_stale_stripe_ptr,
                             "dropping stale stripe pointer (idx {}) while updating extent\n{}",
-                            p.ec.idx(), k.to_text(fs))?;
+                            ec.idx(), k.to_text(fs))?;
         }
     }
 
     if p.ptr.cached() {
-        assert!(!p.has_ec, "a cached pointer with a stripe");
+        assert!(p.ec.is_none(), "a cached pointer with a stripe");
         u.count(BpOutcome::cached, bp);
         fs.event_inc_trace(events::stripe_update_extent_fail, |out| {
             prt!(out, "block {}: cached pointer\n{}\n{}", u.new.idx(), k.to_text(fs), new.to_text(fs));
@@ -188,12 +188,12 @@ fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, b
     {
         let mut kp = n.reborrow().arm::<PtrsMut>().expect("a key with pointers, as it had one to the block");
 
-        if p.has_ec {
+        if let Some(ec) = p.ec {
             // by (idx, block), not idx alone: an extent can have two blocks in
             // one stripe, and dropping the sibling's would leave the moved
             // pointer two stripe entries, which fails validate
             let at = kp.extent_entries_at(fs).find_map(|(at, e)| match e {
-                ExtentEntry::stripe_ptr(sp) if sp.idx() == p.ec.idx() && sp.block() == p.ec.block() => Some(at),
+                ExtentEntry::stripe_ptr(sp) if sp.idx() == ec.idx() && sp.block() == ec.block() => Some(at),
                 _ => None,
             });
             if let Some(at) = at {

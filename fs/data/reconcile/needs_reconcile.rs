@@ -94,7 +94,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
             let evacuating = if stripe {
                 fs.dev_durability(dev, &rcu) == 0
             } else {
-                fs.dev_bad_or_evacuating(dev, &rcu) && !p.has_ec
+                fs.dev_bad_or_evacuating(dev, &rcu) && p.ec.is_none()
             };
 
             if !poisoned && !btree && !p.ptr.cached() {
@@ -123,10 +123,10 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
                 }
             }
 
-            if p.has_ec && r.erasure_code() {
-                ec_redundancy = ec_redundancy.max(p.ec.redundancy().into());
+            if let Some(ec) = p.ec.filter(|_| r.erasure_code()) {
+                ec_redundancy = ec_redundancy.max(ec.redundancy().into());
             }
-            ec |= p.has_ec;
+            ec |= p.ec.is_some();
             invalid += u32::from(dev == MEMBER_INVALID);
         }
     }
@@ -354,7 +354,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
 
         if unlikely(invalid_devs > 0) {
             k.drop_ptrs_noerror(fs, |p| {
-                let drop = p.p.ptr.dev() as u32 == MEMBER_INVALID && !p.p.has_ec && invalid_devs > 0;
+                let drop = p.p.ptr.dev() as u32 == MEMBER_INVALID && p.p.ec.is_none() && invalid_devs > 0;
                 invalid_devs -= i32::from(drop);
                 drop
             });

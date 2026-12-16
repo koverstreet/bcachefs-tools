@@ -359,7 +359,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
                      pick: &ExtentPtrDecoded, flags: ReadFlags, msg: &mut Printbuf)
     -> Result<(BkeyBuf, KBox<StripeBuf>, usize), BchError>
 {
-    assert!(pick.has_ec, "reconstructing a read of an extent with no stripe");
+    let ec = pick.ec.expect("reconstructing a read of an extent with no stripe");
     let mut key = BkeyBuf::new();
     let mut stale = StripeBlockMask::default();
     let found = {
@@ -374,7 +374,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
                 return Ok(None);
             }
 
-            let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, pick.ec.idx()), BtreeIterFlags::SLOTS);
+            let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, ec.idx()), BtreeIterFlags::SLOTS);
             let Some(s) = iter.peek_slot(t)?.expect("a slot always has a key").arm::<Stripe>() else {
                 return Ok(Some(false));
             };
@@ -399,12 +399,12 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
     }
 
     let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as looked up");
-    if !ptr_matches_stripe(s, pick) {
+    if !ptr_matches_stripe(s, ec, &pick.ptr) {
         prt!(msg, "pointer doesn't match stripe\n{}\n", s.to_text(fs));
         return fs.throw(Errcode::stripe_reconstruct);
     }
 
-    let block = usize::from(pick.ec.block());
+    let block = usize::from(ec.block());
     let sectors = iter.bi_size >> 9;
     let offset = (iter.bi_sector - s.v().block_ptrs()[block].offset()) as u32;
     if offset + sectors > u32::from(s.v().sectors.get()) {

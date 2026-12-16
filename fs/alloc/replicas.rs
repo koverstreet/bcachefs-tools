@@ -193,7 +193,7 @@ pub(crate) fn bkey_to_replicas(fs: &Fs, k: BkeySC<'_>) -> ReplicasPadded {
             if p.ptr.cached() {
                 continue;
             }
-            if p.p.has_ec {
+            if p.p.ec.is_some() {
                 nr_required = 0;
             } else {
                 devs.push(p.ptr.dev());

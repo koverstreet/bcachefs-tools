@@ -42,7 +42,7 @@ use crate::btree::trigger::{Trigger, TriggerOp};
 use crate::data::ec::format::Stripe;
 use crate::data::ec::stripe::{ptr_matches_stripe, ptr_matches_stripe_m};
 use crate::data::extents::ExtentPtrDecoded;
-use crate::data::extents_format::{Extent, ExtentPtr, Reservation};
+use crate::data::extents_format::{Extent, ExtentPtr, ExtentStripePtr, Reservation};
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, Ptrs};
 use crate::data::reconcile::needs_reconcile::extent_trigger_set_needs_reconcile;
 use crate::data::reconcile::trigger::trigger_extent_reconcile;
@@ -388,7 +388,7 @@ impl TransAttempt<'_, '_> {
 fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
                 sectors: i64, a: &mut AllocV4) -> Result<(), BchError> {
     let counter: fn(&mut AllocV4) -> &mut u32 =
-        if p.has_ec             { |a| &mut a.stripe_sectors }
+        if p.ec.is_some()       { |a| &mut a.stripe_sectors }
         else if !p.ptr.cached() { |a| &mut a.dirty_sectors }
         else                    { |a| &mut a.cached_sectors };
     t.bucket_ref_update(ca, k, &p.ptr, ptr_data_type, sectors, a, counter)?;
@@ -428,7 +428,7 @@ fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC
 
     let dev = u32::from(p.ptr.dev());
     if unlikely(dev == MEMBER_INVALID) {
-        if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) && p.has_ec {
+        if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) && p.ec.is_some() {
             if !insert {
                 bp.k.set_key_type(BkeyType::deleted);
                 bp.k.set_val_bytes(0);
@@ -485,12 +485,12 @@ fn mark_stripe_ptr_no_match(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, idx: u64) -
 /// An erasure coded pointer's sectors, in its block of the stripe - the key
 /// in the stripes btree, and gc's copy with gc - and in the stripe's replicas
 /// accounting.
-fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDecoded,
+fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, ec: ExtentStripePtr, ptr: &ExtentPtr,
                       data_type: DataType, sectors: i64, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
     let fs = t.fs();
-    let (idx, block) = (p.ec.idx(), p.ec.block());
+    let (idx, block) = (ec.idx(), ec.block());
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
         let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx),
@@ -498,7 +498,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
         // gone, or not this extent's: either way, not part of the stripe
         let Some(s) = iter.peek_slot(t)?
             .and_then(|s| s.arm::<Stripe>())
-            .filter(|s| ptr_matches_stripe(*s, p)) else {
+            .filter(|s| ptr_matches_stripe(*s, ec, ptr)) else {
             return mark_stripe_ptr_no_match(t, k, idx);
         };
         let mut s = t.bkey_make_mut_noupdate(s)?;
@@ -520,7 +520,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
 
         let acct = {
             let mut m = m.lock.lock();
-            if !m.alive() || !ptr_matches_stripe_m(&m, p) {
+            if !m.alive() || !ptr_matches_stripe_m(&m, ec, ptr) {
                 drop(m);
                 return mark_stripe_ptr_no_match(t, k, idx);
             }
@@ -573,14 +573,14 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
 
         if p.ptr.cached() {
             mod_dev_cached_sectors(t, p.ptr.dev().into(), disk_sectors, gc)?;
-        } else if !p.has_ec {
-            replicas_sectors += disk_sectors;
-            devs.push(p.ptr.dev());
-        } else {
-            trigger_stripe_ptr(t, k.into(), p, data_type, disk_sectors, flags)?;
+        } else if let Some(ec) = p.ec {
+            trigger_stripe_ptr(t, k.into(), ec, &p.ptr, data_type, disk_sectors, flags)?;
             // with an erasure coded pointer, its other dirty pointers aren't
             // needed to mount
             nr_required = 0;
+        } else {
+            replicas_sectors += disk_sectors;
+            devs.push(p.ptr.dev());
         }
 
         if compression_type != CompressionType::none && p.crc.compression_type != compression_type {

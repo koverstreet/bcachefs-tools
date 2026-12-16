@@ -554,7 +554,7 @@ fn check_extent_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToBpSta
         let dev = u32::from(d.p.ptr.dev());
 
         if dev == MEMBER_INVALID {
-            if d.p.has_ec {
+            if d.p.ec.is_some() {
                 check_bp_exists(t, kp, &mut bp, s.last_flushed.borrow())?;
             }
             continue;

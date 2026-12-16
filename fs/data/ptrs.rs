@@ -338,13 +338,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
 
         self.extent_entries_at(fs).filter_map(move |(pos, e)| match e {
             ExtentEntry::ptr(ptr) => Some(DecodedPtr {
-                p: ExtentPtrDecoded {
-                    has_ec: ec.is_some(),
-                    crc,
-                    ptr: *ptr,
-                    ec: ec.take().unwrap_or_default(),
-                    ..Default::default()
-                },
+                p: ExtentPtrDecoded { crc, ptr: *ptr, ec: ec.take(), ..Default::default() },
                 ptr,
                 pos,
             }),
@@ -526,7 +520,7 @@ impl<V: ?Sized + PtrsBkey, C: KeyCursor> TransBkey<'_, '_, V, C> {
     pub fn drop_ptr(&mut self, fs: &Fs, at: EntryPos) {
         let dev = self.ptrs_decoded(fs).find(|p| p.pos == at)
             .expect("a pointer at the position to drop").p.ptr.dev();
-        if self.ptrs_decoded(fs).any(|p| p.p.ptr.dev() == dev && p.p.has_ec) {
+        if self.ptrs_decoded(fs).any(|p| p.p.ptr.dev() == dev && p.p.ec.is_some()) {
             self.ptr_mut_at(fs, at).expect("a pointer at the position to drop")
                 .set_dev(MEMBER_INVALID as u8);
         } else {
@@ -608,7 +602,7 @@ fn cached_ptr_drop_reason(fs: &Fs, opts: &IoOpts, d: &DecodedPtr<'_>, have_cache
     if have_cached {
         return Some("extent already has another cached pointer");
     }
-    if d.p.has_ec {
+    if d.p.ec.is_some() {
         return Some("cached ptr incompatible with erasure coding");
     }
 
@@ -652,7 +646,7 @@ pub fn ptr_data_type(fs: &Fs, k: BkeySC<'_>, d: &DecodedPtr<'_>) -> DataType {
     match k.k.key_type() {
         BkeyType::btree_ptr | BkeyType::btree_ptr_v2 => DataType::btree,
         BkeyType::extent | BkeyType::reflink_v =>
-            if d.p.has_ec { DataType::stripe }
+            if d.p.ec.is_some() { DataType::stripe }
             else if d.p.ptr.cached() { DataType::cached }
             else { DataType::user },
         BkeyType::stripe => {
@@ -922,7 +916,7 @@ pub fn ptrs_match(k1: &Bkey, p1: &ExtentPtrDecoded, k2: &Bkey, p2: &ExtentPtrDec
     };
 
     (p1.ptr.dev() == p2.ptr.dev() ||
-     (p1.has_ec && p2.has_ec && p1.ec.idx() == p2.ec.idx() && p1.ec.block() == p2.ec.block())) &&
+     p1.ec.zip(p2.ec).is_some_and(|(a, b)| a.idx() == b.idx() && a.block() == b.block())) &&
         p1.ptr.generation() == p2.ptr.generation() &&
         ptr_data_start(p1, k1.start_offset()) == ptr_data_start(p2, k2.start_offset()) &&
         /*

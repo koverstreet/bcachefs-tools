@@ -37,7 +37,7 @@ fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
 
     let Some(e) = k.arm::<Ptrs>() else { return false };
 
-    if e.ptrs_decoded(fs).any(|p| p.p.crc.is_encoded() || p.p.has_ec) {
+    if e.ptrs_decoded(fs).any(|p| p.p.crc.is_encoded() || p.p.ec.is_some()) {
         return false;
     }
 

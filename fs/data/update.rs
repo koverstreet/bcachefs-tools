@@ -284,7 +284,7 @@ impl InFlight {
         let _noreclaim = MemallocFlags::noreclaim();
 
         for d in k.ptrs_decoded(fs) {
-            let stripe = d.p.has_ec.then(|| (d.p.ec.idx(), d.p.ec.block().into()));
+            let stripe = d.p.ec.map(|ec| (ec.idx(), ec.block().into()));
             let Some(bucket) = fs.in_flight_bucket(&d.p.ptr, stripe) else { continue };
             let new = InFlightPtr { bp: extent_ptr_to_bp_pos(fs, k.into(), &d.p), copygc };
             match fs.update_table.add_unless(bucket, new, |p| new.conflicts(p)) {

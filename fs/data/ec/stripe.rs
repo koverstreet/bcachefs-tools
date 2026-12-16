@@ -18,8 +18,7 @@ use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvali
     cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
-use crate::data::extents::ExtentPtrDecoded;
-use crate::data::extents_format::ExtentPtr;
+use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ptrs::{bkey_ptrs_validate, extent_ptr_to_text};
 use crate::errcode::{Errcode, BchError};
@@ -262,27 +261,23 @@ pub fn stripe_reuse_lru(new: &Stripe<Validated>) -> Option<RangeInclusive<LruPos
 }
 
 /// A block past the value matches nothing.
-pub fn ptr_matches_stripe(s: BkeySC<'_, Stripe<Validated>>, p: &ExtentPtrDecoded) -> bool {
-    assert!(p.has_ec, "matching a pointer without a stripe against one");
-
+pub fn ptr_matches_stripe(s: BkeySC<'_, Stripe<Validated>>, ec: ExtentStripePtr, ptr: &ExtentPtr) -> bool {
     let v = s.v();
-    let block = u32::from(p.ec.block());
+    let block = u32::from(ec.block());
     if block >= v.nr_data() {
         return false;
     }
     let Some(sp) = v.block_ptrs().get(block as usize) else { return false };
 
-    ptr_in_block(sp, &p.ptr, u64::from(v.sectors.get()))
+    ptr_in_block(sp, ptr, u64::from(v.sectors.get()))
 }
 
 /// Against gc's copy of the stripe, locked.
-pub fn ptr_matches_stripe_m(m: &GcStripeData, p: &ExtentPtrDecoded) -> bool {
-    assert!(p.has_ec, "matching a pointer without a stripe against one");
-
+pub fn ptr_matches_stripe_m(m: &GcStripeData, ec: ExtentStripePtr, ptr: &ExtentPtr) -> bool {
     // unsigned, as C's
     let nr_data = u32::from(m.nr_blocks).wrapping_sub(m.nr_redundant.into());
-    let block = u32::from(p.ec.block());
-    block < nr_data && ptr_in_block(&m.ptrs[block as usize], &p.ptr, u64::from(m.sectors))
+    let block = u32::from(ec.block());
+    block < nr_data && ptr_in_block(&m.ptrs[block as usize], ptr, u64::from(m.sectors))
 }
 
 pub(crate) fn ptr_in_block(stripe_ptr: &ExtentPtr, data_ptr: &ExtentPtr, sectors: u64) -> bool {

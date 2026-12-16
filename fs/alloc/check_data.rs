@@ -343,12 +343,12 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
         })?;
     }
 
-    if p.has_ec {
-        let idx = p.ec.idx();
+    if let Some(ec) = p.ec {
+        let idx = ec.idx();
         let (alive, matches) = fs.ec.gc_stripe(idx).map_or((false, false), |m| {
             let m = m.lock.lock();
             let alive = m.alive();
-            (alive, alive && ptr_matches_stripe_m(&m, p))
+            (alive, alive && ptr_matches_stripe_m(&m, ec, &p.ptr))
         });
 
         if fsck_err_on!(t, !alive, ptr_to_missing_stripe,

@@ -20,7 +20,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::data::ec::format::Stripe;
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::data::extents::{BkeyDurability, ExtentPtrDecoded};
-use crate::data::extents_format::Reservation;
+use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, Reservation};
 use crate::init::dev::DevsMask;
 use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -81,16 +81,16 @@ struct StripeDev {
 /// within the stripe, not by @seen: it's per pointer, for accounting.
 ///
 /// Returns whether the stripe is to be raised: needs_raise.
-fn stripe_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded, ret: &mut BkeyDurability,
+fn stripe_durability(t: &TransAttempt<'_, '_>, ec: ExtentStripePtr, ptr: &ExtentPtr, ret: &mut BkeyDurability,
                      seen: &mut Seen, desired_total: Option<&mut u32>) -> Result<bool, BchError> {
     let fs = t.fs();
-    let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, p.ec.idx()), BtreeIterFlags::CACHED);
+    let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, ec.idx()), BtreeIterFlags::CACHED);
     let Some(k) = iter.peek_slot(t)? else { return Ok(false) };
     let Some(s) = k.arm::<Stripe>() else { return Ok(false) };
 
     // A stale stripe pointer gets nothing, as the stripe_ptr trigger doesn't
     // account it: else we'd report redundancy the data doesn't have
-    if !ptr_matches_stripe(s, p) {
+    if !ptr_matches_stripe(s, ec, ptr) {
         return Ok(false);
     }
 
@@ -174,12 +174,12 @@ pub fn extent_ptr_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded) -> 
     }
 
     let fs = t.fs();
-    if !p.has_ec {
+    let Some(ec) = p.ec else {
         return Ok(fs.dev_durability(p.ptr.dev().into(), &read_lock()));
-    }
+    };
 
     let mut d = BkeyDurability::default();
-    stripe_durability(t, p, &mut d, &mut Seen::default(), None)?;
+    stripe_durability(t, ec, &p.ptr, &mut d, &mut Seen::default(), None)?;
     Ok(d.total.into())
 }
 
@@ -206,7 +206,7 @@ fn count_ptr(ret: &mut BkeyDurability, p: &ExtentPtrDecoded) {
 
     ret.nr_ptrs = ret.nr_ptrs.wrapping_add(real);
     ret.nr_replicas = ret.nr_replicas.wrapping_add(real);
-    ret.replicas = ret.replicas.wrapping_add(1).wrapping_add(if p.has_ec { p.ec.redundancy() } else { 0 });
+    ret.replicas = ret.replicas.wrapping_add(1).wrapping_add(p.ec.map_or(0, |ec| ec.redundancy()));
     ret.nr_overwritable = ret.nr_overwritable.wrapping_add(u8::from(!compressed));
     if compressed {
         ret.sectors_compressed = ret.sectors_compressed.wrapping_add(p.crc.compressed_size);
@@ -247,9 +247,9 @@ pub trait BkeyVDurability: BkeyV {
             let dev = u32::from(p.ptr.dev());
             let mut desired = 0;
 
-            if p.has_ec {
+            if let Some(ec) = p.ec {
                 // its stripe's, even as a MEMBER_INVALID placeholder
-                let raising = stripe_durability(t, p, &mut ret, &mut seen, Some(&mut desired))?;
+                let raising = stripe_durability(t, ec, &p.ptr, &mut ret, &mut seen, Some(&mut desired))?;
                 stripes_raising = Some(stripes_raising.unwrap_or(true) && raising);
             } else if dev != MEMBER_INVALID {
                 let rcu = read_lock();
@@ -265,7 +265,7 @@ pub trait BkeyVDurability: BkeyV {
             }
 
             ret.acct = ret.acct.wrapping_add(desired as u8);
-            let d_min = if !p.has_ec && fs.dev_bad_or_evacuating(dev, &read_lock()) { 0 } else { desired };
+            let d_min = if p.ec.is_none() && fs.dev_bad_or_evacuating(dev, &read_lock()) { 0 } else { desired };
             ret.min_durability = u32::from(ret.min_durability).min(d_min) as u8;
         }
         ret.stripes_raising = stripes_raising == Some(true);
@@ -296,8 +296,8 @@ pub trait BkeyVDurability: BkeyV {
             count_ptr(&mut ret, p);
 
             let dev = u32::from(p.ptr.dev());
-            if p.has_ec {
-                ret.total = ret.total.wrapping_add(p.ec.redundancy()).wrapping_add(1);
+            if let Some(ec) = p.ec {
+                ret.total = ret.total.wrapping_add(ec.redundancy()).wrapping_add(1);
             } else if dev != MEMBER_INVALID {
                 let d = fs.dev_rcu(dev, &rcu).map_or(1, |ca| ca.mi.get().durability);
                 ret.total = ret.total.wrapping_add(d);
@@ -335,7 +335,7 @@ pub trait BkeyVDurability: BkeyV {
         self.as_sc().arm::<Ptrs>().is_some_and(|k| {
             k.ptrs_decoded(fs).any(|d| {
                 !d.p.ptr.cached() &&
-                    (u32::from(d.p.ptr.dev()) != MEMBER_INVALID || d.p.has_ec)
+                    (u32::from(d.p.ptr.dev()) != MEMBER_INVALID || d.p.ec.is_some())
             })
         })
     }

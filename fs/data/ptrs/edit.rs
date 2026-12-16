@@ -163,8 +163,8 @@ impl TransBkey<'_, '_, PtrsMut> {
             self.entries_end()
         };
 
-        if p.has_ec {
-            entries.push(p.ec.into_bits());
+        if let Some(ec) = p.ec {
+            entries.push(ec.into_bits());
         }
         entries.push(p.ptr.into_bits().0);
         self.insert_entry(at, &entries)

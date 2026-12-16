@@ -308,14 +308,16 @@ pub trait BkeyVRead: BkeyV<Holds: BkeyVal<State = Validated>> {
                     cold_path();
                     let csum_nr = f.csum_nr;
                     p.crc_retry_nr = csum_nr;
-                    p.has_ec &= f.ec_err.is_none();
+                    if f.ec_err.is_some() {
+                        p.ec = None;
+                    }
 
                     if ca.is_some() {
                         have_io_errors |= f.err.is_some() || f.ec_err.is_some();
                     }
                     have_csum_errors |= csum_nr != 0;
 
-                    if p.has_ec && (f.err.is_some() || csum_nr != 0) {
+                    if p.ec.is_some() && (f.err.is_some() || csum_nr != 0) {
                         p.do_ec_reconstruct = true;
                     } else if f.err.is_some() || csum_nr > fs.opts().checksum_err_retry_nr.get() {
                         continue;
@@ -325,13 +327,13 @@ pub trait BkeyVRead: BkeyV<Holds: BkeyVal<State = Validated>> {
                 have_missing_devs |= ca.is_some_and(|ca| !ca.is_online());
 
                 if ca.is_none_or(|ca| !ca.is_online()) {
-                    if !p.has_ec {
+                    if p.ec.is_none() {
                         continue;
                     }
                     p.do_ec_reconstruct = true;
                 }
 
-                if debug_params::force_reconstruct_read() && p.has_ec {
+                if debug_params::force_reconstruct_read() && p.ec.is_some() {
                     p.do_ec_reconstruct = true;
                 }
 

@@ -466,8 +466,8 @@ impl<'a> StripesRaise<'a> {
         let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code) else { return Ok(()) };
         let want = u32::from(opts.data_replicas).saturating_sub(1);
 
-        for d in kp.ptrs_decoded(fs).filter(|d| d.p.has_ec && u32::from(d.p.ec.redundancy()) < want) {
-            let idx = d.p.ec.idx();
+        for ec in kp.ptrs_decoded(fs).filter_map(|d| d.p.ec).filter(|ec| u32::from(ec.redundancy()) < want) {
+            let idx = ec.idx();
             if self.mixed.contains(&idx) {
                 continue;
             }

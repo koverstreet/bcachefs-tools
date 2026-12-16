@@ -241,8 +241,8 @@ pub(crate) fn extent_ptr_to_bp_pos(fs: &Fs, k: BkeySC<'_>, p: &ExtentPtrDecoded)
     }
 
     let mut ret = pos(dev, (p.ptr.offset() << shift) + u64::from(p.crc.offset));
-    if u32::from(p.ptr.dev()) == MEMBER_INVALID && p.has_ec {
-        ret.inode = BackpointerPos::ec_removed_dev(p.ec.idx(), p.ec.block().into());
+    if u32::from(p.ptr.dev()) == MEMBER_INVALID && let Some(ec) = p.ec {
+        ret.inode = BackpointerPos::ec_removed_dev(ec.idx(), ec.block().into());
     }
     ret
 }
@@ -264,8 +264,8 @@ pub fn extent_ptr_to_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, d: &De
         ..Default::default()
     };
     bp.v.set_reconcile_phys(bp_reconcile_phys(fs, level, dev, k));
-    bp.v.set_erasure_coded(d.p.has_ec);
-    bp.v.set_stripe_ptr(d.p.has_ec && dev == MEMBER_INVALID);
+    bp.v.set_erasure_coded(d.p.ec.is_some());
+    bp.v.set_stripe_ptr(d.p.ec.is_some() && dev == MEMBER_INVALID);
     bp
 }
 
