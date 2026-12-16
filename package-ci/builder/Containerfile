@@ -13,11 +13,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && echo root:1:65536 > /etc/subuid \
     && echo root:1:65536 > /etc/subgid
 
-# Chroots are kept a week in /root/.cache/sbuild, which the job mounts; an
-# Ubuntu suite's come from Ubuntu's archive, arm64's from its ports.
+# Each build makes its chroot: two can't share one being remade. An Ubuntu
+# suite's come from Ubuntu's archive, arm64's from its ports.
 COPY <<'EOF' /root/.config/sbuild/config.pl
 $chroot_mode = 'unshare';
-$unshare_mmdebstrap_keep_tarball = 1;
 $piuparts_require_success = 1;
 # sbuild's default for unshare mode, which any option given replaces
 $piuparts_opts = ['--distribution=%SBUILD_DISTRIBUTION', '--arch=%SBUILD_HOST_ARCH',

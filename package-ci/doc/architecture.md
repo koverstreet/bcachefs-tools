@@ -28,9 +28,8 @@ run in `builder/Containerfile`'s image, so a host needs only podman.
   `log`, `result/`.
 - https://apt.bcachefs.org/ci.html and ci-releases.html: the newest builds,
   linking to their logs.
-- The sbuild chroots: the `package-ci-sbuild` podman volume, remade weekly;
-  `podman volume rm package-ci-sbuild` remakes them now. `podman rmi
-  package-ci-builder` updates the image's packages.
+- The `package-ci-builder` image, on each host: `podman rmi
+  package-ci-builder` updates its packages. Each build makes a fresh chroot.
 - `journalctl -u bcachefs-package-ci`: the orchestrator's own log.
 
 ## Retrying

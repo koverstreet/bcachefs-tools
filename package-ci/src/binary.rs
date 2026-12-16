@@ -50,7 +50,7 @@ fn sbuild_args(Job { distro, arch }: Job) -> Result<Vec<String>> {
 }
 
 pub fn build(host: Option<&str>, job: Job, source: &Path, result: &Path) -> Result<()> {
-    builder::run(host, &["--privileged", "-v", "package-ci-sbuild:/root/.cache/sbuild"],
+    builder::run(host, &["--privileged"],
                  "binary", &sbuild_args(job)?,
                  Command::new("tar").arg("-c").arg("-C").arg(source).arg("."), result)
 }
