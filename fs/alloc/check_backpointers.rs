@@ -25,7 +25,8 @@ use core::ops::{ControlFlow, RangeInclusive};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointers_maybe_flush,
-    bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter};
+    bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
+    BucketSectors};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_data::{bkey_drop_device_and_update, kill_replica_if_checksum_bad};
 use crate::alloc::format::AllocV4;
@@ -390,39 +391,6 @@ pub fn check_bp_exists(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &
 // _empty, if there are none - for the walk of every extent and btree node
 // pointer that follows, which checks the pointers into those buckets.
 
-/// An alloc key's sector counts, or what its backpointers add up to.
-#[derive(Default, PartialEq)]
-struct BucketSectors {
-    dirty:  u32,
-    cached: u32,
-    stripe: u32,
-}
-
-impl BucketSectors {
-    fn of(a: &AllocV4) -> Self {
-        Self { dirty: a.dirty_sectors, cached: a.cached_sectors, stripe: a.stripe_sectors }
-    }
-
-    fn add(&mut self, bp: &Backpointer) {
-        let counter = match bp.data_type.get() {
-            DataType::btree | DataType::user    => &mut self.dirty,
-            DataType::cached                       => &mut self.cached,
-            DataType::stripe | DataType::parity => &mut self.stripe,
-            _ => return,
-        };
-        // as C's: u32s
-        *counter = counter.wrapping_add(bp.bucket_len);
-    }
-
-    fn any_over(&self, a: &Self) -> bool {
-        self.dirty > a.dirty || self.cached > a.cached || self.stripe > a.stripe
-    }
-
-    fn is_empty(&self) -> bool {
-        self.dirty.wrapping_add(self.stripe).wrapping_add(self.cached) == 0
-    }
-}
-
 /// If the backpointers are over, they're checked against what they point to, once
 /// (@checked_bad), and the attempt restarted; if off, the bucket goes in the
 /// bitmaps. Returns whether it did.
@@ -433,17 +401,9 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
 
     let fs = t.fs();
     let a = alloc_to_v4(alloc_k);
+    let want = BucketCounts::of(fs, &a);
 
-    // Stripe backpointers are zero length, so they never show up in the sector
-    // counts: count them against stripe_refcount, one per stripe referencing
-    // the bucket - from 1.40, when each stripe has its own. A parity bucket's
-    // only backpointers are the stripes', so its sector counts aren't checked
-    // at all.
-    let data_type = a.data_type();
-    let count_stripes = fs.version() >= MetadataVersion::inline_data_csum;
-    let check_sectors = data_type != DataType::parity;
-
-    if matches!(data_type, DataType::sb | DataType::journal) || (!check_sectors && !count_stripes) {
+    if want.sectors.is_none() && want.stripes.is_none() {
         return Ok(false);
     }
 
@@ -452,8 +412,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
     let before_bucket_gen = fs.version_upgrade_complete() <
         MetadataVersion::backpointer_bucket_gen;
 
-    let mut sectors = BucketSectors::default();
-    let mut nr_stripe_bps = 0u32;
+    let mut sums = BpSums::default();
     let mut nr_deletes = 0u32;
     let mut need_commit = false;
 
@@ -477,11 +436,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
         }
 
         if v.bucket_gen == a.generation {
-            // a stripe key's; level > 0 is a stripes btree node's
-            if count_stripes && v.level == 0 && v.btree_id.get() == Btree::stripes {
-                nr_stripe_bps += 1;
-            }
-            sectors.add(&v);
+            sums.add(bp);
         }
         Ok(ControlFlow::<()>::Continue(()))
     })?;
@@ -490,11 +445,12 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
         t.commit(None, CommitFlags::NO_ENOSPC)?;
     }
 
+    let BpSums { sectors, stripes: nr_stripe_bps, .. } = sums;
     let have = BucketSectors::of(&a);
-    let sectors_over = check_sectors && sectors.any_over(&have);
-    let sectors_mismatch = check_sectors && sectors != have;
-    let stripes_over = count_stripes && nr_stripe_bps > a.stripe_refcount;
-    let stripes_mismatch = count_stripes && nr_stripe_bps != a.stripe_refcount;
+    let sectors_over = want.sectors.is_some_and(|s| sectors.any_over(&s));
+    let sectors_mismatch = want.sectors.is_some_and(|s| sectors != s);
+    let stripes_over = want.stripes.is_some_and(|n| nr_stripe_bps > n);
+    let stripes_mismatch = want.stripes.is_some_and(|n| nr_stripe_bps != n);
 
     if sectors_over || stripes_over {
         if *checked_bad != alloc_k.k.p {
@@ -552,7 +508,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'
     }
 
     ca.bucket_backpointer_mismatch.set(&ca, alloc_k.k.p.offset)?;
-    if sectors.is_empty() && nr_stripe_bps == 0 {
+    if sectors.is_empty() && want.stripes.is_none_or(|_| nr_stripe_bps == 0) {
         ca.bucket_backpointer_empty.set(&ca, alloc_k.k.p.offset)?;
     }
     Ok(true)
@@ -581,18 +537,19 @@ fn bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: &Dev, bucket: u64, mu
     })
 }
 
-/// Schedules check_extents_to_backpointers - ratelimited from copygc, until 1/128
-/// of the device's buckets are short.
 pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: &Dev, bucket: u64,
                                          copygc: bool, last_flushed: WbFlush<'_>)
     -> Result<(), BchError>
 {
-    let fs = ca.fs();
-
-    if !bucket_backpointer_mismatch(trans, ca, bucket, last_flushed)? {
-        return Ok(());
+    if bucket_backpointer_mismatch(trans, ca, bucket, last_flushed)? {
+        schedule_backpointers_repair(ca, bucket, copygc);
     }
+    Ok(())
+}
 
+/// For @bucket, marked short: check_extents_to_backpointers - ratelimited from
+/// copygc, until 1/128 of the device's buckets are short.
+pub(crate) fn schedule_backpointers_repair(ca: &Dev, bucket: u64, copygc: bool) {
     let nr = ca.bucket_backpointer_mismatch.nr();
     let allowed = if copygc { ca.mi.get().nbuckets >> 7 } else { 0 };
 
@@ -606,10 +563,8 @@ pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: 
         RunRecoveryPassFlags::empty()
     };
     // as C's: the message says whether it's scheduled
-    let _ = passes::run_explicit(fs, &mut buf,
+    let _ = passes::run_explicit(ca.fs(), &mut buf,
                                  RecoveryPass::check_extents_to_backpointers, flags);
-
-    Ok(())
 }
 
 struct ExtentsToBpState {

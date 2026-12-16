@@ -20,6 +20,8 @@
 //! - the key type, and an extent pointer's backpointer: extent_ptr_to_bp()
 //! - inserting and deleting them, from the triggers: bucket_backpointer_mod()
 //! - what one points to, checked that it points back: backpointer_get_key()
+//! - a range's backpointers walked to their extents, once checked that
+//!   they're all there: BpExtents
 //! - walking a bucket's backpointers in the order of what they point to:
 //!   BpScanIter
 //!
@@ -31,14 +33,31 @@
 //! deletes one commits inside the caller's attempt - and get_key() returns
 //! None for it - as looping on a restart wouldn't see the deletion without
 //! another flush: the caller moves on to the next backpointer.
+//!
+//! And a walk can miss one not flushed yet: a new extent's. Nothing it looks
+//! up fails, so it has to know what to expect. BpExtents is a range and the
+//! key that owns it - an alloc key for a bucket's, a stripe for a block's -
+//! which says what the range's backpointers add up to. Its walk sums those
+//! that resolve, and checks the sum against the owner as it is after: what
+//! leaves the range meanwhile only makes it over. Short, the write buffer is
+//! flushed and the range walked again - the body can see an extent twice;
+//! still short, backpointers are missing: reported, a bucket marked for
+//! check_extents_to_backpointers as its audit would, and the repair
+//! scheduled (BpCoverage::Short). A backpointer that resolves to nothing
+//! isn't summed, so a stale one can't hide a missing one. A walk the body
+//! stops isn't checked.
 
 use core::ops::{ControlFlow, RangeInclusive};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeyI, BkeyOps, BkeyS, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::alloc::background::alloc_to_v4;
+use crate::alloc::capacity::DiskReserved;
+use crate::alloc::check_backpointers::schedule_backpointers_repair;
+use crate::alloc::format::AllocV4;
 use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, BtreeNodeRef, BtreeTrans,
-    CommitFlags, TransAttempt, UpdateTriggerFlags};
+    CommitFlags, CommitOpts, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbFlush;
 use crate::data::ec::format::Stripe;
@@ -49,7 +68,7 @@ use crate::data::reconcile::trigger::BkeyVReconcile;
 use crate::data_structures::sort::heapsort_by;
 use crate::debug::params as debug_params;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BTREE_MAX_DEPTH, Backpointer, BackpointerFlags, BkeyType, Bpos, Btree,
+use crate::format::{BTREE_MAX_DEPTH, Backpointer, BackpointerFlags, BkeyType, Bpos, Btree, DataType,
     Deleted, MetadataVersion};
 use crate::fs::{Dev, Fs};
 use crate::init::error::BkeyValidate;
@@ -507,6 +526,266 @@ pub(crate) fn backpointer_get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, 
     -> Result<Option<BtreeNodeRef>, BchError>
 {
     get_node(t, bp, iter, Some(last_flushed), true)
+}
+
+/// None for a backpointer whose target is gone - or in a stripe's block, a
+/// btree node's.
+pub type Extent<'k, 'a> = Option<(&'k BtreeIter<'a>, BkeySC<'k>)>;
+
+/// An alloc key's sector counts, or what its backpointers add up to.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct BucketSectors {
+    pub(super) dirty:  u32,
+    pub(super) cached: u32,
+    pub(super) stripe: u32,
+}
+
+impl BucketSectors {
+    pub(super) fn of(a: &AllocV4) -> Self {
+        Self { dirty: a.dirty_sectors, cached: a.cached_sectors, stripe: a.stripe_sectors }
+    }
+
+    fn add(&mut self, bp: &Backpointer) {
+        let counter = match bp.data_type.get() {
+            DataType::btree | DataType::user    => &mut self.dirty,
+            DataType::cached                       => &mut self.cached,
+            DataType::stripe | DataType::parity => &mut self.stripe,
+            _ => return,
+        };
+        // as C's: u32s
+        *counter = counter.wrapping_add(bp.bucket_len);
+    }
+
+    pub(super) fn any_over(&self, a: &Self) -> bool {
+        self.dirty > a.dirty || self.cached > a.cached || self.stripe > a.stripe
+    }
+
+    fn any_under(&self, a: &Self) -> bool {
+        self.dirty < a.dirty || self.cached < a.cached || self.stripe < a.stripe
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.dirty.wrapping_add(self.stripe).wrapping_add(self.cached) == 0
+    }
+}
+
+/// What a bucket's backpointers add up to: sectors, and stripe keys' - zero
+/// length, counted against stripe_refcount.
+#[derive(Default)]
+pub(super) struct BpSums {
+    pub(super) sectors: BucketSectors,
+    pub(super) stripes: u32,
+    last:               Option<Bpos>,
+}
+
+impl BpSums {
+    /// Once per position: a walk retries a backpointer on restart.
+    pub(super) fn add(&mut self, bp: BkeySC<'_, Backpointer>) {
+        if self.last >= Some(bp.k.p) {
+            return;
+        }
+        self.last = Some(bp.k.p);
+
+        let v = bp.v();
+        if v.level == 0 && v.btree_id.get() == Btree::stripes {
+            self.stripes += 1;
+        }
+        self.sectors.add(v);
+    }
+}
+
+/// What a bucket's backpointers are checked against. Stripe backpointers are
+/// zero length, so they never show up in the sector counts: they're counted
+/// against stripe_refcount, one per stripe referencing the bucket - from 1.40,
+/// when each stripe has its own. A parity bucket's only backpointers are the
+/// stripes', so its sector counts aren't checked at all; nor anything of an sb
+/// or journal bucket's.
+pub(super) struct BucketCounts {
+    pub(super) sectors: Option<BucketSectors>,
+    pub(super) stripes: Option<u32>,
+}
+
+impl BucketCounts {
+    pub(super) fn of(fs: &Fs, a: &AllocV4) -> Self {
+        let checked = !matches!(a.data_type(), DataType::sb | DataType::journal);
+        Self {
+            sectors: (checked && a.data_type() != DataType::parity).then(|| BucketSectors::of(a)),
+            stripes: (checked && fs.version() >= MetadataVersion::inline_data_csum).then_some(a.stripe_refcount),
+        }
+    }
+
+    fn short(&self, sums: &BpSums) -> bool {
+        self.sectors.is_some_and(|have| sums.sectors.any_under(&have)) ||
+            self.stripes.is_some_and(|have| sums.stripes < have)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BpCoverage {
+    Complete,
+    Short,
+}
+
+#[derive(Clone, Copy)]
+pub enum BpOwner {
+    Bucket { pos: Bpos, copygc: bool },
+    StripeBlock { idx: u64, block: u32 },
+}
+
+pub struct BpExtents {
+    pub btree:      Btree,
+    pub range:      RangeInclusive<Bpos>,
+    /// Backpointers of other bucket generations skipped
+    pub generation: Option<u8>,
+    pub owner:      BpOwner,
+}
+
+impl BpExtents {
+    pub fn bucket(ca: &Dev, bucket: u64, generation: Option<u8>, copygc: bool) -> Self {
+        let pos = pos(ca.dev_idx.into(), bucket);
+        Self {
+            btree: Btree::backpointers,
+            range: BackpointerPos::bucket_range(ca, pos),
+            generation,
+            owner: BpOwner::Bucket { pos, copygc },
+        }
+    }
+
+    fn short(&self, t: &TransAttempt<'_, '_>, sums: &BpSums) -> Result<bool, BchError> {
+        match self.owner {
+            BpOwner::Bucket { pos, .. } => {
+                let mut iter = BtreeIter::new(t, Btree::alloc, pos, BtreeIterFlags::empty());
+                let a = alloc_to_v4(iter.peek_slot(t)?.expect("a slot always has a key"));
+
+                Ok(self.generation.is_none_or(|g| g == a.generation) && BucketCounts::of(t.fs(), &a).short(sums))
+            }
+            BpOwner::StripeBlock { idx, block } => {
+                let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::empty());
+                let want = iter.peek_slot(t)?.and_then(|k| k.arm::<Stripe>())
+                    .and_then(|s| s.v().blockcounts().map(|c| u64::from(c[block as usize].get())));
+                Ok(want.is_some_and(|want| u64::from(sums.sectors.stripe) < want))
+            }
+        }
+    }
+
+    /// The flushes wait on other threads' updates, which may need our locks.
+    fn flush(&self, trans: &BtreeTrans<'_>) -> Result<(), BchError> {
+        trans.unlock();
+        if let BpOwner::Bucket { .. } = self.owner {
+            trans.fs().btree_interior_updates_flush();
+        }
+        trans.write_buffer_flush_sync()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn missing(&self, fs: &Fs, sums: &BpSums) -> Result<(), BchError> {
+        match self.owner {
+            BpOwner::Bucket { pos, copygc } => {
+                let Some(ca) = fs.dev_get(pos.inode as u32) else { return Ok(()) };
+                ca.bucket_backpointer_mismatch.set(&ca, pos.offset)?;
+                schedule_backpointers_repair(&ca, pos.offset, copygc);
+            }
+            BpOwner::StripeBlock { idx, block } => {
+                let mut msg = crate::ratelimit!(fs.log()).msg();
+                prt!(&mut msg, "missing backpointers in stripe {idx} block {block}: \
+                                {} sectors found, short of its count\n", sums.sectors.stripe);
+                let _ = passes::run_explicit(fs, &mut msg, RecoveryPass::check_extents_to_backpointers,
+                                             RunRecoveryPassFlags::ratelimit);
+            }
+        }
+        Ok(())
+    }
+
+    /// @f on backpointer @bp_k and what it points to, looked up with @flags,
+    /// counted into @sums if it's there; @skip for one not walked.
+    fn bp_extent<'k, 't, R>(&self, t: &'k TransAttempt<'_, 't>, bp_k: BkeySC<'k>, sums: &mut BpSums,
+                            flags: BtreeIterFlags, mut last_flushed: WbFlush<'_>, skip: R,
+                            f: impl for<'a, 'j, 'e> FnOnce(&'j TransAttempt<'a, 't>, BkeySC<'j, Backpointer>,
+                                                          Extent<'e, 'a>) -> Result<R, BchError>)
+        -> Result<R, BchError>
+    {
+        let Some(bp) = BkeyI::<Backpointer>::from_key(bp_k)
+            .filter(|bp| self.generation.is_none_or(|g| g == bp.v.bucket_gen)) else {
+            return Ok(skip);
+        };
+        let bp = BkeySC::<Backpointer>::from(&bp);
+
+        if let BpOwner::StripeBlock { .. } = self.owner {
+            if bp.v().target().btree == Btree::stripes {
+                return Ok(skip);
+            }
+            if bp.v().level != 0 {
+                return f(t, bp, None);
+            }
+        }
+
+        last_flushed.inc();
+        let mut iter = BtreeIter::uninit(t.trans());
+        let k = backpointer_get_key(t, bp, &mut iter, flags, last_flushed)?;
+        if k.is_some() {
+            sums.add(bp);
+        }
+        f(t, bp, k)
+    }
+
+    /// @walk returns whether its body stopped it.
+    fn checked(&self, trans: &BtreeTrans<'_>, mut walk: impl FnMut(&mut BpSums) -> Result<bool, BchError>)
+        -> Result<BpCoverage, BchError>
+    {
+        let mut flushed = false;
+        loop {
+            let mut sums = BpSums::default();
+            let stopped = walk(&mut sums)?;
+            if stopped || !trans.lockrestart_do(|t| self.short(t, &sums))? {
+                return Ok(BpCoverage::Complete);
+            }
+            if flushed {
+                self.missing(trans.fs(), &sums)?;
+                return Ok(BpCoverage::Short);
+            }
+            self.flush(trans)?;
+            flushed = true;
+        }
+    }
+
+    pub fn for_each<'t, F>(&self, trans: &'t BtreeTrans<'t>, flags: BtreeIterFlags,
+                           mut last_flushed: WbFlush<'_>, mut f: F) -> Result<BpCoverage, BchError>
+    where
+        F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
+               -> Result<ControlFlow<()>, BchError>,
+    {
+        self.checked(trans, |sums| {
+            BtreeIter::new(trans, self.btree, *self.range.start(), BtreeIterFlags::empty())
+                .for_each_max(trans, *self.range.end(), |t, _, bp_k| {
+                    let next = ControlFlow::Continue(());
+                    Ok(self.bp_extent(t, bp_k, sums, flags, last_flushed.reborrow(), next, &mut f)?
+                        .map_break(|()| true))
+                })
+        })
+    }
+
+    /// @res put before each.
+    pub fn for_each_commit<'t, F>(&self, trans: &'t BtreeTrans<'t>, flags: BtreeIterFlags,
+                                  mut last_flushed: WbFlush<'_>, res: Option<&DiskReserved>,
+                                  opts: CommitOpts, mut f: F) -> Result<(), BchError>
+    where
+        F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
+               -> Result<(), BchError>,
+    {
+        let fs = trans.fs();
+        self.checked(trans, |sums| {
+            BtreeIter::new(trans, self.btree, *self.range.start(), BtreeIterFlags::empty())
+                .for_each_max_commit(trans, *self.range.end(), BtreeIterFlags::empty(), res, opts, |t, _, bp_k| {
+                    if let Some(res) = res {
+                        res.put(fs);
+                    }
+                    self.bp_extent(t, bp_k, sums, flags, last_flushed.reborrow(), (), &mut f)
+                })?;
+            Ok(false)
+        })?;
+        Ok(())
+    }
 }
 
 // ── Backpointers in the order of what they point to ──────────────────────

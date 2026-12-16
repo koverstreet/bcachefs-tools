@@ -17,7 +17,7 @@
 //! write, and runs attempts of its own.
 
 use crate::fs::{Dev, Fs};
-use crate::alloc::backpointers::BackpointerPos;
+use crate::alloc::backpointers::{BackpointerPos, Extent};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, Watermark};
 use crate::os::kernel::WRITE;
@@ -46,8 +46,7 @@ use crate::data::ec::open::OpenStripe;
 use crate::data::ec::stripe_new::{discard_held, release_held, StripeNew};
 use crate::data::ec::stripe_new_blocks::{new_stripe_alloc_buckets, stripe_idx_alloc};
 use crate::data::ec::stripe_new_reuse::{init_new_stripe_from_old, OldBuf, Reuse};
-use crate::data::ec::update::{block_for_each_extent, block_for_each_extent_nocommit, block_for_each_extent_norestart,
-                              Extent};
+use crate::data::ec::update::{block_extents, block_for_each_extent_norestart};
 use crate::data::moving::{BucketMoves, Moving, MovingShared};
 use crate::data::moving_update;
 use crate::data::move_data::evacuate_ptrs;
@@ -108,7 +107,8 @@ pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated
     let fs = trans.fs();
 
     for block in blocks.iter_ones().map(|i| i as u32) {
-        let ret = block_for_each_extent(trans, s, block, None, CommitFlags::NO_ENOSPC.into(), |t, bp, ext| {
+        let ret = block_extents(fs, s, block).for_each_commit(trans, BtreeIterFlags::INTENT, WbMaybeFlush::new().borrow(),
+                                                              None, CommitFlags::NO_ENOSPC.into(), |t, bp, ext| {
             // reflink extents name no inode to record against
             let Some((_, k)) = ext else { return Ok(()) };
             if bp.v().target().btree != Btree::extents {
@@ -185,8 +185,9 @@ fn drop_block_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, 
     let res = DiskReservation::new(trans.fs());
     let idx = s.k.p.offset;
 
-    block_for_each_extent(trans, s, block, Some(&res), CommitFlags::NO_ENOSPC.into(),
-                          |t, bp, ext| drop_block_extent(t, idx, block, bp, ext))
+    block_extents(trans.fs(), s, block)
+        .for_each_commit(trans, BtreeIterFlags::INTENT, WbMaybeFlush::new().borrow(), Some(&res),
+                         CommitFlags::NO_ENOSPC.into(), |t, bp, ext| drop_block_extent(t, idx, block, bp, ext))
 }
 
 /// What a round of a repair came to.
@@ -298,6 +299,29 @@ fn live_sectors(s: BkeySC<'_, Stripe<Validated>>) -> u64 {
     s.v().blockcounts().map_or(0, |c| c.iter().take(s.v().nr_data() as usize).map(|n| u64::from(n.get())).sum())
 }
 
+fn evacuate_block_extent(r: &RepairRound<'_, '_>, t: &TransAttempt<'_, '_>, idx: u64, block: u32,
+                         ext: Extent<'_, '_>, parks: &mut Option<BchError>) -> Result<(), BchError> {
+    let Some((iter, k)) = ext else { return Ok(()) };
+    let opts = get_io_opts(t, None, k)?;
+    let mut d = DataUpdateOpts { read_dev: u32::MAX, ..::pin_init::zeroed() };
+    // the copies killed free nothing till the stripe's rebuilt
+    d.bits.set_reserve_killed(true);
+    if !evacuate_ptrs(t, k, &opts, &mut d, |p| p.has_ec && p.ec.idx() == idx && u32::from(p.ec.block()) == block)? {
+        return Ok(());
+    }
+
+    let ret = moving_update::move_extent(r.moving, None, t, Some(r.moves), iter, k, &opts, &d, None);
+    t.restarts_handled();
+    match ret {
+        Err(e) if move_err_parks(e) => {
+            parks.get_or_insert(e);
+            Ok(())
+        }
+        Err(e) if e.matches(Errcode::data_update_fail) || e.matches(Errcode::nocow_lock_blocked) => Ok(()),
+        r => r,
+    }
+}
+
 /// Block @block's extents' moves issued, each killing its pointer to the
 /// block: an error that failed one for want of space or devices kept in
 /// @parks.
@@ -305,27 +329,12 @@ fn evacuate_block(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Validated>>, blo
                   parks: &mut Option<BchError>) -> Result<(), BchError> {
     let idx = s.k.p.offset;
 
-    block_for_each_extent_nocommit(r.trans, s, block, |t, _, ext| {
-        let Some((iter, k)) = ext else { return Ok(()) };
-        let opts = get_io_opts(t, None, k)?;
-        let mut d = DataUpdateOpts { read_dev: u32::MAX, ..::pin_init::zeroed() };
-        // the copies killed free nothing till the stripe's rebuilt
-        d.bits.set_reserve_killed(true);
-        if !evacuate_ptrs(t, k, &opts, &mut d, |p| p.has_ec && p.ec.idx() == idx && u32::from(p.ec.block()) == block)? {
-            return Ok(());
-        }
-
-        let ret = moving_update::move_extent(r.moving, None, t, Some(r.moves), iter, k, &opts, &d, None);
-        t.restarts_handled();
-        match ret {
-            Err(e) if move_err_parks(e) => {
-                parks.get_or_insert(e);
-                Ok(())
-            }
-            Err(e) if e.matches(Errcode::data_update_fail) || e.matches(Errcode::nocow_lock_blocked) => Ok(()),
-            r => r,
-        }
-    })
+    block_extents(r.trans.fs(), s, block).for_each(r.trans, BtreeIterFlags::INTENT, WbMaybeFlush::new().borrow(),
+                                                   |t, _, ext| {
+        evacuate_block_extent(r, t, idx, block, ext, parks)?;
+        Ok(ControlFlow::Continue(()))
+    })?;
+    Ok(())
 }
 
 /// Too few devices to rebuild @s at its width: evacuate @need_evacuate of its

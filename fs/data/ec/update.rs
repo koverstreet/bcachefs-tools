@@ -10,7 +10,8 @@
 //! a time, committing after each extent: a block's extents won't fit in one
 //! transaction.
 
-use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos}, capacity::{DiskReservation, DiskReserved}};
+use crate::alloc::{backpointers::{backpointer_get_key, BackpointerPos, BpExtents, BpOwner, Extent},
+                   capacity::DiskReservation};
 use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
 use sum_refinements::Form;
 use crate::util::{vstructs::{Unvalidated, Validated}, Join, Printbuf, ToText};
@@ -32,21 +33,31 @@ use crate::debug::trace::{events, TraceEvent};
 use crate::sb::errors::FsckFlags;
 use crate::{message, fs_inconsistent, fsck_err_flags, prt};
 use core::mem::size_of;
-use core::ops::{ControlFlow, RangeInclusive};
-use crate::format::{Bpos, Btree, BkeyType, Backpointer};
+use core::ops::ControlFlow;
+use crate::format::{Btree, BkeyType, Backpointer};
 
-/// None for a backpointer that resolves to none, gone or a btree node.
-pub(crate) type Extent<'k, 'a> = Option<(&'k BtreeIter<'a>, BkeySC<'k>)>;
-
-fn block_bps(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> (Btree, RangeInclusive<Bpos>) {
+/// Block @block's extents: its bucket's backpointers, or those it was re-keyed
+/// on when its device went, against the sectors the stripe counts in it.
+pub(crate) fn block_extents(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: u32) -> BpExtents {
     let ptr = &s.v().block_ptrs()[block as usize];
+    let owner = BpOwner::StripeBlock { idx: s.k.p.offset, block };
 
     // dev_bkey_tryget()'s error scheduling a repair is dropped, as C's
     match fs.dev_bkey_tryget(s.into(), ptr.dev().into()).unwrap_or(None) {
-        Some(ca) => (Btree::backpointers, BackpointerPos::bucket_range(&ca, ca.ptr_bucket_pos(ptr))),
+        Some(ca) => BpExtents {
+            btree:      Btree::backpointers,
+            range:      BackpointerPos::bucket_range(&ca, ca.ptr_bucket_pos(ptr)),
+            generation: Some(ptr.generation()),
+            owner,
+        },
         None => {
             let dev = BackpointerPos::ec_removed_dev(s.k.p.offset, block);
-            (Btree::stripe_backpointers, pos(dev, 0)..=pos(dev, u64::MAX))
+            BpExtents {
+                btree:      Btree::stripe_backpointers,
+                range:      pos(dev, 0)..=pos(dev, u64::MAX),
+                generation: None,
+                owner,
+            }
         }
     }
 }
@@ -73,43 +84,7 @@ fn block_bp<'k, 't, R>(t: &'k TransAttempt<'_, 't>, bp_k: BkeySC<'k>, flags: Btr
     f(t, bp, k).map(Some)
 }
 
-/// A commit after each, and @res put before each.
-pub(crate) fn block_for_each_extent<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>, block: u32,
-                                res: Option<&DiskReserved>, flags: CommitOpts, mut f: F)
-    -> Result<(), BchError>
-where
-    F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>) -> Result<(), BchError>,
-{
-    let fs = trans.fs();
-    let (btree, range) = block_bps(fs, s, block);
-    let mut last_flushed = WbMaybeFlush::new();
-
-    BtreeIter::new(trans, btree, *range.start(), BtreeIterFlags::empty())
-        .for_each_max_commit(trans, *range.end(), BtreeIterFlags::empty(), res, flags, |t, _, bp_k| {
-            if let Some(res) = res {
-                res.put(fs);
-            }
-            block_bp(t, bp_k, BtreeIterFlags::INTENT, last_flushed.borrow(), &mut f).map(|_| ())
-        })
-}
-
-/// block_for_each_extent(), an attempt each and no commit: for @f's that
-/// unlock, as a move does to issue its read.
-pub(crate) fn block_for_each_extent_nocommit<'t, F>(trans: &'t BtreeTrans<'t>, s: BkeySC<'_, Stripe<Validated>>,
-                                                    block: u32, mut f: F) -> Result<(), BchError>
-where
-    F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>) -> Result<(), BchError>,
-{
-    let (btree, range) = block_bps(trans.fs(), s, block);
-    let mut last_flushed = WbMaybeFlush::new();
-
-    BtreeIter::new(trans, btree, *range.start(), BtreeIterFlags::empty())
-        .for_each_max(trans, *range.end(), |t, _, bp_k| {
-            block_bp(t, bp_k, BtreeIterFlags::INTENT, last_flushed.borrow(), &mut f).map(|_| ())
-        })
-}
-
-/// block_for_each_extent(), read only, in attempt @t: until @f breaks.
+/// Block @block's extents, read only, in attempt @t: until @f breaks.
 pub(crate) fn block_for_each_extent_norestart<'t, F>(t: &TransAttempt<'_, 't>, s: BkeySC<'_, Stripe<Validated>>,
                                                      block: u32, mut last_flushed: WbFlush<'_>, mut f: F)
     -> Result<(), BchError>
@@ -117,10 +92,10 @@ where
     F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
            -> Result<ControlFlow<()>, BchError>,
 {
-    let (btree, range) = block_bps(t.fs(), s, block);
+    let e = block_extents(t.fs(), s, block);
 
-    BtreeIter::new(t, btree, *range.start(), BtreeIterFlags::empty())
-        .for_each_max_norestart(t, *range.end(), |_, bp_k| {
+    BtreeIter::new(t, e.btree, *e.range.start(), BtreeIterFlags::empty())
+        .for_each_max_norestart(t, *e.range.end(), |_, bp_k| {
             Ok(block_bp(t, bp_k, BtreeIterFlags::empty(), last_flushed.reborrow(), &mut f)?
                 .unwrap_or(ControlFlow::Continue(())))
         })?;
@@ -269,9 +244,10 @@ fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, 
     let mut u = BlockUpdate { old, new, stats: EnumArray::default() };
     let res = DiskReservation::new(fs);
 
-    block_for_each_extent(trans, old.stripe(), old.idx().into(), Some(&res),
-                          CommitOpts::new().watermark(watermark).flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC),
-                          |t, bp, ext| stripe_update_extent(t, &mut u, bp, ext))?;
+    block_extents(fs, old.stripe(), old.idx().into())
+        .for_each_commit(trans, BtreeIterFlags::INTENT, WbMaybeFlush::new().borrow(), Some(&res),
+                         CommitOpts::new().watermark(watermark).flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC),
+                         |t, bp, ext| stripe_update_extent(t, &mut u, bp, ext))?;
 
     fs.event_inc_trace(events::stripe_update_bucket, |out| {
         prt!(out, "Updating block {}\n{}\n", new.idx(), new.stripe().to_text(fs));
