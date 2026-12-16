@@ -160,6 +160,10 @@ impl Entry {
     pub(crate) fn validate(&self, dev_ok: impl Fn(u8) -> bool, err: &mut Printbuf) -> Result<(), BchError> {
         SbEntry::from(self).validate(dev_ok, err)
     }
+
+    pub(crate) fn accounting_pos(&self, data_type: DataType) -> DiskAccountingPos {
+        replicas_acct(data_type, self.nr_required, &self.devs)
+    }
 }
 
 fn entry_head(data_type: DataType, nr_required: u8, devs: &[u8]) -> Head<Entry> {
@@ -215,10 +219,6 @@ pub(crate) fn try_replicas_acct(data_type: DataType, nr_required: u8, devs: &[u8
     DiskAccountingPos::from_arm_tailed(entry_head(data_type, nr_required, devs), devs).ok()
 }
 
-pub(crate) fn entry_acct(e: &Entry, data_type: DataType) -> DiskAccountingPos {
-    replicas_acct(data_type, e.nr_required, &e.devs)
-}
-
 pub(crate) struct DevlistEntry(ReplicasPadded);
 
 impl DevlistEntry {
@@ -247,10 +247,6 @@ impl core::ops::Deref for DevlistEntry {
     fn deref(&self) -> &Entry {
         &self.0
     }
-}
-
-pub(crate) fn bkey_replicas_acct(fs: &Fs, k: BkeySC<'_>, data_type: DataType) -> DiskAccountingPos {
-    entry_acct(&bkey_to_replicas(fs, k), data_type)
 }
 
 impl<S: SbState> Sb<S> {
@@ -494,8 +490,7 @@ impl ReplicasCpu {
         Eytzinger0::<usize>::new(self.len()).insert_last(self, Self::cmp_slots, Self::swap)
     }
 
-    /// Whether any were dropped.
-    fn retain(&mut self, mut keep: impl FnMut(&Entry, &mut Slot) -> bool) -> bool {
+    fn retain(&mut self, mut keep: impl FnMut(&Entry, &mut Slot) -> bool) {
         let mut dst = 0;
         for i in 0..self.len() {
             if keep(self.entries.slot(i), &mut self.slots[i]) {
@@ -505,13 +500,12 @@ impl ReplicasCpu {
             }
         }
 
-        let changed = dst != self.len();
-        if changed {
+        if dst != self.len() {
             self.entries.truncate(dst);
             self.slots.truncate(dst);
+            self.unwritten = true;
             self.sort();
         }
-        changed
     }
 
     fn remove(&mut self, i: usize) {
@@ -520,6 +514,7 @@ impl ReplicasCpu {
         self.slots.swap(i, last);
         self.entries.truncate(last);
         self.slots.truncate(last);
+        self.unwritten = true;
         self.sort();
     }
 
@@ -551,10 +546,14 @@ impl ReplicasCpu {
         true
     }
 
-    fn write_sb(&mut self, fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
+    /// Whether it wrote: only if the table's ahead of the superblock.
+    fn write_sb(&mut self, fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<bool, BchError> {
+        if !self.unwritten {
+            return Ok(false);
+        }
         fs.ensure(self.to_sb(&mut fs.sb_resize(sb)), Errcode::ENOSPC_sb_replicas)?;
         self.unwritten = false;
-        Ok(())
+        Ok(true)
     }
 
     fn validate<S: SbState>(&self, sb: &Sb<S>, err: &mut Printbuf) -> Result<(), BchError> {
@@ -662,19 +661,19 @@ impl Fs {
         self.replicas_obsolete(e.data_type.get()) || e.devs.is_empty() || self.replicas.read().find(e).is_some()
     }
 
-    /// @edit returns whether the superblock's out of date.
-    fn replicas_edit(&self, edit: impl FnOnce(&mut ReplicasCpu) -> Result<bool, BchError>)
+    /// @write_super, if @edit leaves the superblock behind the table.
+    fn replicas_edit(&self, write_super: fn(&Fs, &mut SbLockGuard<'_>), edit: impl FnOnce(&mut ReplicasCpu))
         -> Result<(), BchError>
     {
         let mut sb = self.sb_lock();
-        {
+        let written = {
             let mut r = self.replicas.write();
-            if !edit(&mut r)? {
-                return Ok(());
-            }
-            r.write_sb(self, &mut sb)?;
+            edit(&mut r);
+            r.write_sb(self, &mut sb)?
+        };
+        if written {
+            write_super(self, &mut sb);
         }
-        self.write_super_replicas(&mut sb);
         Ok(())
     }
 
@@ -684,22 +683,19 @@ impl Fs {
         verify_entry(e);
 
         let mut sb = self.sb_lock();
-        let dirty = {
+        let written = {
             let mut r = self.replicas.write();
             let i = r.add(e);
-            let dirty = r.unwritten;
-            if dirty {
-                r.write_sb(self, &mut sb)?;
-            }
+            let written = r.write_sb(self, &mut sb)?;
             /*
              * After the write, so a failed one leaves no refs to put; under
              * the write lock it was added under: at no refs, the last put of
              * a ref another journal write took meanwhile would kill it
              */
             r.slots[i].refs.fetch_add(refs, Ordering::Relaxed);
-            dirty
+            written
         };
-        if dirty {
+        if written {
             self.write_super_replicas(&mut sb);
         }
         Ok(())
@@ -761,7 +757,7 @@ impl Fs {
         if likely(!self.replicas.read().slots.iter().any(|s| s.durable_dead_at(durable).is_some())) {
             return;
         }
-        if let Err(e) = self.replicas_edit(|r| Ok(r.retain(|_, s| !s.dead(durable)))) {
+        if let Err(e) = self.replicas_edit(Fs::write_super_replicas, |r| r.retain(|_, s| !s.dead(durable))) {
             warn(self, format_args!("error writing the superblock without dead replicas entries: {e}"));
         }
     }
@@ -779,13 +775,7 @@ impl Fs {
         if likely(!self.replicas.read().unwritten) {
             return Ok(());
         }
-        if write_super {
-            return self.replicas_edit(|r| Ok(r.unwritten));
-        }
-
-        let mut sb = self.sb_lock();
-        let mut r = self.replicas.write();
-        if r.unwritten { r.write_sb(self, &mut sb) } else { Ok(()) }
+        self.replicas_edit(if write_super { Fs::write_super_replicas } else { |_, _| {} }, |_| {})
     }
 
     fn refcounted(e: &Entry) -> bool {
@@ -829,45 +819,36 @@ impl Fs {
         }
 
         let kill = |r: &mut ReplicasCpu| {
-            let i = r.find(e).filter(|&i| r.slots[i].refs.load(Ordering::Relaxed) == 0);
-            Ok(i.map(|i| r.remove(i)).is_some())
+            if let Some(i) = r.find(e).filter(|&i| r.slots[i].refs.load(Ordering::Relaxed) == 0) {
+                r.remove(i);
+            }
         };
-        if let Err(err) = self.replicas_edit(kill) {
+        if let Err(err) = self.replicas_edit(Fs::write_super_replicas, kill) {
             warn(self, format_args!("error writing the superblock without replicas entry {e}: {err}"));
         }
     }
 
     pub fn replicas_gc_reffed(&self) -> Result<(), BchError> {
-        let mut sb = self.sb_lock();
-        let dirty = {
-            let mut r = self.replicas.write();
-            let changed = r.retain(|e, s| e.data_type != DataType::journal ||
-                                             s.refs.load(Ordering::Relaxed) != 0);
-            if changed {
-                r.write_sb(self, &mut sb)?;
-            }
-            changed
-        };
-        if dirty {
-            self.write_super(&mut sb);
-        }
-        Ok(())
+        self.replicas_edit(Fs::write_super, |r| {
+            r.retain(|e, s| e.data_type != DataType::journal || s.refs.load(Ordering::Relaxed) != 0)
+        })
     }
 
     pub fn replicas_gc_accounted(&self) -> Result<(), BchError> {
         accounting_mem::mem_gc(self);
 
         let mut sb = self.sb_lock();
-        {
+        let written = {
             let mark = self.mark_lock().write();
             let mut r = self.replicas.write();
-
             r.retain(|e, s| e.data_type == DataType::journal ||
                      s.taken.get() != Bversion::default() ||
                      accounting_mem::has_replicas(self, &mark, e));
-            r.write_sb(self, &mut sb)?;
+            r.write_sb(self, &mut sb)?
+        };
+        if written {
+            self.write_super(&mut sb);
         }
-        self.write_super(&mut sb);
         Ok(())
     }
 
@@ -877,15 +858,13 @@ impl Fs {
 
         self.replicas.read().entries()
             .filter(|e| !self.replicas_obsolete(e.data_type.get()))
-            .all(|e| {
-                let ok = can_read_with_devs(e, devs, flags, err.as_deref_mut());
-                if let (false, Some(err), Some(mark)) = (ok, err.as_deref_mut(), &mark) {
-                    if let Some(pos) = try_replicas_acct(e.data_type.get(), e.nr_required, &e.devs) {
-                        let v = accounting_mem::mem_read_locked(self, mark, &pos);
-                        write!(err, "  with {} sectors accounted to it\n", ReplicasCounters::from_slice(&v).sectors);
-                    }
+            .all(|e| can_read_with_devs(e, devs, flags, err.as_deref_mut()) || {
+                let pos = try_replicas_acct(e.data_type.get(), e.nr_required, &e.devs);
+                if let (Some(err), Some(mark), Some(pos)) = (err.as_deref_mut(), &mark, pos) {
+                    let v = accounting_mem::mem_read_locked(self, mark, &pos);
+                    write!(err, "  with {} sectors accounted to it\n", ReplicasCounters::from_slice(&v).sectors);
                 }
-                ok
+                false
             })
     }
 

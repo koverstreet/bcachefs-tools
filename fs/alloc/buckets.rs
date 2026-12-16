@@ -9,7 +9,7 @@ use crate::alloc::accounting::{self, mod_dev_cached_sectors};
 use crate::alloc::background::BUCKET_GC_GEN_MAX;
 use crate::alloc::backpointers::{bucket_backpointer_mod, extent_ptr_to_bp};
 use crate::alloc::format::AllocV4;
-use crate::alloc::replicas::{bkey_replicas_acct, entry_acct, replicas_acct};
+use crate::alloc::replicas::{bkey_to_replicas, replicas_acct};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitOpts, TransAttempt, UpdateTriggerFlags,
@@ -584,7 +584,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
         let n = &mut s.v_mut().blockcounts_mut().expect("a checksum type this version knows")[usize::from(block)];
         n.set((i64::from(n.get()) + sectors) as u16);
 
-        let acct = bkey_replicas_acct(fs, s.as_sc().into(), data_type);
+        let acct = bkey_to_replicas(fs, s.as_sc().into()).accounting_pos(data_type);
         t.update(&iter, s, UpdateTriggerFlags::empty())?;
         return accounting::add_at(t, &acct, &[sectors], false);
     }
@@ -606,7 +606,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, p: &ExtentPtrDeco
             let b = &mut m.block_sectors[usize::from(block)];
             *b = (i64::from(*b) + sectors) as u16;
 
-            entry_acct(&m.r, data_type)
+            m.r.accounting_pos(data_type)
         };
         accounting::add_at(t, &acct, &[sectors], true)?;
     }
