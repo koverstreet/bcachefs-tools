@@ -245,7 +245,7 @@ fn scrub_extent(m: &Moving<'_>, found: &Gather<Bad, waiter::Sync>, io_opts: &IoO
 /// The seqs of the flush entries in the scrub's window - back from the
 /// newest, as far as scrub_journal_max_rewind_secs - oldest first.
 fn flush_window(fs: &Fs, jk: &JournalKeys) -> Result<Vec<u64>, BchError> {
-    let flushes_of = || jk.entries().iter().filter(|i| !i.ignored() && !i.jset().no_flush());
+    let flushes_of = || jk.entries().kept(..).filter(|i| !i.jset().no_flush());
 
     /*
      * The window is measured back from the newest flush entry, so we need
@@ -279,7 +279,7 @@ fn scrub_range(m: &Moving<'_>, jk: &JournalKeys, start: u64, end: u64) -> Option
     let mut move_ret = Ok(());
 
     for jkey in jk.keys().iter() {
-        let Some(seq) = fs.journal_key_seq(jkey) else { continue };
+        let Some(seq) = jk.key_seq(jkey) else { continue };
         if seq <= start || seq > end {
             continue;
         }

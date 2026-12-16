@@ -169,8 +169,8 @@ pub struct JournalKeys {
     pub pre_sort: LockedBy<Vec<JournalKey>, (), NotRw<'static>>,
 
     /*
-     * What the journal read kept, by seq from journal_entries_base_seq: the
-     * keys'. Written only before the filesystem can go rw.
+     * What the journal read kept, by seq: the keys'. Written only before the
+     * filesystem can go rw.
      */
     pub(crate) entries: LockedBy<JournalEntries, (), NotRw<'static>>,
 
@@ -296,18 +296,16 @@ fn btree_cmp(at: &Blbpos, r: &JournalKey) -> Ordering {
     u32::from(r.level()).cmp(&at.level).then(at.btree.0.cmp(&r.btree_id().0))
 }
 
-impl Fs {
-    /// The seq of the journal entry @k was read from: None for a key inserted
-    /// since.
-    pub(crate) fn journal_key_seq(&self, k: &JournalKey) -> Option<u64> {
-        k.journal_pos().map(|pos| self.journal_entries_base_seq.get() + u64::from(pos.journal_seq_offset))
-    }
-}
-
 impl JournalKeys {
     /// The entry a key at @pos was read from: it lives as long as the keys.
     fn entry(&self, pos: JournalKeyJournalPos) -> &Replay {
         self.entries().at_offset(pos.journal_seq_offset).expect("a journal key's entry")
+    }
+
+    /// The seq of the journal entry @k was read from: None for a key inserted
+    /// since.
+    pub(crate) fn key_seq(&self, k: &JournalKey) -> Option<u64> {
+        k.journal_pos().map(|pos| self.entry(pos).seq())
     }
 
     /// Key @k: its own, or in the journal entry it was read from.
@@ -353,12 +351,12 @@ impl JournalKeys {
 
     /// Every entry the journal read kept, and its jset, ignored or not.
     pub fn all_replays(&self) -> impl Iterator<Item = (&JournalReplay, &Jset)> {
-        self.entries().iter().map(|i| (&**i, i.jset()))
+        self.entries().iter(..).map(|i| (&**i, i.jset()))
     }
 
     /// all_replays(), newest first.
     pub fn all_replays_rev(&self) -> impl Iterator<Item = (&JournalReplay, &Jset)> {
-        self.entries().iter_rev().map(|i| (&**i, i.jset()))
+        self.entries().iter_rev(..).map(|i| (&**i, i.jset()))
     }
 
     pub fn entries(&self) -> &JournalEntries {
@@ -983,7 +981,7 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
             for k in entry_keys {
                 let n = JournalKey::new(
                     KeySrc::journal(JournalKeyJournalPos {
-                        journal_seq_offset: (seq - fs.journal_entries_base_seq.get()) as u32,
+                        journal_seq_offset: jk.entries().offset(seq),
                         journal_offset: ((k.as_bytes().as_ptr() as usize - i.j.start.as_u64s().as_ptr() as usize)
                                          / size_of::<u64>()) as u32,
                     }),

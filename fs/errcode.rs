@@ -848,6 +848,7 @@ xmacro! {
         (ENOMEM, ENOMEM_stripe_repair_task, 854),
         (EINVAL, EINVAL_opt_value_invalid, 855),
         (EACCES, EACCES_subvol_to_path, 856),
+        (EINVAL, EINVAL_journal_rewind_no_target, 857),
     }
 }
 

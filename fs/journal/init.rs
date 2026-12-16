@@ -163,7 +163,7 @@ impl Journal {
 
         let mut had_entries = false;
         let jk = fs.journal_keys_get();
-        for i in jk.iter().flat_map(|jk| jk.value().entries().iter()) {
+        for i in jk.iter().flat_map(|jk| jk.value().entries().iter(..)) {
             if i.ignored() {
                 continue;
             }

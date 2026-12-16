@@ -272,7 +272,6 @@ fn journal_rewind_fsck(fs: &Fs) -> Result<(), BchError> {
 fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: &JournalKey)
     -> Result<(), BchError>
 {
-    let fs = t.fs();
     let bk = jk.key(k);
 
     let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p, BTREE_MAX_DEPTH, k.level().into(),
@@ -292,7 +291,7 @@ fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: 
         accounting::accumulate(new.as_mut(), old);
     }
 
-    if let Some(seq) = fs.journal_key_seq(k) {
+    if let Some(seq) = jk.key_seq(k) {
         t.set_journal_seq_to_pin(seq);
     }
 
@@ -300,7 +299,6 @@ fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: 
 }
 
 fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) -> Result<(), BchError> {
-    let fs = t.fs();
     let k = &jk.keys()[idx];
     let mut iter_flags = BtreeIterFlags::INTENT | BtreeIterFlags::NOT_EXTENTS;
     let mut update_flags = UpdateTriggerFlags::NORUN;
@@ -309,7 +307,7 @@ fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) ->
         return Ok(());
     }
 
-    if let Some(seq) = fs.journal_key_seq(k) {
+    if let Some(seq) = jk.key_seq(k) {
         t.set_journal_seq_to_pin(seq);
     }
 
@@ -499,7 +497,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
 
         let k = &keys[idx];
 
-        fs.journal.replay_pins_put(fs.journal_key_seq(k).unwrap_or(fs.journal.lock.replay_journal_seq_end.get()));
+        fs.journal.replay_pins_put(jk.key_seq(k).unwrap_or(fs.journal.lock.replay_journal_seq_end.get()));
 
         let mut flags = CommitOpts::new().flags(replay_flags);
         if !k.allocated() {
@@ -756,7 +754,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
                          "no journal entries found")?;
             if clean.is_some() {
                 use_clean = true;
-            } else if let Some(i) = fs.not_rw().get_mut_of(&jk.entries).slots_rev_mut().find_map(Option::as_mut) {
+            } else if let Some(i) = fs.not_rw().get_mut_of(&jk.entries).slots_rev_mut(..).find_map(Option::as_mut) {
                 i.ignore_blacklisted = false;
                 i.ignore_not_dirty = false;
                 /*

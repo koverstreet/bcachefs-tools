@@ -344,7 +344,6 @@ pub struct Fs {
      */
     pub journal_scrub_seq: Volatile<u64>,
     pub journal_replay_seq_end: Volatile<u64>,
-    pub journal_entries_base_seq: Volatile<u64>,
     #[pin]
     #[init(AtomicRef::pin_init(JournalKeys::init()))]
     pub journal_keys: Placed<AtomicRef<JournalKeys>, crate::at!(Fs.journal_keys)>,
