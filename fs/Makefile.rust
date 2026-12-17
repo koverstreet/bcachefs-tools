@@ -85,15 +85,31 @@ endif
 endif
 endif
 
+# A reason a line, the probes' "; "-separated ones split.
+define bch-newline
+
+
+endef
+bch-reasons = $(subst ; ,$(bch-newline)    ,$(1))
+
 ifneq ($(bcachefs-kernel-rust-why),)
 bcachefs-vendor-rust-probe := $(call bch-rust-available,vendored)
 ifeq ($(bcachefs-vendor-rust-probe),y)
 bcachefs-vendor-rust := y
+ifneq ($(.DEFAULT_GOAL),__clean)
+$(info bcachefs: building its own copy of the kernel's Rust, as it can't use the kernel's: $(bcachefs-kernel-rust-why))
+endif
 else ifneq ($(.DEFAULT_GOAL),__clean)
 # (Not on clean: kbuild reads this then without the kernel config.) Both
 # reasons: "no CONFIG_RUST" alone sends people asking their distro for it,
-# when installing rust-src may be all that's needed.
-$(error bcachefs requires Rust. Can't use the kernel's Rust: $(bcachefs-kernel-rust-why). Can't build bcachefs' own copy either: $(bcachefs-vendor-rust-probe))
+# when installing rust-src may be all that's needed - once, where they're one.
+ifeq ($(bcachefs-kernel-rust-why),$(bcachefs-vendor-rust-probe))
+$(info bcachefs requires Rust, and can't build with the kernel's or its own:$(bch-newline)    $(call bch-reasons,$(bcachefs-vendor-rust-probe)))
+else
+$(info bcachefs requires Rust, and can't build with the kernel's:$(bch-newline)    $(call bch-reasons,$(bcachefs-kernel-rust-why)))
+$(info or with its own copy of it:$(bch-newline)    $(call bch-reasons,$(bcachefs-vendor-rust-probe)))
+endif
+$(error bcachefs requires Rust: see above)
 endif
 endif
 

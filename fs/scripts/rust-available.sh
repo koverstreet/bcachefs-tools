@@ -28,8 +28,6 @@ miss()
 report()
 {
 	missing=$(printf '%s' "$missing" | tr -d '"\\$`')
-	[ -n "$missing" ] && [ "$1" = kernel ] &&
-		echo "bcachefs: can't use the kernel's Rust, trying the vendored stack — $missing" >&2
 	printf '%s\n' "${missing:-y}"
 	exit 0
 }
@@ -52,8 +50,23 @@ if tmp=$(mktemp -d 2>/dev/null); then
 fi
 
 # rust-src: RUST_LIB_SRC overrides the sysroot's, as for the kernel's own
-# check.
-lib_src=${RUST_LIB_SRC:-$("$RUSTC" --print sysroot 2>/dev/null)/lib/rustlib/src/rust/library}
+# check. Missing, the fix depends on where this rustc came from - a rustup
+# toolchain is per user, and DKMS builds as root - so the message says.
+sysroot=$("$RUSTC" --print sysroot 2>/dev/null)
+lib_src=${RUST_LIB_SRC:-$sysroot/lib/rustlib/src/rust/library}
+
+rust_src_missing()
+{
+	if [ -n "$RUST_LIB_SRC" ]; then
+		fix="RUST_LIB_SRC=$RUST_LIB_SRC has no core/src/lib.rs"
+	elif case $sysroot in */toolchains/*) true;; *) false;; esac; then
+		user=$(id -un 2>/dev/null)
+		fix="it's $user's rustup toolchain ${sysroot##*/}: as $user, rustup component add rust-src --toolchain ${sysroot##*/}"
+	else
+		fix="install your distribution's rust-src package for the rustc in $sysroot"
+	fi
+	miss "rustc $version ($sysroot) has no rust-src, which building Rust for the kernel needs: $fix - or set RUST_LIB_SRC to rustc $version's library/ sources"
+}
 
 # ...and it has to be this rustc's: another's fails to build core with a wall
 # of errors. Compiling it to find out takes seconds; instead, the metadata of
@@ -107,15 +120,22 @@ core_src_matches()
 
 case $1 in
 kernel)
-	# The kernel's own availability check first: its reason is the first
-	# "***" block of its output.
+	# rust-src first, which both need: the kernel's check fails on it too, in
+	# words that don't say what to do.
+	if [ -n "$version" ] && [ ! -r "$lib_src/core/src/lib.rs" ]; then
+		rust_src_missing
+		report kernel
+	fi
+
+	# The kernel's own availability check: its reason is the first "***"
+	# block of its output.
 	check=$KERNEL_SRC/scripts/rust_is_available.sh
 	if [ ! -x "$check" ]; then
 		miss "no $check (kernel sources lack Rust support)"
 		report kernel
 	elif ! out=$("$check" 2>&1); then
 		why=$(printf '%s\n' "$out" | sed -n 's/^\*\*\* *//p' |
-			awk 'NF { w = w (w ? "; " : "") $0; next } w { print w; exit }')
+			awk 'NF { sub(/[.;]+ *$/, ""); w = w (w ? "; " : "") $0; next } w { print w; exit }')
 		miss "the kernel's scripts/rust_is_available.sh: ${why:-failed}"
 		report kernel
 	fi
@@ -154,8 +174,7 @@ vendored)
 	   [ "$(printf '%s\n' "$RUSTC_MIN" "$version" | sort -V | head -1)" != "$RUSTC_MIN" ]; then
 		miss "rustc $version is older than $RUSTC_MIN"
 	fi
-	core=$lib_src/core/src/lib.rs
-	[ -r "$core" ] || miss "rust-src not found (no $core - with rustup: rustup component add rust-src; or set RUST_LIB_SRC)"
+	[ -r "$lib_src/core/src/lib.rs" ] || rust_src_missing
 	[ -r "$KERNEL_OBJ/include/generated/rustc_cfg" ] ||
 		miss "kernel tree has no include/generated/rustc_cfg"
 

@@ -70,6 +70,9 @@ fall_back()
 
 [ -n "$kernelver" ] || fall_back "no kernel version"
 [ -n "$ref" ]       || fall_back "no bcachefs version"
+case $ref in
+*-dirty) fall_back "bcachefs $ref was built from a modified source tree, and prebuilt modules are only of published versions";;
+esac
 [ -n "$dest" ]      || fall_back "no destination path"
 command -v modinfo >/dev/null 2>&1 || fall_back "no modinfo to verify the module"
 command -v openssl >/dev/null 2>&1 || fall_back "no openssl to verify the module signature"
