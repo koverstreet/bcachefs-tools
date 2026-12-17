@@ -25,8 +25,9 @@ use crate::alloc::capacity::DiskReservation;
 use crate::fs::{Fs, WriteRef};
 use crate::format::{Btree, DataType, BKEY_PTRS_MAX, REPLICAS_MAX};
 use crate::snapshots::subvolume;
-use crate::util::{rcu::read_lock, task::Resume};
+use crate::util::{gather::Gather, rcu::read_lock, task::Resume};
 use crate::{btree_trans, fs_inconsistent};
+use pin_init::stack_pin_init;
 use crate::posix::inode;
 use core::ops::ControlFlow;
 
@@ -290,8 +291,9 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
 /// extents, from @data, a position in its bvecs, written - the keys to
 /// convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
+#[allow(clippy::too_many_arguments)]
 async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
-                              written: &mut Written, data: &mut BioRange<'a>, at: Resume<'_>)
+                              written: &mut Written, data: &mut BioRange<'a>, of: WriteFor<'_>, at: Resume<'_>)
     -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
@@ -310,15 +312,15 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys
     written.sectors += extents.iter().map(|e| e.data.len() >> 9).sum::<u32>();
 
     /* what was taken before an error is written still: its buckets are locked */
-    let mut opf = c::req_op_REQ_OP_WRITE | op.req_flags;
-    if op.has(w::flush) {
-        opf |= c::REQ_FUA;
-    }
-    let mut io = InFlight::new(fs, op.ioprio);
+    let opf = c::req_op_REQ_OP_WRITE | op.req_flags | if op.has(w::flush) { c::REQ_FUA } else { 0 };
+    stack_pin_init!(let done = Gather::new());
+    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
     for e in extents {
-        io.submit::<DevWriteRefKind>(e.data, opf, DataType::user, &e.k, Refs::Nocow(e.cas), at).await;
+        io.submit::<DevWriteRefKind>(e.data, &e.k, Refs::Nocow(e.cas));
     }
-    (end, io.wait(at).await)
+    let errs = io.wait(at).await;
+    io.mark_unflushed(of);
+    (end, errs)
 }
 
 /// The op written in place, a pass at a time, with its reservation @res:
@@ -343,8 +345,7 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
          */
         let at = Resume::queue(index_update_wq(fs, op));
         let mut keys = WriteKeys::new();
-        let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, data, at).await;
-        errs.mark_unflushed(of);
+        let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, data, of, at).await;
         io_error |= errs.failed().next().is_some();
         if written.sectors != 0 {
             st.in_caller = false;

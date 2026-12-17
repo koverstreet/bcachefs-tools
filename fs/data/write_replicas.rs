@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A write's replicas, written: a clone of the write's bio for each of its
-//! key's pointers, from the device's set, given to its IO and awaited - and
-//! what failed returned.
+//! A write's replicas, written: a clone of the write's bvecs for each of its
+//! key's pointers, from the device's set, given to its IO - each clone's end
+//! its own, in its endio, what it came to put to the write's Gather - and
+//! what failed returned, once all are done.
+//!
+//! What's in flight frees itself, so a clone's set is waited on whatever the
+//! write has in flight.
 
 use crate::btree::{bkey::prelude::*, bkey::{pos, BkeyI, BkeySC}};
 use crate::c;
-use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::ExtentPtr;
+use crate::data::write::WriteFor;
 use crate::errcode::{status::BLK_STS_REMOVED, BchError};
-use crate::init::dev::DevsMask;
+use crate::init::dev::AtomicDevsMask;
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::data::dev_bio::DevBio;
+use crate::data::dev_bio::{DevBio, DevErrs};
 use crate::data::nocow_locking::NocowKind;
 use crate::data::ptrs::Ptrs;
 use crate::data_structures::array_vec::ArrayVec;
@@ -20,10 +24,11 @@ use crate::fs::{Dev, Fs};
 use crate::locking::MemallocFlags;
 use crate::os::kernel::WRITE;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind};
-use crate::os::bio::{Bio, BioBox, BioOwner, BioRange, BioSet, Cloned, Data, HasBio, Remapped, SetAlloc, Submitted};
-use crate::os::workqueue::Queue;
-use crate::util::task::{waiter, Resumable, Resume, ResumeAt};
+use crate::os::bio::{Bio, BioOwner, BioRange, BioSet, Data, HasBio, Remapped};
+use crate::util::gather::{Gather, GatherWait, Scope};
+use crate::util::task::{waiter, Resume, Resumed};
 use cstruct_macros::args_stored_once;
+use pin_init::stack_pin_init;
 
 const PTRS: usize = BKEY_PTRS_MAX as usize;
 
@@ -35,64 +40,26 @@ fn key_devs(fs: &Fs, k: &BkeyI) -> ArrayVec<ExtentPtr, PTRS> {
     ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
 }
 
-/// What writes' replicas came to, by device - one key's, or each extent's of a
-/// data write's pass: the devices that failed, with their errors, and those a
-/// nocow write left with writes to flush.
+/// What writes' replicas came to - one key's, or each extent's of a data
+/// write's pass: the devices that failed, with their errors.
 ///
 /// Failures past a key's pointers' worth aren't kept: a key's - a btree
 /// node's - can't have more, nor a cow pass's, whose devices are its open
 /// buckets'; a nocow pass's can, but it fails the whole write on any.
-#[derive(Default)]
-pub struct ReplicaErrs {
-    failed:        ArrayVec<(u8, c::blk_status_t), PTRS>,
-    pub unflushed: DevsMask,
-}
-
-impl ReplicaErrs {
-    pub fn failed(&self) -> impl Iterator<Item = (u8, c::blk_status_t)> + '_ {
-        self.failed.iter().copied()
-    }
-
-    pub fn any_failed(&self) -> bool {
-        !self.failed.is_empty()
-    }
-
-    pub fn failures(&self, fs: &Fs) -> IoFailures {
-        let mut failed = IoFailures::default();
-        for (dev, status) in self.failed() {
-            failed.set_blk_status(fs, dev.into(), status);
-        }
-        failed
-    }
-
-    fn fail(&mut self, dev: u8, status: c::blk_status_t) {
-        let _ = self.failed.try_push((dev, status));
-    }
-}
-
-/// A replica in flight, and what its end does besides its DevBio's: a nocow
-/// write's bucket to unlock, and whether it's to be flushed.
-struct Replica<'a> {
-    io:     Submitted<DevBio<Cloned<'a>>, waiter::Async, SetAlloc<DevBio>>,
-    dev:    u8,
-    nocow:  Option<(u64, bool)>,
-}
-
-const IN_FLIGHT: usize = 2 * PTRS;
+pub type ReplicaErrs = DevErrs<PTRS>;
 
 /// A write's replicas in flight, each a clone of what it writes - borrowed
-/// for 'a - from its device's set, and what those done came to.
-///
-/// A write waits on a set only with nothing in flight: one that holds clones
-/// takes the next only if the set has it now, and otherwise waits for those
-/// it holds first. So no two writes wait for each other's clones.
-pub(crate) struct InFlight<'a> {
-    fs:     &'a Fs,
-    /* the set a device's clones are from, and their priority */
-    clones: fn(&Dev) -> &BioSet<DevBio>,
-    ioprio: u16,
-    bios:   ArrayVec<Replica<'a>, IN_FLIGHT>,
-    errs:   ReplicaErrs,
+/// for 's - from its device's set, put to its Gather at its end.
+pub(crate) struct InFlight<'s> {
+    fs:        &'s Fs,
+    /* the set a device's clones are from, and what they're written as */
+    clones:    fn(&Dev) -> &BioSet<DevBio>,
+    ty:        DataType,
+    opf:       u32,
+    ioprio:    u16,
+    done:      Scope<'s, ReplicaErrs, waiter::Async>,
+    /* devices of nocow replicas, not FUA, the device may hold in its cache */
+    unflushed: AtomicDevsMask,
 }
 
 /// An io ref for each of a key's pointers, in order.
@@ -109,28 +76,28 @@ pub(crate) enum Refs<R: IoRefIdx> {
     Nocow(IoRefs<R>),
 }
 
-impl<'a> InFlight<'a> {
-    pub fn new(fs: &'a Fs, ioprio: u16) -> Self {
-        Self::with(fs, |ca| &ca.write_clones, ioprio)
+impl<'s> InFlight<'s> {
+    pub fn new(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, ty: DataType, opf: u32, ioprio: u16)
+        -> Self
+    {
+        Self::with(fs, done, |ca| &ca.write_clones, ty, opf, ioprio)
     }
 
     /// Its clones from the set @clones picks: a journal write's.
-    pub fn with(fs: &'a Fs, clones: fn(&Dev) -> &BioSet<DevBio>, ioprio: u16) -> Self {
-        InFlight { fs, clones, ioprio, bios: ArrayVec::new(), errs: ReplicaErrs::default() }
+    pub fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
+                ty: DataType, opf: u32, ioprio: u16) -> Self {
+        InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO }
     }
 
-    /// @range - @k's data - written with @opf to each device of @k's pointers,
-    /// with @refs. What waiting it does - for its own clones, then a set - is
-    /// resumed @at: not inline, as a set's wait may follow.
-    pub async fn submit<R: IoRefIdx>(&mut self, range: BioRange<'a>, opf: u32, ty: DataType, k: &BkeyI,
-                                     refs: Refs<R>, at: Resume<'_>)
+    /// @range - @k's data - written to each device of @k's pointers, with
+    /// @refs.
+    pub fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
-        let fs = self.fs;
+        let Self { fs, ty, opf, .. } = *self;
         let devs = key_devs(fs, k);
         assert!(!fs.opts().nochanges.get(), "writing with nochanges");
-        assert!(!matches!(at.get(), ResumeAt::Inline), "a write's replicas submitted to resume inline, in an endio");
         assert!(!devs.is_empty(), "writing with no devices");
 
         let nocow = matches!(refs, Refs::Nocow(_));
@@ -138,8 +105,6 @@ impl<'a> InFlight<'a> {
             Refs::Get => None,
             Refs::Given(cas) | Refs::Nocow(cas) => Some(cas.into_iter()),
         };
-        let fua = opf & c::REQ_FUA != 0;
-        let waiter = waiter::Async::current().await;
 
         for ptr in &devs {
             let ca = match &mut given {
@@ -147,70 +112,45 @@ impl<'a> InFlight<'a> {
                 Some(cas) => Some(cas.next().expect("a write's io refs, one per pointer")),
             };
             let Some(ca) = ca else {
-                self.errs.fail(ptr.dev(), BLK_STS_REMOVED);
+                self.done.get().put(Some((ptr.dev(), BLK_STS_REMOVED)));
                 continue;
             };
             ca.io_done_add(WRITE, ty, (range.len() >> 9).into());
-            let nocow = nocow.then(|| (ca.ptr_bucket(ptr), !fua));
+            let nocow = nocow.then(|| ca.ptr_bucket(ptr));
             if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() {
-                if let Some((bucket, _)) = nocow {
+                if let Some(bucket) = nocow {
                     fs.nocow_locks.unlock_bucket(pos(ptr.dev().into(), bucket), NocowKind::Update);
                 }
                 continue;
             }
-
-            if self.bios.is_full() {
-                self.drain(at).await;
+            if nocow.is_some() && opf & c::REQ_FUA == 0 {
+                self.unflushed.set_aliased(ptr.dev().into(), true);
             }
-            let n = self.clone_of(&ca, range, opf);
-            let n = match n {
-                Some(n) => n,
-                None => {
-                    self.drain(at).await;
-                    self.clone_of(&ca, range, opf).expect("a replica's clone, waited for with none held")
-                }
-            };
-            self.bios.push(Replica { io: n.submit_owned(ca.into(), ptr.offset(), waiter), dev: ptr.dev(), nocow });
-        }
-    }
 
-    /// A clone of @range for @ca - waited for if nothing's in flight, else
-    /// only if its set has one now.
-    fn clone_of(&self, ca: &Dev, range: BioRange<'a>, opf: u32)
-        -> Option<BioBox<DevBio<Cloned<'a>>, SetAlloc<DevBio>>>
-    {
-        let _noio = MemallocFlags::noio();
-        let _nowait = (!self.bios.is_empty()).then(MemallocFlags::noreclaim);
-        let mut n = (self.clones)(ca)
-            .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::new(Ok(Bio::of(range, opf))))
-            .ok()?;
-        if self.ioprio != 0 {
-            n.as_mut().bio_mut().set_ioprio(self.ioprio);
-        }
-        Some(n)
-    }
-
-    /// Every replica in flight done, and its end: resumed @at.
-    async fn drain(&mut self, at: Resume<'_>) {
-        let Self { fs, bios, errs, .. } = self;
-        for r in bios.drain(..) {
-            let b = r.io.resume_on(at).await;
-            if let Some((dev, status)) = DevBio::finish(b) {
-                errs.fail(dev, status);
+            let _noio = MemallocFlags::noio();
+            let mut n = (self.clones)(&ca)
+                .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::holding_nocow(nocow, Ok(Bio::of(range, opf))))
+                .expect("a replica's clone: its set waits for one");
+            if self.ioprio != 0 {
+                n.as_mut().bio_mut().set_ioprio(self.ioprio);
             }
-            if let Some((bucket, unflushed)) = r.nocow {
-                fs.nocow_locks.unlock_bucket(pos(r.dev.into(), bucket), NocowKind::Update);
-                if unflushed {
-                    errs.unflushed.set(r.dev.into(), true);
-                }
-            }
+            n.submit_gathered(ca.into(), ptr.offset(), self.done.get());
         }
     }
 
     /// Every replica done, resumed @at: what they came to.
-    pub async fn wait(&mut self, at: Resume<'_>) -> ReplicaErrs {
-        self.drain(at).await;
-        core::mem::take(&mut self.errs)
+    pub fn wait<'w>(&'w self, at: Resume<'w>) -> Resumed<'w, GatherWait<'w, ReplicaErrs, u32>> {
+        self.done.wait(at)
+    }
+
+    /// Its unflushed devices marked on @of's inode, for its fsync: once its
+    /// replicas are done.
+    pub fn mark_unflushed(&self, of: WriteFor<'_>) {
+        if let WriteFor::Inode(devs_need_flush) = of {
+            for dev in self.unflushed.load_values().iter_ones() {
+                devs_need_flush.set_aliased(dev, true);
+            }
+        }
     }
 }
 
@@ -223,12 +163,12 @@ pub async fn write_replicas<O: BioOwner<Owns = Data>>(fs: &Fs, bio: Remapped<'_,
     /* the replicas' clones borrow the mapping, and are done with it here */
     let mut bio = bio;
     let (head, range) = bio.split();
-    let opf = head.opf();
-    let mut io = InFlight::new(fs, 0);
+    stack_pin_init!(let done = Gather::new());
+    let io = InFlight::new(fs, &done, ty, head.opf(), 0);
     /*
      * XXX: btree writes should be using io_ref[WRITE], but we aren't retrying
      * failed btree writes yet (due to device removal/ro):
      */
-    io.submit::<DevReadRefKind>(range, opf, ty, k, Refs::Get, Resume::queue(Queue::system_dfl())).await;
+    io.submit::<DevReadRefKind>(range, k, Refs::Get);
     io.wait(at).await
 }

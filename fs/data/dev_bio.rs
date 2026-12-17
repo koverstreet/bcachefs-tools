@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A bio to a device, holding the device's io ref for its IO: given to its IO
-//! by BioBox::submit_owned(), and given back. Its latency is accounted in its
-//! endio, where its completion time is its own; the rest of its end - a
-//! failure, a write the device may hold in its cache till a flush - is its
-//! waiter's, by finish().
+//! A bio to a device, holding the device's io ref for its IO - and a nocow
+//! write's, the lock on the bucket it writes: given to its IO by
+//! BioBox::submit_gathered(), its end all in its endio - its latency, its
+//! result accounted against the device, the bucket unlocked - and its failure
+//! put to its gather there.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
@@ -16,10 +16,12 @@ use crate::sb::{members_format::MemberErrorType, members::BlockDev};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::util::{gather::Fold, rcu_pending::RcuRealloc, Printbuf};
 use crate::os::kernel::{local_clock, READ, WRITE};
-use crate::data::ptrs::dev_to_text;
+use crate::data::ptrs::{dev_to_text, IoFailures};
 use crate::errcode::{blk_status_to_bch_err, BchError, Errcode};
 use crate::fs::Fs;
-use crate::os::bio::{AtEnd, Bio, BioBox, BioOwns, BlkStatus, Data, Gathered, HoldsDev, SetAlloc};
+use crate::btree::bkey::pos;
+use crate::data::nocow_locking::NocowKind;
+use crate::os::bio::{AtEnd, Bio, BioOwns, BlkStatus, Data, Gathered, HoldsDev};
 use crate::os::blkdev::BlockDevice;
 
 #[pin_data]
@@ -31,6 +33,7 @@ pub struct DevBio<B: BioOwns = Data> {
     submit_time: u64,
     /* a write with data, not FUA, which the device may hold in its cache */
     unflushed:   bool,
+    nocow:       Option<u64>,
 
     #[pin]
     #[rcu_head]
@@ -52,33 +55,20 @@ impl<B: BioOwns> DevBio<B> {
     /// Made around @bio, where its bioset or its owner has it, for no device
     /// yet.
     pub fn new<E>(bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
-        pin_init!(Self { ca: None, submit_time: 0, unflushed: false, bio <- bio }? E)
+        Self::holding_nocow(None, bio)
     }
 
-    /// Its IO done - submit_owned() and awaited - the rest of its end: its
-    /// device and status, if it failed. The box goes before the io ref, which
-    /// keeps the device's bioset its bio is put back to.
-    pub fn finish(mut b: BioBox<Self, SetAlloc<DevBio>>) -> Option<(u8, c::blk_status_t)> {
-        let (dev, status) = {
-            let (ca, status) = b.as_mut().take_end();
-            (ca.dev_idx, status)
-        };
-        let ca = b.as_mut().release();
-        drop(b);
-        drop(ca);
-        (status != 0).then_some((dev, status))
+    /// A nocow write's, holding @nocow's lock - a bucket of the device it's
+    /// submitted to - till its end.
+    pub fn holding_nocow<E>(nocow: Option<u64>, bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
+        pin_init!(Self { ca: None, submit_time: 0, unflushed: false, nocow, bio <- bio }? E)
     }
 
-    /// Its end in its endio, for a bio gathered, whose endio is all its end
-    /// has: all of it accounted, and its device and status, for what else its
-    /// owner looks at there.
+    /// Its end, in its endio: its latency and its result accounted against
+    /// its device, and its nocow bucket unlocked - the device, and its
+    /// status, for what else its owner looks at there.
     pub fn end(self: Pin<&mut Self>) -> (&BlockDev, c::blk_status_t) {
         self.at_end();
-        self.take_end()
-    }
-
-    /// Its result accounted against its device: the device, and its status.
-    fn take_end(self: Pin<&mut Self>) -> (&BlockDev, c::blk_status_t) {
         let this = self.project();
         let ca = this.ca.as_ref().expect("a DevBio's end, with no device: it wasn't submitted");
         let status = this.bio.raw().bi_status;
@@ -87,6 +77,9 @@ impl<B: BioOwns> DevBio<B> {
         ca.account_io_result(ty, status == 0);
         if *this.unflushed {
             ca.write_unflushed();
+        }
+        if let Some(bucket) = this.nocow.take() {
+            ca.fs().nocow_locks.unlock_bucket(pos(ca.dev_idx.into(), bucket), NocowKind::Update);
         }
         (ca, status)
     }
@@ -121,13 +114,25 @@ impl<B: BioOwns> Gathered<()> for DevBio<B> {
     }
 }
 
-/// The devices a gather of DevBios failed on, and their status.
+/// The devices a gather of DevBios failed on, and their status: the first N.
 #[derive(Default)]
 pub struct DevErrs<const N: usize>(pub ArrayVec<(u8, c::blk_status_t), N>);
 
 impl<const N: usize> DevErrs<N> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn failed(&self) -> impl Iterator<Item = (u8, c::blk_status_t)> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn failures(&self, fs: &Fs) -> IoFailures {
+        let mut failed = IoFailures::default();
+        for (dev, status) in self.failed() {
+            failed.set_blk_status(fs, dev.into(), status);
+        }
+        failed
     }
 
     fn err(status: c::blk_status_t) -> BchError {
@@ -161,13 +166,14 @@ impl<const N: usize> Fold for DevErrs<N> {
 
     fn fold(acc: &Self::Acc, v: Self::Item) {
         if let Some((dev, status)) = v {
-            let i = acc.0.fetch_add(1, Relaxed);
-            acc.1[i].store(u16::from(dev) << 8 | u16::from(status), Relaxed);
+            if let Some(e) = acc.1.get(acc.0.fetch_add(1, Relaxed)) {
+                e.store(u16::from(dev) << 8 | u16::from(status), Relaxed);
+            }
         }
     }
 
     fn result(acc: &Self::Acc) -> Self {
-        let n = acc.0.load(Relaxed);
+        let n = acc.0.load(Relaxed).min(N);
         DevErrs(acc.1[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)).collect())
     }
 }

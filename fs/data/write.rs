@@ -741,11 +741,13 @@ use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::os::bio::{Bio, BioBox, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc};
 use crate::os::kernel::{local_clock, unlikely, WRITE};
+use crate::util::gather::Gather;
 use crate::util::ratelimit::Ratelimit;
 use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
 use crate::os::workqueue::Queue;
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, ratelimit, prt};
+use pin_init::stack_pin_init;
 use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
 use core::fmt;
@@ -1007,18 +1009,6 @@ impl BioSubmit for ExtentBio {
 /// till the batch is waited on.
 pub(crate) type Owned = [Option<ExtentBio>; BKEY_PTRS_MAX as usize];
 
-impl ReplicaErrs {
-    /// The devices its replicas left with writes to flush - a nocow write's -
-    /// marked on @of's inode, for its fsync.
-    pub(crate) fn mark_unflushed(&self, of: WriteFor<'_>) {
-        if let WriteFor::Inode(devs_need_flush) = of {
-            for dev in self.unflushed.iter_ones() {
-                devs_need_flush.set_aliased(dev, true);
-            }
-        }
-    }
-}
-
 fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
     keys.iter().map(|k| u64::from(k.k().size)).sum()
 }
@@ -1210,7 +1200,7 @@ fn index_batch(op: &WriteArgs, res: &DiskReservation<WriteRef>, batch: &mut Batc
     let _noio = MemallocFlags::noio();
 
     let ret = (|| {
-        if unlikely(errs.any_failed()) {
+        if unlikely(!errs.is_empty()) {
             replicas_failed(fs, op, batch, errs, update)?;
         }
         match batch.keys.is_empty() {
@@ -1363,13 +1353,13 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
 /// allocated and written out from @data, advanced past them as @st is, and
 /// their IO waited on, its failures returned.
 async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
-                         data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>, at: Resume<'_>)
-    -> (BatchEnd, ReplicaErrs)
+                         data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
 {
     let mut owned: Owned = [const { None }; BKEY_PTRS_MAX as usize];
     let mut owned = owned.iter_mut();
     let opf = c::req_op_REQ_OP_WRITE | op.req_flags;
-    let mut io = InFlight::new(fs, op.ioprio);
+    stack_pin_init!(let done = Gather::new());
+    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
 
     let end = loop {
         /* +1 for possible cache device: */
@@ -1392,7 +1382,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
         };
         // its first key: where its pointers point is where the extent's data starts
         let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");
-        io.submit::<DevWriteRefKind>(range, opf, DataType::user, k, Refs::Get, at).await;
+        io.submit::<DevWriteRefKind>(range, k, Refs::Get);
 
         if let Some(ret) = end {
             break BatchEnd::Last(ret);
@@ -1593,9 +1583,8 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
                     let ret = write_data_inline(fs, op, &mut st, &mut batch.keys, range, data_len as u32);
                     (BatchEnd::Last(ret), ReplicaErrs::default())
                 }
-                false => write_batch(fs, op, &mut st, &mut batch, &mut range, update, at).await,
+                false => write_batch(fs, op, &mut st, &mut batch, &mut range, update).await,
             };
-            errs.mark_unflushed(of);
 
             let blocked = match end {
                 BatchEnd::Last(ret) => {

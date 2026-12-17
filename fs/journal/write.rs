@@ -1350,12 +1350,13 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
         let (opf, bytes) = write_opf(fs, &written.data, &key, separate_flush);
         // the replicas are clones of the buffer's bio, from the journal's own set:
         // they don't wait behind data writes'
-        let mut io = InFlight::with(fs, |ca| &ca.journal.bio_set, IOPRIO_RT);
-        let (_, range) = written.data.split();
-        io.submit::<DevWriteRefKind>(range.take(bytes), opf, DataType::journal, &key, Refs::Given(cas),
-                                     Resume::queue(wq)).await;
-        let errs = io.wait(Resume::INLINE).await;
-        drop(io);
+        let errs = {
+            stack_pin_init!(let done = Gather::new());
+            let io = InFlight::with(fs, &done, |ca| &ca.journal.bio_set, DataType::journal, opf, IOPRIO_RT);
+            let (_, range) = written.data.split();
+            io.submit::<DevWriteRefKind>(range.take(bytes), &key, Refs::Given(cas));
+            io.wait(Resume::INLINE).await
+        };
         written.note_failed(fs, errs.failed(), false);
         if flush {
             wake_flush_waiters(w, &written);
