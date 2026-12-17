@@ -2098,9 +2098,20 @@ macro_rules! entries_walk {
                 match S::$step(&self.m, rest) {
                     Ok((e, _)) if End::ends(e) => None,
                     Ok((e, rest)) => {
-                        self.at += len - rest.len();
-                        self.rest = rest;
-                        Some(e)
+                        let step = len - rest.len();
+                        match S::check_some(self.at.checked_add(step), || VStructError::Overrun {
+                            ty: core::any::type_name::<E>(), want: step, have: usize::MAX - self.at,
+                        }) {
+                            Ok(at) => {
+                                self.at = at;
+                                self.rest = rest;
+                                Some(e)
+                            }
+                            Err(err) => {
+                                self.err = Some(S::err(err));
+                                None
+                            }
+                        }
                     }
                     Err(err) => {
                         self.err = Some(err);
