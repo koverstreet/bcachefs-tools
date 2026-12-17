@@ -271,9 +271,12 @@ fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOp
         // the caller took @opt_change_cookie with its options: if they've
         // changed since, the write may rightly not match - and a scan for
         // the new ones is triggered on its own
-        if new_need_rb.is_empty() || opt_change_cookie != fs.opt_change_cookie.get() {
+        if opt_change_cookie != fs.opt_change_cookie.get() {
             return Ok(());
         }
+    }
+    if new_need_rb.is_empty() {
+        return Ok(());
     }
 
     let (fs_cookie, inum_cookie, dev_cookie) = match s {
