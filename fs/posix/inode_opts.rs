@@ -6,6 +6,9 @@
 //! And struct IoOpts, the io options data is written with: the
 //! filesystem's, an inode's, and a key's - get_io_opts(), by what the key is,
 //! the options of the inode it's in as of its snapshot for a file's data.
+//! An IoOpts carries the opt_change_cookie it was read under, read before the
+//! options: read after, a change finishing in between would leave old options
+//! under the current cookie, and get_io_opts()'s cache would keep them.
 //!
 //! InodeOpts, an unpacked inode's opts: the options an inode can set for
 //! itself and what's below it. Stored with a +1 bias: 0 is unset (inherit), 1
@@ -213,12 +216,11 @@ impl IoOpts {
 /// The filesystem's io options, or for metadata its metadata options.
 pub fn get_fs(fs: &Fs, metadata: bool) -> IoOpts {
     let o = &fs.opts;
-    let mut ret = IoOpts::default();
+    let mut ret = IoOpts { change_cookie: fs.opt_change_cookie.get(), ..IoOpts::default() };
     macro_rules! get {
         ($(($name:ident, $($rest:tt)*)),* $(,)?) => { $(ret.$name = o.$name.get().into();)* };
     }
     opts::IoOpts_members!(get);
-    ret.change_cookie = fs.opt_change_cookie.get();
 
     if metadata {
         ret.background_target = match o.metadata_target.get() {
@@ -260,7 +262,7 @@ pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> IoOpts {
 /// @inode's io options: its own where it sets them, the filesystem's where it
 /// doesn't, and for each which.
 pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
-    let mut ret = IoOpts::default();
+    let mut ret = IoOpts { change_cookie: fs.opt_change_cookie.get(), ..IoOpts::default() };
 
     /*
      * Forward compatibility: inodes written by newer versions may carry
@@ -278,8 +280,6 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
         )* };
     }
     opts::IoOpts_members!(get);
-
-    ret.change_cookie = fs.opt_change_cookie.get();
 
     ret.fixups();
     ret
