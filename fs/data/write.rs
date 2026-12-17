@@ -861,8 +861,9 @@ crate::module_param! {
     perm = 0o644, desc = "";
 }
 
-/// A batch of a write's keys, for its index update.
-pub(crate) type WriteKeys = Keylist;
+/// A batch of a write's keys, for its index update: room for two of the
+/// biggest extents inline.
+pub(crate) type WriteKeys = Keylist<{ BKEY_EXTENT_U64s_MAX * 2 }>;
 
 /// A write bio's io ref on its device.
 pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
