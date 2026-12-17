@@ -6,7 +6,9 @@
 //! A DevStripeState is a weighted fair queue over the devices - a write
 //! point's, the journal's, a stripe head's: a clock hand per device, the
 //! smallest allocated from, each allocation adding the inverse of the
-//! device's free space, so the devices with more win more often. Hands are
+//! device's free space, so the devices with more win more often - but for
+//! the journal's, whose space on a device is its own buckets there, not the
+//! device's free ones: each of its picks adds one, a round robin. Hands are
 //! rescaled before they can overflow. They're valid for the device mask
 //! they were computed over, cached_devs: when it changes - a target switch,
 //! the rw devices changing, a write point recycled to another stream - a
@@ -115,9 +117,16 @@ impl DevStripeState {
     /// inverse of its free space.
     pub fn increment(&mut self, ca: &Dev, usage: &DevUsage) {
         let free = ca.free_buckets_at(usage, Watermark::normal);
-        let v = &mut self.next_alloc[usize::from(ca.dev_idx)];
+        self.advance(ca, if free != 0 { HAND_INV / free } else { HAND_INV });
+    }
 
-        *v = v.saturating_add(if free != 0 { HAND_INV / free } else { HAND_INV });
+    pub fn increment_unweighted(&mut self, ca: &Dev) {
+        self.advance(ca, 1);
+    }
+
+    fn advance(&mut self, ca: &Dev, by: u64) {
+        let v = &mut self.next_alloc[usize::from(ca.dev_idx)];
+        *v = v.saturating_add(by);
         if *v > HAND_RESCALE {
             self.rescale();
         }

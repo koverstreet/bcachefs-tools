@@ -460,7 +460,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
         let ja = &ca.journal;
         let bucket_size: u32 = ca.mi.bucket_size().into();
 
-        a.stripe.increment(&ca, &ca.usage_read_fast());
+        a.stripe.increment_unweighted(&ca);
 
         let bucket = {
             let mut g = j.lock.lock();
