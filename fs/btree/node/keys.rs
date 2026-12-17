@@ -248,8 +248,10 @@ impl<'a> BsetTree<'a> {
 
     #[inline(always)]
     pub fn key_at(&self, k: u16) -> ThinRef<'a, BkeyP> {
-        let (_, key) = self.keys_from(k).next().unwrap_or_else(|| panic!("no key at offset {k}, its bset's end"));
-        key
+        let at = (k - self.first_offset()) as usize * size_of::<u64>();
+        let words = self.bset.start.as_bytes();
+        ebug_assert!(at < words.len(), "no key at offset {k}, its bset's end");
+        unsafe { ThinRef::from_raw(NonNull::from(words).cast::<u8>().add(at).cast()) }
     }
 
     #[inline(always)]
