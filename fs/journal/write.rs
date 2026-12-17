@@ -53,7 +53,7 @@ use crate::util::rcu::read_lock;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount};
 use crate::util::task::{requeue, waiter, Resume, Spawn, Task, TaskInPlace};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, cast_plain_slice_mut, plain_bytes,
+use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, plain_bytes,
     plain_bytes_mut, Head, SelfSized, Unvalidated};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{fs_fatal_error, prt, warn_on, warn_once};
@@ -90,7 +90,7 @@ impl JsetBuf {
     }
 
     pub fn head(&self) -> &Head<Jset> {
-        cast_plain(self.bytes()).expect("a journal buffer, a jset's header at its start")
+        self.jset()
     }
 
     pub fn head_mut(&mut self) -> &mut Head<Jset> {
