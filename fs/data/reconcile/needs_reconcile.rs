@@ -23,7 +23,7 @@ use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, BtreePtrs, ExtentEntry, Extent
 use crate::data::reconcile::trigger::{extent_reconcile_to_text, BkeyVReconcile,
     PerSnapshotIoOpts, SetNeedsReconcileCtx};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{CompressionType, MetadataVersion, REPLICAS_MAX, CsumType};
+use crate::format::{CompressionType, MetadataVersion, REPLICAS_MAX};
 use crate::fs::Fs;
 use crate::posix::inode_opts::get_io_opts;
 use crate::os::kernel::unlikely;
@@ -73,7 +73,6 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
 
     let poisoned = k.poisoned(fs);
     let compression_type = r.background_compression().to_type(fs);
-    let csum_type = if !opts.nocow { fs.data_checksum_type_rb(&r) } else { CsumType::none };
     let stripe = k.is::<Stripe>();
 
     let (mut incompressible, mut unwritten, mut ec) = (false, false, false);
@@ -98,7 +97,8 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
             };
 
             if !poisoned && !btree && !p.ptr.cached() {
-                if p.crc.csum_type != csum_type {
+                let csum = p.crc.csum_type.get();
+                if csum != fs.data_checksum_type(opts, Some(csum)) {
                     need(&mut r, o::data_checksum);
                 }
                 if p.crc.compression_type != compression_type {

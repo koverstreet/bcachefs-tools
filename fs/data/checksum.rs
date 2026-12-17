@@ -30,7 +30,7 @@ use core::borrow::Borrow;
 
 use crate::btree::bkey::ValidateFlags;
 use crate::sb_err_on;
-use crate::data::{extents::ExtentCrcUnpacked, reconcile::format::ExtentReconcile};
+use crate::data::extents::ExtentCrcUnpacked;
 use crate::opts::IoOpts;
 use crate::util::{vstructs::{plain_bytes, Unvalidated, Validated, VStruct}, Printbuf};
 use crate::errcode::{Errcode, BchError};
@@ -295,19 +295,26 @@ impl CsumOpt {
 impl Fs {
     /// The checksum type data written with @opts gets - none for nocow, which
     /// can't checksum what it overwrites in place, and encrypted on an
-    /// encrypted filesystem.
-    pub fn data_checksum_type(&self, opts: &IoOpts) -> CsumType {
-        if opts.nocow {
-            return CsumType::none;
-        }
-        if self.sb.encryption_type.get() != 0 {
-            return if self.opts().wide_macs.get() {
+    /// encrypted filesystem. Data rewritten - @existing its checksum type now
+    /// - stays encrypted if it was: a nocow file's data from before it was
+    /// nocow is never written out in plaintext.
+    pub fn data_checksum_type(&self, opts: &IoOpts, existing: Option<CsumType>) -> CsumType {
+        let ty = if opts.nocow {
+            CsumType::none
+        } else if self.sb.encryption_type.get() != 0 {
+            if self.opts().wide_macs.get() {
                 CsumType::chacha20_poly1305_128
             } else {
                 CsumType::chacha20_poly1305_80
-            };
+            }
+        } else {
+            opts.data_checksum.to_type(self, true)
+        };
+
+        match existing {
+            Some(e) if e.is_encryption() && !ty.is_encryption() => e,
+            _ => ty,
         }
-        opts.data_checksum.to_type(self, true)
     }
 
     pub fn meta_checksum_type(&self) -> CsumType {
@@ -315,19 +322,6 @@ impl Fs {
             return CsumType::chacha20_poly1305_128;
         }
         self.opts().metadata_checksum.get().to_type(self, false)
-    }
-
-    /// The checksum type data reconciled to @r is written with - encrypted,
-    /// whatever @r says, on an encrypted filesystem.
-    pub fn data_checksum_type_rb(&self, r: &ExtentReconcile) -> CsumType {
-        if self.sb.encryption_type.get() != 0 {
-            return if self.opts().wide_macs.get() {
-                CsumType::chacha20_poly1305_128
-            } else {
-                CsumType::chacha20_poly1305_80
-            };
-        }
-        r.data_checksum().to_type(self, true)
     }
 
     /// @data's checksum of type @ty, with @nonce - an encryption type's under

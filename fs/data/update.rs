@@ -702,14 +702,11 @@ impl DataUpdate {
                     }
                 }
 
-                // An encrypted extent must stay encrypted - but only its class
-                // is forced, not its exact type: reconcile must be able to
-                // change the MAC width, or a wide_macs change livelocks it
                 let csum = p.crc.csum_type.get();
                 if csum.is_encryption() {
                     op.nonce = (u32::from(p.crc.nonce) + u32::from(p.crc.offset)) as u16;
                     if !op.bits.csum_type().is_encryption() {
-                        op.bits.set_csum_type(csum);
+                        op.bits.set_csum_type(fs.data_checksum_type(&op.opts, Some(csum)));
                     }
                 }
 

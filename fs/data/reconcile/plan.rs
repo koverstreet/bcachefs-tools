@@ -135,18 +135,14 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
         d.write_flags |= w::only_specified_devs;
     }
 
-    // An unknown checksum or compression type in the entry is an incompat
-    // feature and shouldn't have mounted, so this is only reachable if our
-    // versioning was wrong - and getting it wrong would otherwise panic
-    // converting it. The io options have had the same fallback: safe to take.
+    // An unknown compression type in the entry is an incompat feature and
+    // shouldn't have mounted, so this is only reachable if our versioning was
+    // wrong - and getting it wrong would otherwise panic converting it. The io
+    // options have had the same fallback: safe to take.
     let mut rb = r;
-    if rb.data_checksum().known().is_none() {
-        rb.set_data_checksum(opts.data_checksum);
-    }
     if !rb.background_compression().valid() {
         rb.set_background_compression(opts.background_compression);
     }
-    let csum_type = fs.data_checksum_type_rb(&rb);
     let compression_type = rb.background_compression().to_type(fs);
 
     // Before the parking below, which doesn't need them: they're only read
@@ -171,7 +167,8 @@ pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Pl
         let rcu = read_lock();
         let target = crate::alloc::disk_groups::Target::from(r.background_target());
         kill |= kb.where_(fs, |p| {
-            (need(o::data_checksum) && p.p.crc.csum_type != csum_type) ||
+            (need(o::data_checksum) &&
+             p.p.crc.csum_type != fs.data_checksum_type(opts, Some(p.p.crc.csum_type.get()))) ||
             (need(o::background_compression) && p.p.crc.compression_type != compression_type) ||
             (need(o::background_target) && !p.p.ptr.cached() &&
              !fs.dev_in_target(p.p.ptr.dev().into(), target, &rcu))

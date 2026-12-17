@@ -780,7 +780,7 @@ nest! {
 
         #[members]
         #[init(WriteArgsBits::new()
-               .with_csum_type(fs.data_checksum_type(&opts))
+               .with_csum_type(fs.data_checksum_type(&opts, None))
                .with_compression_opt(opts.compression)
                .with_nr_replicas(opts.data_replicas)
                .with_watermark(Watermark::normal))]
