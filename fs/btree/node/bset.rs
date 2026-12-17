@@ -655,8 +655,13 @@ impl BsetTree<'_> {
         let k = self.key_at(l);
         match r_packed {
             Some(r_packed) if likely(k.is_packed()) => self.meta.cmp_packed_format_checked(k, r_packed),
-            _ => self.unpack_pos(l).cmp(r),
+            _ => self.cmp_left(l, r),
         }
+    }
+
+    #[inline(never)]
+    fn cmp_left(&self, l: u16, r: &Bpos) -> Ordering {
+        self.unpack_pos(l).cmp(r)
     }
 
     fn bkey_iter_cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
@@ -665,7 +670,7 @@ impl BsetTree<'_> {
 
     /* These assume r (the search key) is not a deleted key: */
     fn bkey_iter_pos_cmp(&self, l: u16, r: &Bpos) -> Ordering {
-        self.unpack_pos(l).cmp(r).then_with(|| deleted_first(self.key_at(l)))
+        self.cmp_left(l, r).then_with(|| deleted_first(self.key_at(l)))
     }
 }
 

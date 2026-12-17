@@ -217,7 +217,7 @@ impl NodeMeta {
     #[inline(always)]
     pub fn cmp_packed_inlined(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         if likely(l.is_packed() && r.is_packed()) {
-            self.cmp_packed_format_checked(l, r)
+            self.cmp_packed_format_checked_inlined(l, r)
         } else {
             self.cmp_mixed(l, r)
         }
@@ -230,8 +230,13 @@ impl NodeMeta {
     }
 
     /// Both keys packed.
-    #[inline(always)]
+    #[inline(never)]
     pub fn cmp_packed_format_checked(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
+        self.cmp_packed_format_checked_inlined(l, r)
+    }
+
+    #[inline(always)]
+    fn cmp_packed_format_checked_inlined(&self, l: ThinRef<'_, BkeyP>, r: ThinRef<'_, BkeyP>) -> Ordering {
         let f = &self.format;
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
