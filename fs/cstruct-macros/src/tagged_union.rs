@@ -720,6 +720,8 @@ impl Gen<'_> {
         let en_mut = format_ident!("{en}Mut");
         let (names, tys): (Vec<_>, Vec<_>) = arms.iter().map(|a| (&a.name, &a.ty)).unzip();
         let values: Vec<_> = arms.iter().map(|a| self.as_tag(&a.value)).collect();
+        let consts: Vec<_> = arms.iter().map(|a| format_ident!("TAG_{}", a.name.to_string().to_uppercase())).collect();
+        let tag_consts = quote!(#(const #consts: #tag_ty = #values;)*);
         let doc = format!(" One of {name}'s arms, all of an entry - or Unknown, a tag this\n \
                            version doesn't know, which its List's table steps over.");
         Ok(quote! {
@@ -776,22 +778,26 @@ impl Gen<'_> {
 
                 /// The arm its tag selects, if the entry is exactly its size.
                 #vis fn typed(&self) -> #en<'_> {
+                    #tag_consts
                     let (t, b) = (self.ty(), self.as_bytes());
-                    #(if t == #values && b.len() == ::core::mem::size_of::<#tys>() {
-                        if let Some(a) = #vs::cast_plain::<#tys>(b) {
-                            return #en::#names(a);
-                        }
-                    })*
-                    #en::Unknown { ty: t, bytes: b }
+                    let a = match t {
+                        #(#consts if b.len() == ::core::mem::size_of::<#tys>() =>
+                            #vs::cast_plain::<#tys>(b).map(#en::#names),)*
+                        _ => None,
+                    };
+                    a.unwrap_or(#en::Unknown { ty: t, bytes: b })
                 }
 
                 #vis fn typed_mut(&mut self) -> #en_mut<'_> {
+                    #tag_consts
                     let (t, len) = (self.ty(), ::core::mem::size_of_val(self));
                     let p = (self as *mut Self).cast::<u8>();
-                    #(if t == #values && len == ::core::mem::size_of::<#tys>() &&
-                         p as usize % ::core::mem::align_of::<#tys>() == 0 {
-                        return #en_mut::#names(unsafe { &mut *p.cast::<#tys>() });
-                    })*
+                    match t {
+                        #(#consts if len == ::core::mem::size_of::<#tys>() &&
+                                     p as usize % ::core::mem::align_of::<#tys>() == 0 =>
+                            return #en_mut::#names(unsafe { &mut *p.cast::<#tys>() }),)*
+                        _ => {}
+                    }
                     let s: &Self = self;
                     #en_mut::Unknown { ty: t, bytes: s.as_bytes() }
                 }

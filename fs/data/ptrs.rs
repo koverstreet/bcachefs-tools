@@ -30,7 +30,7 @@ use crate::data::ec::format::Stripe;
 use crate::data::reflink_format::ReflinkV;
 use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
     ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
-    ExtentCrc128Bits, AnyExtentEntry, extent_entry_type_at};
+    ExtentCrc128Bits, ExtentEntryType, AnyExtentEntry, extent_entry_type_at};
 use crate::init::dev::DevsList;
 use crate::opts::IoOpts;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -70,7 +70,7 @@ pub struct EntrySizes<'a> {
 }
 
 impl<'a> EntrySizes<'a> {
-    fn of(fs: &'a Fs) -> Self {
+    pub(crate) fn of(fs: &'a Fs) -> Self {
         EntrySizes { u64s: &fs.sb.extent_type_u64s, nr: fs.sb.extent_types_known.get() }
     }
 }
@@ -116,6 +116,32 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
             Self::Stripe(p) => Walk::Stripe(p.iter().enumerate()),
         })
     }
+
+    /// Each pointer of the key whose header is @k, with the last crc before it
+    /// and the stripe_ptr just before it: bkey_for_each_ptr_decode(). Where
+    /// the walk stops, it ends, as extent_entry_next_safe().
+    pub fn ptrs_decoded<'f>(&self, k: &'a Bkey, sizes: EntrySizes<'f>) -> impl Iterator<Item = DecodedPtr<'a>> + use<'a, 'f, S> {
+        let mut crc = crc_none(k);
+        let mut ec = None;
+
+        self.walk(sizes).filter_map(move |(pos, e)| match e {
+            ExtentEntry::ptr(ptr) => Some(DecodedPtr {
+                p: ExtentPtrDecoded { crc, ptr: *ptr, ec: ec.take(), ..Default::default() },
+                ptr,
+                pos,
+            }),
+            ExtentEntry::stripe_ptr(s) => {
+                ec = Some(*s);
+                None
+            }
+            e => {
+                if let Some(c) = crc_unpack(k, e) {
+                    crc = c;
+                }
+                None
+            }
+        })
+    }
 }
 
 enum Walk<'a, 'f, S: EntryState> {
@@ -139,6 +165,16 @@ impl<'a, S: EntryState> Iterator for ExtentEntries<'a, '_, S> {
             }
             Walk::Stripe(w) => w.next().map(|(i, p)| (EntryPos(i), ExtentEntry::ptr(p))),
         }
+    }
+}
+
+impl<'a, 'f, S: EntryState> ExtentEntries<'a, 'f, S> {
+    pub fn types(self) -> impl Iterator<Item = u32> + use<'a, 'f, S> {
+        let mut w = self.0;
+        core::iter::from_fn(move || match &mut w {
+            Walk::List(w)   => w.next().map(|e| e.ty()),
+            Walk::Stripe(w) => w.next().map(|_| ExtentEntryType::ptr.0),
+        })
     }
 }
 
@@ -302,8 +338,12 @@ entry_lists!(BtreePtr, Extent, ReflinkV, BtreePtrV2);
 /// whatever its state: any BkeyV whose value is a PtrsVal - armed to Ptrs, or
 /// to one of them.
 pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
+    fn entries(&self) -> KeyEntries<'_, <Self::Holds as BkeyVal>::State> {
+        Self::Holds::ptrs(self.as_sc()).entries()
+    }
+
     fn entry_bytes(&self) -> &[u8] {
-        Self::Holds::ptrs(self.as_sc()).entries().bytes()
+        self.entries().bytes()
     }
 
     /// Its extent entries, up to where the walk stops if it can't step to the
@@ -314,7 +354,7 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
 
     /// extent_entries(), each with where it is.
     fn extent_entries_at<'f>(&self, fs: &'f Fs) -> ExtentEntries<'_, 'f, <Self::Holds as BkeyVal>::State> {
-        Self::Holds::ptrs(self.as_sc()).entries().walk(EntrySizes::of(fs))
+        self.entries().walk(EntrySizes::of(fs))
     }
 
     fn ptrs(&self, fs: &Fs) -> impl Iterator<Item = &ExtentPtr> {
@@ -329,31 +369,8 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
         self.extent_entries(fs).filter_map(move |e| crc_unpack(k, e))
     }
 
-    /// Each pointer with the last crc before it and the stripe_ptr just before
-    /// it: bkey_for_each_ptr_decode(). Where the walk stops, it ends, as
-    /// extent_entry_next_safe().
     fn ptrs_decoded(&self, fs: &Fs) -> impl Iterator<Item = DecodedPtr<'_>> {
-        let k = self.k();
-        let mut crc = crc_none(k);
-        let mut ec = None;
-
-        self.extent_entries_at(fs).filter_map(move |(pos, e)| match e {
-            ExtentEntry::ptr(ptr) => Some(DecodedPtr {
-                p: ExtentPtrDecoded { crc, ptr: *ptr, ec: ec.take(), ..Default::default() },
-                ptr,
-                pos,
-            }),
-            ExtentEntry::stripe_ptr(s) => {
-                ec = Some(*s);
-                None
-            }
-            e => {
-                if let Some(c) = crc_unpack(k, e) {
-                    crc = c;
-                }
-                None
-            }
-        })
+        self.entries().ptrs_decoded(self.k(), EntrySizes::of(fs))
     }
 
     /// Whether it has data that didn't compress - a crc of compression type

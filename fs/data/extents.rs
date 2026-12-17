@@ -12,7 +12,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
 use crate::data::reflink_format::ReflinkP;
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data_structures::dst_room::DstRoomIn;
-use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, ExtentEntry, ExtentEntryMut, Ptrs};
+use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut, Ptrs};
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -450,29 +450,32 @@ fn crc_size_max(e: ExtentEntry<'_>) -> Option<u32> {
 pub fn extent_merge(fs: &Fs, l: BkeyS<'_>, r: BkeySC<'_>) -> bool {
     let mut l = l.arm::<Ptrs>().expect("->key_merge of a key type with pointers");
     let r = r.arm::<Ptrs>().expect("->key_merge of a key type with pointers");
+    let (lk, rk) = (*l.k(), *r.k());
+    let sizes = EntrySizes::of(fs);
+    let (le, re) = (l.entries(), r.entries());
 
-    if !l.extent_entries(fs).map(|e| e.ty()).eq(r.extent_entries(fs).map(|e| e.ty())) {
+    if !le.walk(sizes).types().eq(re.walk(sizes).types()) {
         return false;
     }
 
     {
         let rcu = read_lock();
-        if !l.ptrs_decoded(fs).zip(r.ptrs_decoded(fs)).all(|(lp, rp)| ptrs_mergeable(fs, &rcu, &lp.p, &rp.p)) {
+        if !le.ptrs_decoded(&lk, sizes).zip(re.ptrs_decoded(&rk, sizes))
+            .all(|(lp, rp)| ptrs_mergeable(fs, &rcu, &lp.p, &rp.p)) {
             return false;
         }
     }
 
     // Each crc entry pair's data, summed, must fit their type - whichever crc
     // the pair takes:
-    let (lk, rk) = (*l.k(), *r.k());
     let size = |k: &Bkey, e: ExtentEntry<'_>| crc_unpack(k, e).expect("a crc entry pair: their types matched").uncompressed_size;
-    if l.extent_entries(fs).zip(r.extent_entries(fs))
-        .any(|(el, er)| crc_size_max(el).is_some_and(|max| size(&lk, el) + size(&rk, er) > max)) {
+    if le.walk(sizes).zip(re.walk(sizes))
+        .any(|((_, el), (_, er))| crc_size_max(el).is_some_and(|max| size(&lk, el) + size(&rk, er) > max)) {
         return false;
     }
 
     let mut use_right_ptr = false;
-    for (el, er) in l.extent_entries_mut(fs).zip(r.extent_entries(fs)) {
+    for (el, (_, er)) in l.extent_entries_mut(fs).zip(re.walk(sizes)) {
         let mut el = match (el, er) {
             (ExtentEntryMut::ptr(lp), ExtentEntry::ptr(rp)) => {
                 if use_right_ptr {
