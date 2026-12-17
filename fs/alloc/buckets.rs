@@ -192,8 +192,7 @@ impl Dev {
     }
 
     pub fn sector_to_bucket_and_offset(&self, s: u64) -> (u64, u32) {
-        let size = u64::from(self.mi.get().bucket_size);
-        (s / size, (s % size) as u32)
+        self.mi.get().sector_to_bucket_and_offset(s)
     }
 
     pub fn bucket_bytes(&self) -> u64 {

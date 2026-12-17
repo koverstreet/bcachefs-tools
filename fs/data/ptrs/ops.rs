@@ -3,7 +3,7 @@
 //! seen, or rejected - and btree_ptr(_v2)'s own on top of them.
 
 use super::*;
-use crate::init::{passes::RecoveryPass, error::BkeyValidate};
+use crate::init::{dev::DevsMask, passes::RecoveryPass, error::BkeyValidate};
 use crate::{bkey_fsck_err, bkey_fsck_err_on};
 use crate::data::reconcile::trigger::{extent_rebalance_v1_to_text, extent_reconcile_to_text,
                                       extent_reconcile_validate};
@@ -23,17 +23,12 @@ fn extent_ptr_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>, ptr: &Extent
         return Ok(());
     }
 
-    for ptr2 in v.k.ptrs(v.fs) {
-        bkey_fsck_err_on!(v, !core::ptr::eq(ptr, ptr2) && ptr.dev() == ptr2.dev(),
-                          ptr_to_duplicate_device,
-                          "multiple pointers to same device ({})", ptr.dev())?;
-    }
-
     let dev = {
         let rcu = read_lock();
         v.fs.dev_rcu(ptr.dev().into(), &rcu).map(|ca| {
-            let (bucket, bucket_offset) = ca.sector_to_bucket_and_offset(ptr.offset());
-            (bucket, bucket_offset, ca.mi.get().first_bucket, ca.mi.get().nbuckets, ca.mi.get().bucket_size)
+            let mi = ca.mi.get();
+            let (bucket, bucket_offset) = mi.sector_to_bucket_and_offset(ptr.offset());
+            (bucket, bucket_offset, mi.first_bucket, mi.nbuckets, mi.bucket_size)
         })
     };
     let Some((bucket, bucket_offset, first_bucket, nbuckets, bucket_size)) = dev else {
@@ -72,6 +67,7 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
     let (mut have_written, mut have_unwritten, mut have_ec, mut crc_since_last_ptr) =
         (false, false, false, false);
     let (mut have_non_inval_dev_ptrs, mut have_non_inval_dev_ptrs_dirty) = (false, false);
+    let mut devs = DevsMask::default();
 
     let mut walk = es.walk(EntrySizes::of(fs));
     for (i, (_, e)) in walk.by_ref().enumerate() {
@@ -82,12 +78,18 @@ pub fn bkey_ptrs_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>)
 
         match e {
             ExtentEntry::ptr(ptr) => {
+                let real_dev = u32::from(ptr.dev()) != MEMBER_INVALID;
+                if real_dev {
+                    let dev = usize::from(ptr.dev());
+                    bkey_fsck_err_on!(v, devs[dev], ptr_to_duplicate_device,
+                                      "multiple pointers to same device ({})", ptr.dev())?;
+                    devs.set(dev, true);
+                }
                 extent_ptr_validate(v, ptr, size_ondisk)?;
 
                 bkey_fsck_err_on!(v, ptr.cached() && have_ec, ptr_cached_and_erasure_coded,
                                   "cached, erasure coded ptr")?;
 
-                let real_dev = u32::from(ptr.dev()) != MEMBER_INVALID;
                 if real_dev {
                     if !ptr.unwritten() {
                         have_written = true;

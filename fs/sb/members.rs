@@ -136,6 +136,13 @@ pub struct MemberCpu {
     pub btree_allocated_bitmap: u64,
 }
 
+impl MemberCpu {
+    pub fn sector_to_bucket_and_offset(&self, s: u64) -> (u64, u32) {
+        let size = u64::from(self.bucket_size);
+        (s / size, (s % size) as u32)
+    }
+}
+
 const V1_BYTES: usize = Member::V1_BYTES as usize;
 
 pub(crate) const MEMBER_DELETED_UUID: [u8; 16] = [
