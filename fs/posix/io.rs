@@ -240,7 +240,7 @@ impl InodeInfo {
         let new_i_size = new_i_size.min(offset + buf.len() as u64);
 
         let opts = self.io_opts();
-        let op = WriteArgs {
+        let mut op = WriteArgs {
             subvol:      self.inum().subvol,
             pos:         pos(self.inum().inum, offset >> 9),
             target:      opts.foreground_target,
@@ -249,6 +249,7 @@ impl InodeInfo {
             flags:       w::check_enospc,
             ..WriteArgs::new(&write, opts)
         };
+        op.bits.set_nr_replicas(opts.data_replicas);
 
         let mut quota_res = self.quota_reservation();
         quota_res.add(sectors, true)?;

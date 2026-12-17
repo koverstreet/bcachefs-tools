@@ -266,6 +266,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             flags:  w::check_enospc,
             ..WriteArgs::new(write_ref, opts)
         };
+        op.bits.set_nr_replicas(opts.data_replicas);
 
         if d.flush {
             op.set(w::flush);
