@@ -42,7 +42,7 @@ impl AllocRequest<'_, '_> {
     /// ptrs. Whether that's the request done: its durability met, or the one
     /// copy of a cached write, a stripe's block, or a cache device's bucket.
     fn add_new_bucket(&mut self, ob: OpenBucket) -> bool {
-        let durability = u32::from(ob.ca().mi.get().durability);
+        let durability = u32::from(ob.ca().mi.durability());
         assert!(self.nr_effective < u32::from(self.nr_replicas) || durability == 0,
                 "a bucket for a request already complete");
 

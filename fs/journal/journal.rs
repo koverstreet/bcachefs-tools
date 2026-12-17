@@ -2393,11 +2393,11 @@ impl Journal {
             }
 
             prt!(out, "dev {}:\n",                      ca.dev_idx);
-            prt!(out, "durability {}:\n",               ca.mi.get().durability);
+            prt!(out, "durability {}:\n",               ca.mi.durability());
             let mut indent = out.indent(2);
             let out = &mut *indent;
             prt!(out, "nr\t{}\n",                       ring.nr());
-            prt!(out, "bucket size\t{}\n",              ca.mi.get().bucket_size);
+            prt!(out, "bucket size\t{}\n",              ca.mi.bucket_size());
             prt!(out, "available\t{}:{}\n",             ring.available(journal_space_discarded, self.lock.last_seq.get()), ja.sectors_free.get());
             ring.to_text(out);
         }

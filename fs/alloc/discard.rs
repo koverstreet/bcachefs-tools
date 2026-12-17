@@ -279,7 +279,7 @@ impl Dev {
 
 fn dev_bucket_size(fs: &Fs, dev: u64) -> u64 {
     let rcu = read_lock();
-    fs.dev_rcu(dev as u32, &rcu).map_or(0, |ca| ca.mi.get().bucket_size.into())
+    fs.dev_rcu(dev as u32, &rcu).map_or(0, |ca| ca.mi.bucket_size().into())
 }
 
 /// Whether @bucket is one the allocator mustn't use - a device that isn't
@@ -301,7 +301,7 @@ pub(crate) fn discard_opt_enabled(fs: &Fs, ca: &Dev) -> bool {
     if fs.flags.get(FsFlag::discard_mount_opt_set) {
         fs.opts.discard.get()
     } else {
-        ca.mi.get().discard
+        ca.mi.discard()
     }
 }
 
@@ -404,7 +404,7 @@ impl Discard {
     fn submit(self, fs: &Fs, done: GatherRef<'_, Vec<Discard>, waiter::Sync>) {
         let ca = &self.ca;
         let sector = ca.bucket_to_sector(u64_to_bucket(self.dev_bucket).offset);
-        let size = u32::from(ca.mi.get().bucket_size) << 9;
+        let size = u32::from(ca.mi.bucket_size()) << 9;
         // noio: what this waits on mustn't be our own IO
         let _noio = MemallocFlags::noio();
         let mut bio = fs.discards.bioset
@@ -603,14 +603,14 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
         let rcu = read_lock();
         for ca in fs.rw_devs_rcu(&rcu) {
             let u = ca.usage_read_fast();
-            let sectors = u64::from(ca.mi.get().bucket_size);
+            let sectors = u64::from(ca.mi.bucket_size());
             let buckets = |t: DataType| u.buckets[t];
 
             let pending  = sectors * ca.discardable(&u);
             let free     = sectors * buckets(DataType::free);
             let reserve  = sectors * ca.buckets_reserved(Watermark::stripe);
             let target   = sectors * ca.discard_free_target();
-            let capacity = sectors * ca.mi.get().nbuckets;
+            let capacity = sectors * ca.mi.nbuckets();
             let buffer   = capacity * u64::from(fs.opts.journal_rewind_discard_buffer_percent.get()) / 100;
             let buffer_clamped = (buffer as i64).min((free as i64 - target as i64).max(0));
             let release  = pending as i64 - buffer_clamped;
@@ -818,7 +818,7 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
         let Some(bucket) = ca.discard_fast.lock().pop() else { break };
         let bucket = pos(ca.dev_idx.into(), bucket);
         ret = loop {
-            match trans.lockrestart_do(|t| w.one_bucket(t, bucket, ca.mi.get().bucket_size.into())) {
+            match trans.lockrestart_do(|t| w.one_bucket(t, bucket, ca.mi.bucket_size().into())) {
                 Err(e) if e.matches(Errcode::max_discards_in_flight) => ca.discard_slot_wait(&trans, true),
                 r => break r,
             }
@@ -853,7 +853,7 @@ pub(crate) fn fast_discard_bucket_add(ca: &Dev, bucket: u64) {
 /// As dev_get_ioref() has it for a write ref: work queued holding one is
 /// for a device that's rw.
 fn dev_is_rw(ca: &Dev) -> bool {
-    ca.mi.get().state == MemberState::rw
+    ca.mi.state() == MemberState::rw
 }
 
 /// Drop @ca's pointers from what backpointer @bp points to - its data's lost,

@@ -711,7 +711,7 @@ impl<'a> DevReader<'a> {
 
     fn read_bucket(&mut self, read: &ReadLock<'_>, bucket: usize) -> Result<(), BchError> {
         let (fs, ca) = (self.fs, self.ca);
-        let bucket_size = u64::from(ca.mi.get().bucket_size);
+        let bucket_size = u64::from(ca.mi.bucket_size());
         let start = self.bucket_to_sector(bucket);
         let (mut offset, end) = (start, start + bucket_size);
         let mut saw_bad = false;
@@ -920,7 +920,7 @@ fn journal_devs(fs: &Fs, want: impl Fn(&Dev) -> bool, degraded: bool)
             continue;
         }
 
-        let state = ca.mi.get().state;
+        let state = ca.mi.state();
         let ioref = (state == MemberState::rw ||
                      state == MemberState::ro)
             .then(|| fs.dev_get_ioref::<DevReadRefKind>(ca.dev_idx.into()))

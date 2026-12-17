@@ -53,13 +53,13 @@ impl AllocRequest<'_, '_> {
     fn btree_bitmap_mismatch(&self, ca: &Dev, b: u64) -> bool {
         self.btree_bitmap != AllocBtreeBitmap::any &&
             (self.btree_bitmap == AllocBtreeBitmap::yes) !=
-            ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.get().bucket_size.into(), false)
+            ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.bucket_size().into(), false)
     }
 
     /// The bucket the next btree bitmap granule past bucket @b starts in -
     /// None past the bitmap, for a btree node, as nothing there is marked.
     fn next_granule_bucket(&self, ca: &Dev, b: u64) -> Option<u64> {
-        let shift = ca.mi.get().btree_bitmap_shift;
+        let shift = ca.mi.btree_bitmap_shift();
         if self.btree_bitmap == AllocBtreeBitmap::yes && ca.bucket_to_sector(b) > 64 << shift {
             return None;
         }
@@ -80,7 +80,7 @@ impl Fs {
     /// marks those the new range brings in.
     fn superblock_bucket_unmarked(&self, ca: &Dev, b: u64) -> bool {
         let marked = self.recovery.runner.passes_complete.get().has(RecoveryPass::trans_mark_dev_sbs);
-        !(marked && ca.mi.get().freespace_initialized) && ca.is_superblock_bucket(b)
+        !(marked && ca.mi.freespace_initialized()) && ca.is_superblock_bucket(b)
     }
 
     /// Whether @bucket may be taken: not open, not nocow locked.
@@ -139,8 +139,8 @@ impl Fs {
 
         let rcu = read_lock();
         let (total, max) = self.rw_devs_rcu(&rcu)
-            .filter(|ca| ca.mi.get().data_allowed.contains(req.data_type.into()))
-            .fold((0, 0), |(total, max), ca| (total + ca.mi.get().nbuckets, u64::max(max, ca.mi.get().nbuckets)));
+            .filter(|ca| ca.mi.data_allowed().contains(req.data_type.into()))
+            .fold((0, 0), |(total, max), ca| (total + ca.mi.nbuckets(), u64::max(max, ca.mi.nbuckets())));
         max > total - max
     }
 
@@ -227,7 +227,7 @@ impl TransAttempt<'_, '_> {
     fn bucket_alloc_early(&self, ca: &Dev, req: &mut AllocRequest)
         -> Result<Option<OpenBucket>, BchError>
     {
-        let first_bucket = u64::from(ca.mi.get().first_bucket);
+        let first_bucket = u64::from(ca.mi.first_bucket());
         let cursor = &ca.alloc_cursor[req.btree_bitmap as usize];
         let mut start = first_bucket.max(cursor.get());
 
@@ -257,7 +257,7 @@ impl TransAttempt<'_, '_> {
             let b = p.offset;
             *alloc_cursor = b;
 
-            if p.inode != u64::from(ca.dev_idx) || b >= ca.mi.get().nbuckets {
+            if p.inode != u64::from(ca.dev_idx) || b >= ca.mi.nbuckets() {
                 return Ok(None);
             }
 
@@ -297,8 +297,8 @@ impl TransAttempt<'_, '_> {
     {
         let dev = u64::from(ca.dev_idx);
         let end = pos(dev, genbits | BUCKET_MASK);
-        let min = genbits | u64::from(ca.mi.get().first_bucket);
-        let shift = ca.mi.get().btree_bitmap_shift;
+        let min = genbits | u64::from(ca.mi.first_bucket());
+        let shift = ca.mi.btree_bitmap_shift();
 
         let mut p = start;
         if !forwards {
@@ -367,7 +367,7 @@ impl TransAttempt<'_, '_> {
     fn bucket_alloc_freelist(&self, ca: &Dev, req: &mut AllocRequest)
         -> Result<Option<OpenBucket>, BchError>
     {
-        let first_bucket = u64::from(ca.mi.get().first_bucket);
+        let first_bucket = u64::from(ca.mi.first_bucket());
         let cursor = &ca.alloc_cursor[req.btree_bitmap as usize];
         let mut start = first_bucket.max(cursor.get());
 
@@ -398,8 +398,8 @@ impl TransAttempt<'_, '_> {
         -> Result<Option<OpenBucket>, BchError>
     {
         let target = ca.sector_to_bucket(ca.frac_to_offset(req.target_frac))
-            .max(ca.mi.get().first_bucket.into())
-            .min(ca.mi.get().nbuckets - 1);
+            .max(ca.mi.first_bucket().into())
+            .min(ca.mi.nbuckets() - 1);
         let mut best: Option<OpenBucket> = None;
 
         for g in 0..FREESPACE_GENBITS_NR {
@@ -455,7 +455,7 @@ impl TransAttempt<'_, '_> {
     /// bucket_alloc_blocked if there's still none.
     pub fn bucket_alloc(&self, req: &mut AllocRequest, ca: &Dev) -> Result<OpenBucket, BchError> {
         let fs = self.fs();
-        let freespace = ca.mi.get().freespace_initialized;
+        let freespace = ca.mi.freespace_initialized();
         let mut waiting = false;
         let mut space_coming = false;
 
@@ -470,7 +470,7 @@ impl TransAttempt<'_, '_> {
             ca.usage_read_fast_into(&mut req.usage);
             let avail = ca.free_buckets_at(&req.usage, req.watermark);
 
-            if req.usage.buckets[DataType::need_discard] > avail.min(ca.mi.get().nbuckets >> 7) {
+            if req.usage.buckets[DataType::need_discard] > avail.min(ca.mi.nbuckets() >> 7) {
                 fs.do_discards_async();
             }
             if req.usage.buckets[DataType::need_gc_gens] > avail {

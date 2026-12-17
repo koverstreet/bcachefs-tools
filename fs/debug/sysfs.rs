@@ -439,8 +439,8 @@ pub(crate) static FS_GROUPS: Groups<FsDir, { FS_GROUPS_NR + 1 }> = Groups::new([
 
 const DEV: &[Attr<Dev, BchError>] = &[
     Attr::ro(c"uuid",                   |ca, out| prt!(out, "{}\n", ca.uuid)),
-    Attr::ro(c"first_bucket",           |ca, out| writeln!(out, "{}", ca.mi.get().first_bucket)),
-    Attr::ro(c"nbuckets",               |ca, out| writeln!(out, "{}", ca.mi.get().nbuckets)),
+    Attr::ro(c"first_bucket",           |ca, out| writeln!(out, "{}", ca.mi.first_bucket())),
+    Attr::ro(c"nbuckets",               |ca, out| writeln!(out, "{}", ca.mi.nbuckets())),
 
     Attr::ro(c"has_data",               |ca, out| {
         ca.has_data().to_text(out);

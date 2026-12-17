@@ -302,6 +302,10 @@ impl<T> Volatile<T> {
     pub fn get_mut(&mut self) -> &mut T {
         self.0.get_mut()
     }
+
+    pub fn as_ptr(&self) -> *mut T {
+        self.0.get()
+    }
 }
 
 impl<T: Copy + VolatileValue> Volatile<T> {

@@ -397,7 +397,7 @@ impl Moving<'_> {
             r => fs.log().err_msg(r, message!("flushing btree write buffer"))?,
         }
 
-        for b in w.buckets.start..w.buckets.end.min(ca.mi.get().nbuckets) {
+        for b in w.buckets.start..w.buckets.end.min(ca.mi.nbuckets()) {
             BpExtents::bucket(&ca, b, w.generation, w.copygc)
                 .for_each(trans, BtreeIterFlags::empty(), last_flushed.borrow(), |t, bp, ext| {
                     walker.bp(t, bp, ext)?;
@@ -448,7 +448,7 @@ impl Moving<'_> {
 
         fs.event_inc_trace(events::evacuate_bucket, |out| {
             write!(out, "bucket: {bucket} gen: {generation} ret {}\n", crate::errcode::display_or(ret.err(), "(No error)"));
-            write!(out, "{sectors}/{} sectors\n", { ca.mi.get().bucket_size });
+            write!(out, "{sectors}/{} sectors\n", { ca.mi.bucket_size() });
         });
         ret
     }

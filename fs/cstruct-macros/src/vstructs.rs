@@ -267,6 +267,10 @@ fn transparent_word(item: &syn::DeriveInput) -> Result<&syn::Type, String> {
 /// field by field - an array's element by element - each as its own Volatile
 /// would, so a torn one is each field of some value, and its padding is never
 /// read. That its readers can take one is what deriving it says.
+///
+/// And a getter on the Volatile for each field not an array, named for it:
+/// that field's load alone, where get() would load them all to read one - a
+/// field projection, faked until the language has them (util/projections.rs).
 pub(crate) fn derive_volatile_value(input: TokenStream) -> Result<TokenStream, String> {
     let item: syn::DeriveInput = syn::parse2(input).map_err(|e| e.to_string())?;
     let name = &item.ident;
@@ -287,6 +291,15 @@ pub(crate) fn derive_volatile_value(input: TokenStream) -> Result<TokenStream, S
             _ => (quote!(#m: #vv::load(&raw mut (*p).#m)), quote!(#vv::store(&raw mut (*p).#m, v.#m);)),
         }
     }).unzip();
+    let getters = s.fields.iter().filter_map(|f| {
+        let (vis, m, ty) = (&f.vis, f.ident.as_ref()?, &f.ty);
+        (!matches!(ty, syn::Type::Array(_))).then(|| quote! {
+            #vis fn #m(&self) -> #ty {
+                let p = self.as_ptr();
+                unsafe { #vv::load(&raw mut (*p).#m) }
+            }
+        })
+    });
     let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
     Ok(quote! {
         unsafe impl #impl_generics #vv for #name #ty_generics #where_clause {
@@ -296,6 +309,11 @@ pub(crate) fn derive_volatile_value(input: TokenStream) -> Result<TokenStream, S
             unsafe fn store(p: *mut Self, v: Self) {
                 unsafe { #(#stores)* }
             }
+        }
+
+        #[allow(dead_code)]
+        impl #impl_generics crate::util::projections::Volatile<#name #ty_generics> #where_clause {
+            #(#getters)*
         }
     })
 }

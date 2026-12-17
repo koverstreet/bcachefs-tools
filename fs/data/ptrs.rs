@@ -629,7 +629,7 @@ fn cached_ptr_drop_reason(fs: &Fs, opts: &IoOpts, d: &DecodedPtr<'_>, have_cache
     if ca.is_some_and(|ca| ca.dev_ptr_stale(ptr, rcu)) {
         return Some("pointer is stale");
     }
-    if ca.is_none_or(|ca| ca.mi.get().state == MemberState::evacuating) {
+    if ca.is_none_or(|ca| ca.mi.state() == MemberState::evacuating) {
         return Some("device bad or evacuating");
     }
 

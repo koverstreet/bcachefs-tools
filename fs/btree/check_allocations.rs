@@ -453,7 +453,7 @@ fn gc_alloc_done(fs: &Fs) -> Result<(), BchError> {
 
 fn gc_alloc_start(fs: &Fs) -> Result<(), BchError> {
     for ca in fs.members() {
-        if ca.buckets_gc.prealloc_n(ca.mi.get().nbuckets as usize).is_err() {
+        if ca.buckets_gc.prealloc_n(ca.mi.nbuckets() as usize).is_err() {
             return fs.throw(Errcode::ENOMEM_gc_alloc_start);
         }
     }

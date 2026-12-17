@@ -183,7 +183,7 @@ impl DevDrop<'_> {
                 }
                 let ca = fs.dev_rcu(dev, &rcu);
                 nr_good += u32::from(ca.is_some_and(|ca| {
-                    ca.mi.get().state != MemberState::evacuating
+                    ca.mi.state() != MemberState::evacuating
                 }));
                 if ca.is_none() {
                     lost.set(i, true);

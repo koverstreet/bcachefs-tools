@@ -72,7 +72,7 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<Op
         opt::metadata_replicas::INDEX => bracket(S::Metadata)?,
         opt::durability::INDEX => {
             if let (false, Some(OptValue::durability(d))) = (post, v) &&
-               d > ca.expect("a device option").mi.get().durability {
+               d > ca.expect("a device option").mi.durability() {
                 fs.request_scan(S::Pending, false)?;
             }
             bracket(S::Device(dev()))?;
@@ -119,7 +119,7 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, v: OptValue, change: b
         OptValue::rotational(rotational) => {
             // Offline: there's no post hook, and nothing to race with
             if let Some(ca) = ca {
-                if change && rotational != ca.mi.get().rotational && !fs.flags.get(FsFlag::started) {
+                if change && rotational != ca.mi.rotational() && !fs.flags.get(FsFlag::started) {
                     rotational_changed(fs, ca);
                 }
             }
@@ -186,7 +186,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Opt
             let state = fs.state_lock_read();
             if let Some(ca) = ca {
                 if fs.flags.get(FsFlag::rw) && ca.is_online() &&
-                   ca.mi.get().state == MemberState::rw {
+                   ca.mi.state() == MemberState::rw {
                     fs.dev_allocator_set_rw(ca.dev_idx.into(), true);
                     state.recalc_capacity();
                 }

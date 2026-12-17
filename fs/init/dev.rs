@@ -823,7 +823,7 @@ fn dev_alloc(fs: &Fs, member: &Member) -> Option<NewDev> {
         let mut this = ca.as_pin_mut().project();
         *this.uuid = member.uuid;
         *this.nr_btree_reserve =
-            BTREE_NODE_RESERVE.div_ceil(u32::from(this.mi.get().bucket_size) / fs.btree_sectors());
+            BTREE_NODE_RESERVE.div_ceil(u32::from(this.mi.bucket_size()) / fs.btree_sectors());
         this.sb_read_scratch.set(Some(Pin::into_inner(kbox_pin_init(SbReadScratch::new()).ok()?)));
     }
     ca.as_pin_mut().buckets_alloc().ok()?;
@@ -1099,7 +1099,7 @@ impl StateLockWrite<'_> {
     fn dev_read_write(&self, ca: &Dev) {
         let fs = self.fs();
 
-        assert_eq!(ca.mi.get().state, MemberState::rw,
+        assert_eq!(ca.mi.state(), MemberState::rw,
                    "device {ca} going read-write, not rw");
 
         self.dev_allocator_add(ca);
@@ -1126,7 +1126,7 @@ impl StateLockWrite<'_> {
         let fs = self.fs();
         let rw = MemberState::rw;
 
-        if ca.mi.get().state == rw && new_state != rw {
+        if ca.mi.state() == rw && new_state != rw {
             let mut new_rw_devs: DevsMask = fs.allocator.rw_devs[DataType::free].load_values();
             new_rw_devs.set(ca.dev_idx.into(), false);
 
@@ -1141,7 +1141,7 @@ impl StateLockWrite<'_> {
         -> Result<(), BchError>
     {
         let fs = self.fs();
-        let state = ca.mi.get().state;
+        let state = ca.mi.state();
 
         let was_rw = state == MemberState::rw;
         let do_reconcile_scan = new_state == MemberState::rw || new_state == MemberState::evacuating;
@@ -1323,7 +1323,7 @@ impl StateLockWrite<'_> {
             ca.removing.set(false);
 
             if fs.flags.get(FsFlag::rw) &&
-               ca.mi.get().state == MemberState::rw &&
+               ca.mi.state() == MemberState::rw &&
                !ca.io_ref_read.is_zero() {
                 self.dev_read_write(ca);
             }
@@ -1350,7 +1350,7 @@ impl Fs {
          * the state option - to drain.
          */
         #[cfg(kernel)]
-        if ca.mi.get().state == MemberState::rw && new_state != MemberState::rw {
+        if ca.mi.state() == MemberState::rw && new_state != MemberState::rw {
             if let Some(sb) = self.vfs_super() {
                 sb.try_sync();
             }
@@ -1423,7 +1423,7 @@ impl Fs {
 
     pub fn dev_add_initialize(&self, ca: &Dev) -> Result<(), BchError> {
         use MemberInitialized as I;
-        let mut state = ca.mi.get().initialized;
+        let mut state = ca.mi.initialized();
 
         if state == I::pre_dev_usage {
             dev_usage_init(ca, false)?;
@@ -1550,7 +1550,7 @@ impl Fs {
                 self.dev_add_initialize(&ca)
                     .inspect_err(|e| prt!(err, "error marking new superblock: {}\n", e))?;
 
-                if ca.mi.get().state == MemberState::rw {
+                if ca.mi.state() == MemberState::rw {
                     state.dev_read_write(&ca);
                 }
             }
@@ -1719,7 +1719,7 @@ impl Fs {
             return self.throw(Errcode::device_has_been_removed);
         }
 
-        let old_nbuckets = ca.mi.get().nbuckets;
+        let old_nbuckets = ca.mi.nbuckets();
 
         if nbuckets < old_nbuckets {
             prt!(err, "Cannot shrink yet\n");
@@ -1737,7 +1737,7 @@ impl Fs {
             return self.throw(Errcode::device_size_too_big);
         }
 
-        let bucket_size = u64::from(ca.mi.get().bucket_size);
+        let bucket_size = u64::from(ca.mi.bucket_size());
         if let Some(ca) = ca.io_ref_read.tryget() {
             let capacity = blkdev::capacity(ca.bdev());
             if capacity < bucket_size * nbuckets {
@@ -1760,7 +1760,7 @@ impl Fs {
          * dev_freespace_init() sets it again; after a crash, mount
          * initializes freespace for the whole device.
          */
-        let freespace_initialized = ca.mi.get().freespace_initialized;
+        let freespace_initialized = ca.mi.freespace_initialized();
 
         {
             let mut sb = self.sb_lock();
@@ -2039,7 +2039,7 @@ impl Fs {
                 self.write_super(&mut sb);
             }
 
-            if ca.mi.get().freespace_initialized {
+            if ca.mi.freespace_initialized() {
                 ca.resize_alloc(old_nbuckets, new_nbuckets)?;
             }
         }

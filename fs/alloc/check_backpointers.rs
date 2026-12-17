@@ -522,11 +522,11 @@ pub(crate) fn check_one_bucket_backpointer_mismatch(trans: &BtreeTrans<'_>, ca: 
 /// copygc, until 1/128 of the device's buckets are short.
 pub(crate) fn schedule_backpointers_repair(ca: &Dev, bucket: u64, copygc: bool) {
     let nr = ca.bucket_backpointer_mismatch.nr();
-    let allowed = if copygc { ca.mi.get().nbuckets >> 7 } else { 0 };
+    let allowed = if copygc { ca.mi.nbuckets() >> 7 } else { 0 };
 
     let mut buf = crate::ratelimit!(ca.log()).msg();
     prt!(&mut buf, "Detected missing backpointers in bucket {bucket}, now have {nr}/{} with missing\n",
-         { ca.mi.get().nbuckets });
+         { ca.mi.nbuckets() });
 
     let flags = if nr < allowed {
         RunRecoveryPassFlags::ratelimit
@@ -698,7 +698,7 @@ fn backpointer_node_has_missing(fs: &Fs, k: BkeySC<'_>) -> bool {
             while p.inode <= k.k.p.inode && p.inode < u64::from(fs.sb.nr_devices.get()) {
                 if let Some(ca) = fs.dev_rcu(p.inode as u32, &rcu) {
                     let bucket = BackpointerPos::from_bpos(fs, p).bucket(ca);
-                    let nbuckets = ca.mi.get().nbuckets;
+                    let nbuckets = ca.mi.nbuckets();
                     let mismatch = ca.bucket_backpointer_mismatch.bits(&rcu);
                     let empty = ca.bucket_backpointer_empty.bits(&rcu);
 
@@ -792,7 +792,7 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
 
     let (mut nr_buckets, mut nr_mismatches, mut nr_empty) = (0u64, 0u64, 0u64);
     for ca in fs.members() {
-        nr_buckets += ca.mi.get().nbuckets;
+        nr_buckets += ca.mi.nbuckets();
         nr_mismatches += ca.bucket_backpointer_mismatch.nr();
         nr_empty += ca.bucket_backpointer_empty.nr();
     }
@@ -832,7 +832,7 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
 
         trans.write_buffer_flush_sync()?;
         for ca in fs.members() {
-            for b in (0..ca.mi.get().nbuckets).filter(|&b| ca.bucket_backpointer_mismatch.test(b)) {
+            for b in (0..ca.mi.nbuckets()).filter(|&b| ca.bucket_backpointer_mismatch.test(b)) {
                 // The walk put back the missing ones: if the bucket is over
                 // now, it had bad ones the shortfall hid, which this deletes
                 bucket_backpointer_mismatch(&trans, &ca, b, s.last_flushed.borrow())?;
@@ -946,7 +946,7 @@ impl BucketBitmap {
         let w = l.published();
 
         if w.buckets.with(|words| words.is_empty()) {
-            w.buckets.rebuild(bits_to_longs(ca.mi.get().nbuckets as usize), |_| ())
+            w.buckets.rebuild(bits_to_longs(ca.mi.nbuckets() as usize), |_| ())
                 .or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
         }
 

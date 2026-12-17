@@ -36,7 +36,7 @@ impl Dev {
     /// The buckets held back from allocations at @watermark - for those at
     /// the watermarks under it.
     pub fn buckets_reserved(&self, watermark: Watermark) -> u64 {
-        let (some, btree) = (self.mi.get().nbuckets >> 6, u64::from(self.nr_btree_reserve));
+        let (some, btree) = (self.mi.nbuckets() >> 6, u64::from(self.nr_btree_reserve));
 
         match watermark {
             Watermark::stripe => 2 * some + 2 * btree,
@@ -98,9 +98,9 @@ impl Dev {
     /// nothing moved: stopping short of reserved_sectors leaves no space
     /// writable now, with cached buckets sitting unreclaimed.
     pub fn should_invalidate_buckets(&self, u: &DevUsage) -> u64 {
-        let reserved = self.reserved_sectors.get().div_ceil(self.mi.get().bucket_size.into())
+        let reserved = self.reserved_sectors.get().div_ceil(self.mi.bucket_size().into())
             .max(self.buckets_reserved(Watermark::stripe));
-        let want_free = reserved + (self.mi.get().nbuckets >> 5);
+        let want_free = reserved + (self.mi.nbuckets() >> 5);
         let free = u.buckets[DataType::free];
         let cached = u.buckets[DataType::cached] as i64;
         (want_free as i64 - free as i64).clamp(0, cached) as u64

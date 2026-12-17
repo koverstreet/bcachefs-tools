@@ -1364,7 +1364,7 @@ impl Fs {
             let state = self.state_lock_write();
             let rcu = read_lock();
             for ca in self.online_devs_rcu(&rcu) {
-                if ca.mi.get().state == MemberState::rw {
+                if ca.mi.state() == MemberState::rw {
                     state.dev_allocator_add(ca);
                 }
             }
@@ -1425,7 +1425,7 @@ impl Fs {
             let mut missing = false;
             for ca in self.members() {
                 if !ca.is_online() &&
-                   (ca.mi.get().state != MemberState::evacuating ||
+                   (ca.mi.state() != MemberState::evacuating ||
                     !ca.has_data().is_empty()) {
                     prt!(err, "Cannot mount without device {}\n", ca.dev_idx);
                     err.indent_add(2);

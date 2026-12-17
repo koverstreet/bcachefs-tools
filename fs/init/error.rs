@@ -990,7 +990,7 @@ pub(crate) fn io_error_work(ca: &Dev) {
     let state = fs.state_lock_write();
     if ca.removing() ||
        fs.flags.get(FsFlag::stopping) ||
-       ca.mi.get().state >= MemberState::ro {
+       ca.mi.state() >= MemberState::ro {
         return;
     }
 

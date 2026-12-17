@@ -123,7 +123,7 @@ fn dev_reserved_sectors(ca: &Dev, gc_reserve: u64, capacity: u64) -> u64 {
 
     let alloc_reserve = (ca.buckets_reserved(Watermark::normal) +
                          3)                         // btree, copygc, rebalance write points
-        * u64::from(ca.mi.get().bucket_size) * 2;
+        * u64::from(ca.mi.bucket_size()) * 2;
 
     let gc_share = match capacity {
         0 => 0,
@@ -154,7 +154,7 @@ pub(crate) fn recalc_capacity(fs: &Fs) {
         ca.reserved_sectors.set(r.unwrap_or(0));
         if let Some(r) = r {
             reserved += r;
-            bucket_size_max = bucket_size_max.max(u32::from(ca.mi.get().bucket_size));
+            bucket_size_max = bucket_size_max.max(u32::from(ca.mi.bucket_size()));
         }
     }
     drop(rcu);
@@ -202,7 +202,7 @@ impl Fs {
     /// The smallest rw device's capacity, in sectors - U64_MAX with none.
     pub fn min_rw_member_capacity(&self) -> u64 {
         let rcu = read_lock();
-        self.rw_devs_rcu(&rcu).map(|ca| ca.mi.get().nbuckets * u64::from(ca.mi.get().bucket_size)).min().unwrap_or(u64::MAX)
+        self.rw_devs_rcu(&rcu).map(|ca| ca.mi.nbuckets() * u64::from(ca.mi.bucket_size())).min().unwrap_or(u64::MAX)
     }
 }
 
@@ -210,13 +210,13 @@ impl Fs {
 /// user data of a device of durability 0; the rest, what it allows, with
 /// durability.
 fn dev_allocator_set_rw(fs: &Fs, ca: &Dev, rw: bool) {
-    let allowed = |t: DataType| ca.mi.get().data_allowed.contains(t.into());
+    let allowed = |t: DataType| ca.mi.data_allowed().contains(t.into());
 
     for (t, devs) in fs.allocator.rw_devs.iter() {
         let data_type_rw = rw && match t {
             DataType::free   => true,
-            DataType::cached => allowed(DataType::user) && ca.mi.get().durability == 0,
-            _                                 => allowed(t) && ca.mi.get().durability != 0,
+            DataType::cached => allowed(DataType::user) && ca.mi.durability() == 0,
+            _                                 => allowed(t) && ca.mi.durability() != 0,
         };
         devs.set_aliased(ca.dev_idx.into(), data_type_rw);
     }
@@ -427,7 +427,7 @@ impl DevPlaceable {
 
         let usage = ca.usage.get();
         let buckets = |t: DataType| percpu_field!(usage, d[t.0 as usize].buckets).sum_nonnegative();
-        let bucket_size = u64::from(ca.mi.get().bucket_size);
+        let bucket_size = u64::from(ca.mi.bucket_size());
 
         // Not the allocator's free or available buckets: those take out open
         // buckets. An open bucket's space is already counted - as free if
@@ -820,7 +820,7 @@ impl Fs {
         let rcu = read_lock();
         for ca in self.devs_rcu(&rcu) {
             write!(out, "  {ca}: {} free, durability {}{}\n", sz(DevPlaceable::new(ca).eventual),
-                   ca.mi.get().durability, if ca.is_rw() { "" } else { ", not rw" });
+                   ca.mi.durability(), if ca.is_rw() { "" } else { ", not rw" });
         }
     }
 

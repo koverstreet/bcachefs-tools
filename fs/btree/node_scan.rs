@@ -323,7 +323,7 @@ fn read_btree_nodes(fs: &Fs) -> Result<(), BchError> {
         let mut msg = fs.log().msg().notice();
         prt!(&mut msg, "scanning for btree nodes on");
 
-        for ca in fs.online_members().filter(|ca| ca.mi.get().data_allowed.contains(DataType::btree.into())) {
+        for ca in fs.online_members().filter(|ca| ca.mi.data_allowed().contains(DataType::btree.into())) {
             let name = ca.name();
             let job_ca = ca.clone();
 

@@ -508,7 +508,7 @@ impl OpenBucketRef {
         ExtentPtr::new()
             .with_generation(id.generation())
             .with_dev(id.dev())
-            .with_offset(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.get().bucket_size) -
+            .with_offset(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()) -
                          u64::from(self.sectors_free.get()))
     }
 }
@@ -784,7 +784,7 @@ impl Fs {
         ob.data_type.set(0);
         {
             let mut l = ob.lock.lock();
-            ob.sectors_free.set(ca.mi.get().bucket_size.into());
+            ob.sectors_free.set(ca.mi.bucket_size().into());
             ob.counted.set(DataType::free);
             ca.nr_open[DataType::free].fetch_add(1, Relaxed);
             l.published().id.set(OpenBucketId::new()
@@ -1118,7 +1118,7 @@ impl Fs {
            !self.dev_in_target(ca.dev_idx.into(), req.target.into(), &read_lock()) {
             return false;
         }
-        ca.is_rw() && ca.is_online() && ca.mi.get().data_allowed.contains(req.data_type.into())
+        ca.is_rw() && ca.is_online() && ca.mi.data_allowed().contains(req.data_type.into())
     }
 
     #[cold]
@@ -1158,12 +1158,12 @@ impl Fs {
     }
 
     fn dev_alloc_debug_header(out: &mut Printbuf, ca: &Dev) {
-        write!(out, "Dev {} ({}): {}", ca, ca.dev_idx, ca.mi.get().state);
+        write!(out, "Dev {} ({}): {}", ca, ca.dev_idx, ca.mi.state());
         if !ca.is_online() {
             write!(out, " (offline)");
         }
         write!(out, "\nData allowed:\t");
-        data_types_to_text(out, ca.mi.get().data_allowed);
+        data_types_to_text(out, ca.mi.data_allowed());
         write!(out, "\n");
         ca.alloc_debug_to_text(&mut out.indent(2));
         write!(out, "\n");
@@ -1396,7 +1396,7 @@ impl Fs {
 
 impl ToText for OpenBucketRef {
     fn to_text(&self, out: &mut Printbuf) {
-        let bucket_size = u32::from(self.ca().mi.get().bucket_size);
+        let bucket_size = u32::from(self.ca().mi.bucket_size());
         write!(out, "{} ref {} ", self.idx().get(), self.pin.load(Relaxed));
         DataType(self.data_type.get().into()).to_text(out);
         let id = self.id();

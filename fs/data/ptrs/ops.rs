@@ -201,8 +201,8 @@ pub(crate) fn extent_ptr_to_text(out: &mut Printbuf, fs: Option<&Fs>, ptr: &Exte
             let (b, offset) = ca.sector_to_bucket_and_offset(ptr.offset());
             write!(out, "{:>6} {}:{}:{} gen {}", ca.name().to_str().unwrap_or("(invalid name)"),
                    ptr.dev(), b, offset, ptr.generation());
-            if ca.mi.get().durability != 1 {
-                write!(out, " d={}", ca.mi.get().durability);
+            if ca.mi.durability() != 1 {
+                write!(out, " d={}", ca.mi.durability());
             }
 
             let gens_valid = fs.flags.get(FsFlag::new_fs) ||

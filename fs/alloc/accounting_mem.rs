@@ -750,7 +750,7 @@ pub(crate) fn usage_of<R>(fs: &Fs, pos: &DiskAccountingPos<Unvalidated>, d: &[u6
             if let (Some(ca), Some(t)) = (fs.dev_rcu(r.dev.into(), &rcu), r.known_data_type()) {
                 if t.is_hidden() {
                     let buckets = accounting::DevDataTypeCounters::from_slice(d).buckets;
-                    usage.hidden = buckets.wrapping_mul(ca.mi.get().bucket_size.into());
+                    usage.hidden = buckets.wrapping_mul(ca.mi.bucket_size().into());
                 }
                 let i = t.0 as usize;
                 ret = Some(dev([percpu_field!(ca.usage.get(), d[i].buckets),

@@ -686,7 +686,7 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
 /// do_reconcile_phys().
 fn reconcile_phys(fs: &Fs, phase: &'static Phase) -> Result<(), BchError> {
     let devs: Vec<u32> = Vec::try_from_iter(fs.members()
-        .filter(|ca| ca.mi.get().rotational && ca.is_online())
+        .filter(|ca| ca.mi.rotational() && ca.is_online())
         .map(|ca| u32::from(ca.dev_idx)))?;
     let name = fs.name().to_str().unwrap_or("?");
 

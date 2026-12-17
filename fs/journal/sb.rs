@@ -155,7 +155,7 @@ pub fn journal_pos_from_member_info_set(fs: &Fs, sb: &mut SbLockGuard<'_>) {
 
         let cur = ca.with_journal_ring(|r| r.idx(JournalBucketStage::JOURNAL_BUCKET_cur));
         m.last_journal_bucket = Le32::new(cur);
-        m.last_journal_bucket_offset = Le32::new(u32::from(ca.mi.get().bucket_size) - ja.sectors_free.get());
+        m.last_journal_bucket_offset = Le32::new(u32::from(ca.mi.bucket_size()) - ja.sectors_free.get());
     }
 }
 
@@ -171,7 +171,7 @@ pub fn journal_pos_from_member_info_resume(fs: &Fs) {
             ca.with_journal_ring(|r| r.set_cur(idx));
         }
         let offset = m.last_journal_bucket_offset.get();
-        let bucket_size = u32::from(ca.mi.get().bucket_size);
+        let bucket_size = u32::from(ca.mi.bucket_size());
         if offset <= bucket_size {
             ca.journal.sectors_free.set(bucket_size - offset);
         }

@@ -684,7 +684,7 @@ fn bitmap_coarsen(bitmap: u64, by: u32) -> u64 {
 
 impl Dev {
     pub(crate) fn btree_bitmap_marked_sectors(&self, start: u64, sectors: u32, with_gc: bool) -> bool {
-        let shift = self.mi.get().btree_bitmap_shift;
+        let shift = self.mi.btree_bitmap_shift();
         let end = start + u64::from(sectors);
         if end > 64u64 << shift {
             return false;
@@ -692,11 +692,11 @@ impl Dev {
 
         let gc = if with_gc { self.btree_allocated_bitmap_gc.get() } else { !0 };
         let want = bitmap_bits(start, end, shift);
-        self.mi.get().btree_allocated_bitmap & gc & want == want
+        self.mi.btree_allocated_bitmap() & gc & want == want
     }
 
     pub(crate) fn btree_bitmap_marked_sectors_any(&self, start: u64, sectors: u32) -> bool {
-        let shift = self.mi.get().btree_bitmap_shift;
+        let shift = self.mi.btree_bitmap_shift();
         let bitmap_end = 64u64 << shift;
         if start >= bitmap_end {
             return false;
@@ -704,7 +704,7 @@ impl Dev {
 
         /* a bucket can run past the bitmap's end, and its bit 64 past a u64 */
         let end = (start + u64::from(sectors)).min(bitmap_end);
-        self.mi.get().btree_allocated_bitmap & bitmap_bits(start, end, shift) != 0
+        self.mi.btree_allocated_bitmap() & bitmap_bits(start, end, shift) != 0
     }
 
     fn set_btree_bitmap_gc(&self, _sb: &SbLockGuard<'_>, v: u64) {
@@ -818,8 +818,8 @@ impl Fs {
             {
                 let rcu = read_lock();
                 for ca in self.devs_rcu(&rcu) {
-                    let shift = ca.mi.get().btree_bitmap_shift;
-                    old += u64::from(ca.mi.get().btree_allocated_bitmap.count_ones()) << shift;
+                    let shift = ca.mi.btree_bitmap_shift();
+                    old += u64::from(ca.mi.btree_allocated_bitmap().count_ones()) << shift;
                     let gc = ca.btree_allocated_bitmap_gc.get();
                     new += u64::from(gc.count_ones()) << shift;
 
@@ -849,7 +849,7 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
     for ca in fs.members() {
         let u = ca.usage_read_fast();
         let btree_sectors = ca.bucket_to_sector(u.buckets[DataType::btree]);
-        let bitmap_sectors = u64::from(ca.mi.get().btree_allocated_bitmap.count_ones()) << ca.mi.get().btree_bitmap_shift;
+        let bitmap_sectors = u64::from(ca.mi.btree_allocated_bitmap().count_ones()) << ca.mi.btree_bitmap_shift();
 
         if btree_sectors * 4 < bitmap_sectors {
             prt!(msg, "{} has {} btree buckets and {} marked in bitmap\n", *ca,
@@ -971,7 +971,7 @@ impl Fs {
         let rcu = read_lock();
         let ca = self.io_ref_tryget::<R>(self.dev_rcu(dev, &rcu)?)?;
         // then_some(), eager: a write ref on a device that isn't rw is put
-        (R::RW == READ || ca.mi.get().state == MemberState::rw).then_some(ca)
+        (R::RW == READ || ca.mi.state() == MemberState::rw).then_some(ca)
     }
 
     pub(crate) fn io_ref_tryget<R: IoRefIdx>(&self, ca: &Dev) -> Option<DevIoRef<R>> {
@@ -997,7 +997,7 @@ impl Fs {
     pub fn io_members<R: IoRefIdx>(&self, state_ok: impl Fn(MemberState) -> bool + 'static)
                                    -> impl Iterator<Item = DevIoRef<R>> + '_ {
         self.walk(move |ca| {
-            state_ok(ca.mi.get().state).then(|| self.io_ref_tryget::<R>(ca)).flatten()
+            state_ok(ca.mi.state()).then(|| self.io_ref_tryget::<R>(ca)).flatten()
         })
     }
 
@@ -1048,7 +1048,7 @@ impl Fs {
 impl Dev {
     pub fn bucket_missing(&self, bucket: u64) {
         fs_inconsistent!(self.fs(), "pointer to nonexistent bucket {bucket} on device {} (valid range {}-{})",
-                         self, self.mi.get().first_bucket, self.mi.get().nbuckets);
+                         self, self.mi.first_bucket(), self.mi.nbuckets());
     }
 }
 
@@ -1272,7 +1272,7 @@ impl Fs {
 
     pub fn dev_bad_or_evacuating(&self, dev: u32, rcu: &ReadGuard) -> bool {
         self.dev_rcu(dev, rcu).is_none_or(|ca| {
-            ca.mi.get().state == MemberState::evacuating
+            ca.mi.state() == MemberState::evacuating
         })
     }
 }
@@ -1374,7 +1374,7 @@ impl Dev {
     }
 
     pub fn bucket_valid(&self, b: u64) -> bool {
-        b.wrapping_sub(self.mi.get().first_bucket.into()) < self.mi.get().nbuckets_minus_first
+        b.wrapping_sub(self.mi.first_bucket().into()) < self.mi.nbuckets_minus_first()
     }
 
     pub fn name(&self) -> DevName {
@@ -1395,7 +1395,7 @@ impl Dev {
     }
 
     pub fn rw_durability(&self) -> u32 {
-        if self.is_rw() { self.mi.get().durability.into() } else { 0 }
+        if self.is_rw() { self.mi.durability().into() } else { 0 }
     }
 }
 

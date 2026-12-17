@@ -157,7 +157,7 @@ impl Journal {
     fn dev_space_available(&self, g: &JournalGuard<'_>, ca: &Dev, from: SpaceFrom, last_seq: u64) -> JournalSpace {
         let fs = self.fs();
         let ja = &ca.journal;
-        let bucket_size_aligned = round_down(ca.mi.get().bucket_size.into(), fs.block_sectors());
+        let bucket_size_aligned = round_down(ca.mi.bucket_size().into(), fs.block_sectors());
 
         /*
          * Both .total values are capped by the in-memory dirty budget: we
@@ -233,7 +233,7 @@ impl Journal {
             sectors -= unwritten;
         }
 
-        if sectors < ca.mi.get().bucket_size.into() && buckets != 0 {
+        if sectors < ca.mi.bucket_size().into() && buckets != 0 {
             buckets -= 1;
             sectors = bucket_size_aligned;
         }
@@ -262,7 +262,7 @@ impl Journal {
                 continue;
             }
 
-            min_bucket_size = min_bucket_size.min(ca.mi.get().bucket_size.into());
+            min_bucket_size = min_bucket_size.min(ca.mi.bucket_size().into());
 
             let space = self.dev_space_available(g, ca, from, last_seq);
             if space.next_entry == 0 {
@@ -408,7 +408,7 @@ impl Journal {
                 discard_opt_enabled(fs, &ca) &&
                 blkdev::max_discard_sectors(bdev) != 0 {
                 let _ = blkdev::issue_discard(bdev, ca.bucket_to_sector(bucket),
-                                              ca.mi.get().bucket_size.into(), flags::NOIO);
+                                              ca.mi.bucket_size().into(), flags::NOIO);
             }
 
             let mut g = self.lock.lock();

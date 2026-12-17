@@ -291,7 +291,7 @@ impl StateLockWrite<'_> {
         {
             let rcu = read_lock();
             for ca in fs.online_devs_rcu(&rcu) {
-                if ca.mi.get().state == MemberState::rw {
+                if ca.mi.state() == MemberState::rw {
                     self.dev_allocator_add(ca);
                     ca.io_ref_write.start();
                 }

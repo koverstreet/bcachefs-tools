@@ -310,9 +310,9 @@ fn dev_usage(fs: &Fs, arg: &mut IoctlDevUsage) -> Result<(), BchError> {
     let mut src = DevUsageFull::default();
     ca.usage_full_read_fast_into(&mut src);
 
-    arg.state       = ca.mi.get().state.0;
-    arg.bucket_size = ca.mi.get().bucket_size.into();
-    arg.nr_buckets  = ca.mi.get().nbuckets - u64::from(ca.mi.get().first_bucket);
+    arg.state       = ca.mi.state().0;
+    arg.bucket_size = ca.mi.bucket_size().into();
+    arg.nr_buckets  = ca.mi.nbuckets() - u64::from(ca.mi.first_bucket());
     for (d, s) in arg.d.iter_mut().zip(&src.d) {
         d.buckets    = s.buckets;
         d.sectors    = s.sectors;
@@ -334,10 +334,10 @@ fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchEr
     let mut src = DevUsageFull::default();
     ca.usage_full_read_fast_into(&mut src);
 
-    arg.state         = ca.mi.get().state.0;
-    arg.bucket_size   = ca.mi.get().bucket_size.into();
+    arg.state         = ca.mi.state().0;
+    arg.bucket_size   = ca.mi.bucket_size().into();
     arg.nr_data_types = arg.nr_data_types.min(DataType::NR as u8);
-    arg.nr_buckets    = ca.mi.get().nbuckets - u64::from(ca.mi.get().first_bucket);
+    arg.nr_buckets    = ca.mi.nbuckets() - u64::from(ca.mi.first_bucket());
     user.set_head(&arg)?;
 
     let d = user.tail(&arg);

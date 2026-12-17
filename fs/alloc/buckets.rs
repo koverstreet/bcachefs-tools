@@ -153,11 +153,11 @@ impl FsUsageBase {
 
 impl Dev {
     pub fn sector_to_bucket(&self, s: u64) -> u64 {
-        s / u64::from(self.mi.get().bucket_size)
+        s / u64::from(self.mi.bucket_size())
     }
 
     pub fn bucket_to_sector(&self, b: u64) -> u64 {
-        b * u64::from(self.mi.get().bucket_size)
+        b * u64::from(self.mi.bucket_size())
     }
 
     /// Whether it counts toward c->capacity: rw, with durability. Whatever
@@ -168,7 +168,7 @@ impl Dev {
 
     /// Its buckets, in sectors - past first_bucket.
     pub fn capacity_sectors(&self) -> u64 {
-        self.bucket_to_sector(self.mi.get().nbuckets - u64::from(self.mi.get().first_bucket))
+        self.bucket_to_sector(self.mi.nbuckets() - u64::from(self.mi.first_bucket()))
     }
 
     /// Whether the allocator mustn't use bucket @b - migrate marks the space
@@ -212,12 +212,12 @@ impl Dev {
     /// comparing and averaging positions on devices of different sizes, where
     /// the same fraction is about the same zone of rotational media.
     pub fn offset_to_frac(&self, offset: u64) -> u64 {
-        let size = u128::from(self.bucket_to_sector(self.mi.get().nbuckets));
+        let size = u128::from(self.bucket_to_sector(self.mi.nbuckets()));
         ((u128::from(offset) << DEV_POS_FRAC_BITS) / size) as u64
     }
 
     pub fn frac_to_offset(&self, frac: u64) -> u64 {
-        let size = u128::from(self.bucket_to_sector(self.mi.get().nbuckets));
+        let size = u128::from(self.bucket_to_sector(self.mi.nbuckets()));
         ((u128::from(frac) * size) >> DEV_POS_FRAC_BITS) as u64
     }
 
@@ -762,7 +762,7 @@ fn mark_metadata_bucket_gc(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64, data_type
                                          data_type_str(cur), data_type_str(data_type)));
             return fs.throw(Errcode::metadata_bucket_inconsistency);
         }
-        if u64::from(a.dirty_sectors) + u64::from(sectors) > u64::from(ca.mi.get().bucket_size) {
+        if u64::from(a.dirty_sectors) + u64::from(sectors) > u64::from(ca.mi.bucket_size()) {
             fs_inconsistent(fs, message!(
                 "bucket {}:{b} gen {} data type {} sector count overflow: {} + {sectors} > bucket size",
                 ca.dev_idx, a.generation, data_type_str(if cur != DataType::free { cur } else { data_type }),
@@ -783,7 +783,7 @@ pub fn trans_mark_metadata_bucket(trans: &TransGuard<'_>, ca: &Dev, b: u64, data
             "marking {} as metadata", data_type_str(data_type));
 
     // a backup superblock can be past the end of the usable space
-    if b >= ca.mi.get().nbuckets {
+    if b >= ca.mi.nbuckets() {
         return Ok(());
     }
 
@@ -846,7 +846,7 @@ fn trans_mark_dev_sb_in(trans: &TransGuard<'_>, ca: &Dev, flags: UpdateTriggerFl
     /* each under the journal lock: marking sleeps */
     let owned = |i| ca.with_journal_ring(|r| r.buckets().get(i).map(|&b| r.owns(b).then_some(b)));
     for b in (0..).map_while(owned).flatten() {
-        trans_mark_metadata_bucket(trans, ca, b, DataType::journal, ca.mi.get().bucket_size.into(), flags)?;
+        trans_mark_metadata_bucket(trans, ca, b, DataType::journal, ca.mi.bucket_size().into(), flags)?;
     }
     Ok(())
 }
@@ -872,7 +872,7 @@ impl Fs {
         for ca in self.members() {
             let nouse = state.writer_of(&ca.buckets_nouse);
             assert!(nouse.with(|w| w.is_empty()), "buckets_nouse allocated twice");
-            if nouse.rebuild(bits_to_longs(ca.mi.get().nbuckets as usize), |_| ()).is_err() {
+            if nouse.rebuild(bits_to_longs(ca.mi.nbuckets() as usize), |_| ()).is_err() {
                 return self.throw(Errcode::ENOMEM_buckets_nouse);
             }
         }
@@ -894,8 +894,8 @@ impl Dev {
         }
 
         let head = BucketGensHead {
-            first_bucket:         self.mi.get().first_bucket,
-            nbuckets_minus_first: (nbuckets - u64::from(self.mi.get().first_bucket)) as usize,
+            first_bucket:         self.mi.first_bucket(),
+            nbuckets_minus_first: (nbuckets - u64::from(self.mi.first_bucket())) as usize,
         };
         gens.rebuild_head(nbuckets as usize, head, |old, gens| {
             for (new, old) in gens.iter_mut().zip(old.map_or(&[][..], |(_, old)| old)) {
@@ -977,7 +977,7 @@ impl Dev {
             DataType(u32::from(i as u8)).to_text(out);
             write!(out, "\t{}\r{}\r{}\r\n", u.buckets, u.sectors, u.fragmented);
         }
-        write!(out, "capacity\t{}\r\n", self.mi.get().nbuckets);
+        write!(out, "capacity\t{}\r\n", self.mi.nbuckets());
     }
 
     /// None if @b isn't one of the device's.

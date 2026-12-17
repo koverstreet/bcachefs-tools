@@ -75,7 +75,7 @@ impl Fs {
         let mut extra = req.nr_effective - u32::from(req.nr_replicas);
 
         wp.ptrs.extend(req.ptrs.extract_if(.., |i| {
-            let d = u32::from(i.get(self).ca().mi.get().durability);
+            let d = u32::from(i.get(self).ca().mi.durability());
             let take = d != 0 && d <= extra;
             if take {
                 extra -= d;
@@ -235,7 +235,7 @@ impl<'f> TransAttempt<'_, 'f> {
         wp.sectors_free = wp.ptrs.iter().map(|i| i.get(fs)).map(|ob| {
             let ca = ob.ca();
             let free = ob.sectors_free.get();
-            let offset = ca.bucket_to_sector(ob.id().bucket()) + u64::from(ca.mi.get().bucket_size) - u64::from(free);
+            let offset = ca.bucket_to_sector(ob.id().bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(free);
             let align = (offset.next_multiple_of(block_sectors.into()) - offset) as u32;
 
             let free = free.saturating_sub(align);
@@ -354,7 +354,7 @@ impl<'f> LockedWritePoint<'f> {
         g.sectors_allocated += u64::from(sectors);
 
         for ob in g.ptrs.iter().map(|i| i.get(fs)) {
-            let ptr = ob.ptr().with_cached(cached || (user && ob.ca().mi.get().durability == 0));
+            let ptr = ob.ptr().with_cached(cached || (user && ob.ca().mi.durability() == 0));
             bkey_append_ptr(k, ptr).unwrap_or_else(|e| panic!("a write point's pointers past their key's room: {e}"));
 
             let free = ob.sectors_free.get();

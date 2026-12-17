@@ -914,7 +914,7 @@ impl<S: InPlace> AllocV4<S> {
     /// if it's empty but not free - the sectors taken as an int.
     fn sectors_fragmented(&self, ca: &Dev) -> i64 {
         let d = self.sectors() as i32;
-        let bucket_size = i32::from(ca.mi.get().bucket_size);
+        let bucket_size = i32::from(ca.mi.bucket_size());
 
         i64::from(if d != 0 {
             (bucket_size - d).max(0)
@@ -945,7 +945,7 @@ impl<S: InPlace> AllocV4<S> {
         }
 
         // on a corrupt fs, more dirty sectors than the bucket has
-        let bucket_size = u64::from(ca.mi.get().bucket_size);
+        let bucket_size = u64::from(ca.mi.bucket_size());
         let d = self.sectors_dirty().min(bucket_size as i64) as u64;
         d * (1 << 31) / bucket_size
     }
@@ -1152,7 +1152,7 @@ fn alloc_read(fs: &Fs) -> Result<(), BchError> {
             let start = BucketGensPos { key: k.k.p, idx: 0 }.bucket().offset;
             let end = BucketGensPos { key: k.k.p.nosnap_successor(), idx: 0 }.bucket().offset;
             let rcu = read_lock();
-            for b in start.max(ca.mi.get().first_bucket.into())..end.min(ca.mi.get().nbuckets) {
+            for b in start.max(ca.mi.first_bucket().into())..end.min(ca.mi.nbuckets()) {
                 ca.bucket_gen_ref(b, &rcu).expect("one of the device's buckets")
                     .store(g.v().gens[(b & BucketGens::MASK) as usize], Ordering::Relaxed);
             }
@@ -1165,10 +1165,10 @@ fn alloc_read(fs: &Fs) -> Result<(), BchError> {
             fs.dev_iterate(&mut ca, k.k.p.inode as u32);
             let Some(ca) = &ca else { return Ok(LoopFlow::ContinueFrom(pos(k.k.p.inode + 1, 0))) };
 
-            if k.k.p.offset < ca.mi.get().first_bucket.into() {
-                return Ok(LoopFlow::ContinueFrom(pos(k.k.p.inode, ca.mi.get().first_bucket.into())));
+            if k.k.p.offset < ca.mi.first_bucket().into() {
+                return Ok(LoopFlow::ContinueFrom(pos(k.k.p.inode, ca.mi.first_bucket().into())));
             }
-            if k.k.p.offset >= ca.mi.get().nbuckets {
+            if k.k.p.offset >= ca.mi.nbuckets() {
                 return Ok(LoopFlow::ContinueFrom(pos(k.k.p.inode + 1, 0)));
             }
 
@@ -1256,7 +1256,7 @@ pub(crate) fn bucket_do_freespace_index(t: &TransAttempt<'_, '_>, ca: &Dev, allo
     let mut iter = BtreeIter::new(t, Btree::freespace, pos, BtreeIterFlags::INTENT | BtreeIterFlags::TRIM);
     let old = iter.peek_slot(t)?.expect("a slot always has a key");
 
-    if ca.mi.get().freespace_initialized && (old.k.type_ == 0) != set &&
+    if ca.mi.freespace_initialized() && (old.k.type_ == 0) != set &&
        !need_discard_or_freespace_err(t, alloc_k, set, false, false)? {
         return Ok(());
     }

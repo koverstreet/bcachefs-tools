@@ -315,14 +315,14 @@ pub(crate) fn can_write_with_devs(fs: &Fs, devs: &DevsMask, check: WriteCheck,
 
     let rcu = read_lock();
     for ca in fs.devs_rcu_in(fs.allocator.rw_devs[D::free].iter_ones(), &rcu) {
-        let durability = u32::from(ca.mi.get().durability);
+        let durability = u32::from(ca.mi.durability());
         if durability == 0 {
             continue;
         }
 
         let is_online = devs[usize::from(ca.dev_idx)];
         for (t, h) in have.iter_mut() {
-            if ca.mi.get().data_allowed.contains(t.into()) {
+            if ca.mi.data_allowed().contains(t.into()) {
                 *h += durability;
                 online[t] += durability * is_online as u32;
             }

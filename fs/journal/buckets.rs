@@ -531,7 +531,7 @@ fn set_nr_iter(fs: &Fs, ca: &Dev, nr: u32, watermark: Watermark)
 
             let b = ob.id().bucket();
             let marked = trans_mark_metadata_bucket(&trans, ca, b, DataType::journal,
-                                                    ca.mi.get().bucket_size.into(), UpdateTriggerFlags::TRANSACTIONAL);
+                                                    ca.mi.bucket_size().into(), UpdateTriggerFlags::TRANSACTIONAL);
             fs.log().err_msg(marked, message!("marking new journal buckets"))?;
 
             let Ok(()) = obs.push_within_capacity(ob) else { unreachable!() };
@@ -615,7 +615,7 @@ pub fn set_nr_journal_buckets(fs: &Fs, ca: &Dev, nr: u32) -> Result<(), BchError
 pub fn dev_journal_alloc(ca: &Dev, new_fs: bool) -> Result<(), BchError> {
     let fs = ca.fs();
 
-    if !ca.mi.get().data_allowed.contains(DataType::journal.into()) {
+    if !ca.mi.data_allowed().contains(DataType::journal.into()) {
         return Ok(());
     }
 
@@ -625,7 +625,7 @@ pub fn dev_journal_alloc(ca: &Dev, new_fs: bool) -> Result<(), BchError> {
     }
 
     /* 1/128th of the device by default: */
-    let nr = (ca.mi.get().nbuckets >> 7) as u32;
+    let nr = (ca.mi.nbuckets() >> 7) as u32;
 
     /* but no more than a quarter of RAM: */
     let ram = (totalram_bytes() as u64 / 4 / ca.bucket_bytes()) as u32;

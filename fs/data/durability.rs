@@ -37,14 +37,14 @@ impl Fs {
     /// being evacuated.
     pub fn dev_durability(&self, dev: u32, rcu: &ReadGuard) -> u32 {
         self.dev_rcu(dev, rcu)
-            .filter(|ca| ca.mi.get().state != MemberState::evacuating)
-            .map_or(0, |ca| ca.mi.get().durability.into())
+            .filter(|ca| ca.mi.state() != MemberState::evacuating)
+            .map_or(0, |ca| ca.mi.durability().into())
     }
 
     /// What a copy on @dev will be worth once it's back: its durability,
     /// evacuating or not.
     pub fn dev_durability_desired(&self, dev: u32, rcu: &ReadGuard) -> u32 {
-        self.dev_rcu(dev, rcu).map_or(0, |ca| ca.mi.get().durability.into())
+        self.dev_rcu(dev, rcu).map_or(0, |ca| ca.mi.durability().into())
     }
 
     fn dev_online(&self, dev: u32) -> bool {
@@ -297,7 +297,7 @@ pub trait BkeyVDurability: BkeyV {
             if let Some(ec) = p.ec {
                 ret.total = ret.total.wrapping_add(ec.redundancy()).wrapping_add(1);
             } else if dev != MEMBER_INVALID {
-                let d = fs.dev_rcu(dev, &rcu).map_or(1, |ca| ca.mi.get().durability);
+                let d = fs.dev_rcu(dev, &rcu).map_or(1, |ca| ca.mi.durability());
                 ret.total = ret.total.wrapping_add(d);
             }
         }

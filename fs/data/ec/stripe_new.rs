@@ -594,7 +594,7 @@ impl StripeNew {
 pub(crate) fn writepoint_ec_buf(fs: &Fs, wp: &WritePointLocked) -> Option<NonNull<[u8]>> {
     let (ob, s) = wp.ptrs.iter().map(|i| i.get(fs)).find_map(|ob| Some((ob, ob.into_ref().stripe()?)))?;
 
-    let offset = u32::from(ob.ca().mi.get().bucket_size) - ob.sectors_free.get();
+    let offset = u32::from(ob.ca().mi.bucket_size()) - ob.sectors_free.get();
     let mut s = s.lock();
     let buf = s.new_buf.as_mut().expect("a stripe with blocks claimed has its buffer");
     Some(NonNull::from(&mut buf.block_mut(usize::from(ob.ec_idx.get()))[(offset as usize) << 9..]))
@@ -665,7 +665,7 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
         prt!(out, " {}", b.bucket().map_or(0, |ob| ob.idx().get()));
 
         let Slot::Bucket(StripeBlock::Claimed(ob)) = b else { continue };
-        let bucket_size = u32::from(ob.ca().mi.get().bucket_size);
+        let bucket_size = u32::from(ob.ca().mi.bucket_size());
         prt!(out, "(pin {} {}/{})", ob.pin.load(Ordering::Relaxed), bucket_size - ob.sectors_free.get(), bucket_size);
     }
 

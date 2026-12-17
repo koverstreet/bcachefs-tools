@@ -381,7 +381,7 @@ fn advance_devs_to_next_bucket(j: &Journal, devs: &DevsMask, sectors: u32, seq: 
     for i in devs.iter_ones() {
         let Some(ca) = fs.dev_rcu(i as u32, &rcu) else { continue };
         let ja = &ca.journal;
-        let bucket_size: u32 = ca.mi.get().bucket_size.into();
+        let bucket_size: u32 = ca.mi.bucket_size().into();
 
         if sectors > ja.sectors_free.get() &&
             sectors <= bucket_size &&
@@ -458,7 +458,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
 
         let Some(ca) = ca else { return };
         let ja = &ca.journal;
-        let bucket_size: u32 = ca.mi.get().bucket_size.into();
+        let bucket_size: u32 = ca.mi.bucket_size().into();
 
         a.stripe.increment(&ca, &ca.usage_read_fast());
 
@@ -485,7 +485,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
         chosen.set(ca.dev_idx.into(), true);
 
         ja.sectors_free.set(ja.sectors_free.get() - sectors);
-        *replicas += u32::from(ca.mi.get().durability);
+        *replicas += u32::from(ca.mi.durability());
         /* in the order of the key's pointers, as submit takes them */
         cas.push(ca);
     }

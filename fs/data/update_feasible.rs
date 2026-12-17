@@ -110,7 +110,7 @@ impl Fs {
 
             if let Some(out) = trace.as_deref_mut() {
                 write!(out, "{}: durability {} free {free} \n",
-                       ca, ca.mi.get().durability);
+                       ca, ca.mi.durability());
             }
         }
         ret
@@ -133,7 +133,7 @@ impl Fs {
         let rcu = read_lock();
         k.ptrs(self).any(|ptr| {
             self.dev_rcu(ptr.dev().into(), &rcu)
-                .is_some_and(|ca| ca.mi.get().state == MemberState::evacuating)
+                .is_some_and(|ca| ca.mi.state() == MemberState::evacuating)
         })
     }
 
