@@ -8,12 +8,11 @@ use crate::util::{alloc::flags, volatile::Out};
 use pin_init::PinInit;
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::data::extents_format::BKEY_EXTENT_U64s_MAX;
 use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
 use crate::data::ptrs::{extent_crc_append, extent_nonce};
 use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteArgs,
-    WriteFlags as w};
+    WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 use crate::util::errno::Errno;
@@ -38,7 +37,7 @@ fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
     st.pos.offset += u64::from(crc.live_size);
 
     let (pos, cached) = (st.pos, op.has(w::cached));
-    keys.push_with(BKEY_EXTENT_U64s_MAX, |e| {
+    keys.push_with(WRITE_EXTENT_U64s_MAX, |e| {
         e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, bversion: version,
                             ..Bkey::new() };
         e.k.size = crc.live_size;
@@ -554,7 +553,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             if !(room(&out, data) != 0 &&
                  data.len() != 0 &&
                  wp.sectors_free() != 0 &&
-                 keys.reserve(BKEY_EXTENT_U64s_MAX).is_ok()) {
+                 keys.reserve(WRITE_EXTENT_U64s_MAX).is_ok()) {
                 return Ok(());
             }
         }

@@ -720,7 +720,7 @@ use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::compress::CompressionOptValue;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
-use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
+use crate::data::extents_format::{ExtentCrc128, ExtentPtr, InlineDataCsum};
 use crate::data::update::DataUpdateIndex;
 use crate::init::dev::{AtomicDevsMask, DevsList};
 use crate::opts::IoOpts;
@@ -734,7 +734,7 @@ use crate::data::write_nocow::nocow_write;
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
-    BKEY_PTRS_MAX, REPLICAS_MAX, Bkey, CsumType};
+    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
@@ -865,9 +865,15 @@ crate::module_param! {
     perm = 0o644, desc = "";
 }
 
-/// A batch of a write's keys, for its index update: room for two of the
-/// biggest extents inline.
-pub(crate) type WriteKeys = Keylist<{ BKEY_EXTENT_U64s_MAX * 2 }>;
+/// The biggest key a write builds: a crc, and a pointer per open bucket of its
+/// write point. BKEY_EXTENT_U64s_MAX is any extent's, with the pointers the
+/// btree adds to it since.
+#[allow(non_upper_case_globals)]
+pub(crate) const WRITE_EXTENT_U64s_MAX: usize =
+    BKEY_U64s + (size_of::<ExtentCrc128>() + BKEY_PTRS_MAX as usize * size_of::<ExtentPtr>()) / size_of::<u64>();
+
+/// A batch of a write's keys, for its index update: room for two inline.
+pub(crate) type WriteKeys = Keylist<{ WRITE_EXTENT_U64s_MAX * 2 }>;
 
 /// A write bio's io ref on its device.
 pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
@@ -1364,7 +1370,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
     let end = loop {
         /* +1 for possible cache device: */
         if usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
-           batch.keys.reserve(BKEY_EXTENT_U64s_MAX).is_err() {
+           batch.keys.reserve(WRITE_EXTENT_U64s_MAX).is_err() {
             break BatchEnd::More(None);
         }
 

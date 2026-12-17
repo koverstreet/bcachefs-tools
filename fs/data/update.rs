@@ -33,8 +33,8 @@ use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::btree::iter::CommitOpts;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
-use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
-use crate::data::write::{WriteKeys, WriteArgs, WriteFlags};
+use crate::data::extents_format::ExtentPtr;
+use crate::data::write::{WriteKeys, WriteArgs, WriteFlags, WRITE_EXTENT_U64s_MAX};
 use crate::opts::IoOpts;
 use crate::errcode::{Errcode, BchError};
 use crate::data::durability::{drop_extra_durability, drop_extra_ec_durability, extent_ptr_durability,
@@ -567,8 +567,8 @@ impl DataUpdate {
                 }
             };
             let (mut keys, mut buckets) = (WriteKeys::new(), OpenBuckets::default());
-            keys.reserve(BKEY_EXTENT_U64s_MAX)?;
-            let sectors = keys.push_with(BKEY_EXTENT_U64s_MAX, |k| {
+            keys.reserve(WRITE_EXTENT_U64s_MAX)?;
+            let sectors = keys.push_with(WRITE_EXTENT_U64s_MAX, |k| {
                 wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, &mut buckets)
             });
             pos.offset += u64::from(sectors);
