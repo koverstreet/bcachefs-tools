@@ -752,7 +752,7 @@ use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
 use core::fmt;
 use core::pin::Pin;
-use cstruct_macros::{Init, bitfield, stable_enum, BitfieldMembers};
+use cstruct_macros::{args_stored_once, Init, bitfield, stable_enum, BitfieldMembers};
 use nestify::nest;
 
 #[stable_enum(closed)]
@@ -1054,6 +1054,7 @@ fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, writt
 /// context, if it had to wait - and then the op, @res put. One no commit
 /// attached - the commit had nothing to commit, or the update failed first -
 /// is done already.
+#[args_stored_once]
 async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: u64,
                     written: &mut Written, flush: Option<Pin<&mut FlushWait<'_>>>) {
     if let Some(f) = flush {
@@ -1358,6 +1359,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
 /// @batch's extents - as many as its open buckets and keylist take -
 /// allocated and written out from @data, advanced past them as @st is, and
 /// their IO waited on, its failures returned.
+#[args_stored_once]
 async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
                          data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
 {
@@ -1502,6 +1504,7 @@ pub enum WriteData<'a> {
 /// for the caller to index once it's done with the data's buffer; None if the
 /// write failed before it. Its own future: a batch lives across its awaits.
 #[allow(clippy::too_many_arguments)]
+#[args_stored_once]
 async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
                        written: &mut Written, mut data: BioRange<'_>, inline: Option<u32>,
                        update: Option<&DataUpdateIndex>, at: Resume<'_>)
@@ -1558,6 +1561,7 @@ async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<Wri
 /// already in process context - so its caller's completion runs there, as
 /// C's end_io did. @res is the reservation it's written with, put when it's
 /// done.
+#[args_stored_once]
 pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data: WriteData<'_>, of: WriteFor<'_>,
                    at: Resume<'_>) -> Written {
     // not borrowed from @res, which is lent out beside it

@@ -28,6 +28,7 @@ use crate::snapshots::subvolume;
 use crate::util::{gather::Gather, rcu::read_lock, task::Resume};
 use crate::{btree_trans, fs_inconsistent};
 use pin_init::stack_pin_init;
+use cstruct_macros::args_stored_once;
 use crate::posix::inode;
 use core::ops::ControlFlow;
 
@@ -275,6 +276,7 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: 
 /// The op written in place, with its reservation @res: true - or, where it
 /// can't all be, false, for the cow write path to write the rest, from @st.
 /// @st's in_caller cleared once it's waited for IO.
+#[args_stored_once]
 pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
                                 written: &mut Written, data: &mut BioRange<'_>, of: WriteFor<'_>,
                                 flush: Option<&mut Option<Flush<'_>>>) -> bool

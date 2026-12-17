@@ -38,7 +38,7 @@ use crate::os::kiocb::{Kiocb, Taken};
 use super::file::InodeFile;
 use core::ops::ControlFlow;
 use core::pin::Pin;
-use cstruct_macros::in_place;
+use cstruct_macros::{args_stored_once, in_place};
 use pin_init::{pin_data, pin_init};
 
 /// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
@@ -243,6 +243,7 @@ async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Re
 
 /// The dio's writes, a bio's worth of its pages at a time, the first's
 /// pinned in its caller's context.
+#[args_stored_once]
 async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: &mut End) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
