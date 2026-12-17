@@ -1434,7 +1434,7 @@ impl<'r> Planned<'r, '_> {
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 Kind::Bounce(orig, BioBox::new_in(&*FRAGMENT_BOUNCES, bvecs, pages::nr_vecs(size), 0, |b| {
-                    Rbio::fragment(orig, b.init().pin_chain(|b| Ok(b.get_mut().fill(bs, size, size, gfp)?)))
+                    Rbio::fragment(orig, b.init().pin_chain(|b| Ok(b.get_mut().fill(bs, size, gfp)?)))
                 })?)
             }
             How::Clone => Kind::Clone(orig, BioBox::new_in(&*FRAGMENT_CLONES, bvecs, 0, 0, |b| {
@@ -1483,7 +1483,7 @@ impl<'r> Planned<'r, '_> {
             How::Bounce(size, gfp) => {
                 let bs = fs.opts().block_size.get().into();
                 self.start_home(t, fs, orig, reads, split_trace, pages::nr_vecs(size),
-                                |b| b.init().pin_chain(move |b| Ok(b.get_mut().fill(bs, size, size, gfp)?)),
+                                |b| b.init().pin_chain(move |b| Ok(b.get_mut().fill(bs, size, gfp)?)),
                                 |o, h| Kind::HomeBounce(o, h))
             }
         }

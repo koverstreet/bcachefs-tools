@@ -107,7 +107,7 @@ pub mod pages;
 #[cfg(kernel)]
 pub use iter::{FolioVec, Folios};
 pub use iter::{BioRange, Chunk, Chunks, Mapped, Segment, Segments, Walk};
-pub use buffers::{io_buf, Buffer, IoBuf, MapBuf, MappedPages, Pages, IO_ALIGN};
+pub use buffers::{io_buf, Buffer, IoBuf, MapBuf, MappedBuf, MappedPages, Pages, IO_ALIGN};
 #[cfg(kernel)]
 pub use bvec::{Bvec, FolioHold, Holds};
 pub use owned::{BioBox, BioInPlace, BioLend, BioSet, BioAlloc, BvecMempool, SetAlloc, Gathered, HoldsDev, Lent, Submitted};
@@ -188,6 +188,16 @@ fn reserve_bvecs<V>(vecs: &mut InlineVec<V, BIO_INLINE_VECS, u16, BioAlloc>, add
         return Err(Errno::EINVAL);
     }
     Ok(vecs.reserve(additional)?)
+}
+
+/// # Safety
+/// As Bio::map()'s: @buf is the allocators', and outlives its place in @vecs.
+unsafe fn map_vecs(vecs: &mut BioVecs, buf: *mut u8, len: usize) -> Result<(), Errno> {
+    reserve_bvecs(vecs, buf_nr_bvecs(buf, len))?;
+    for bv in unsafe { crate::os::bio::sys::bvecs(buf, len) } {
+        vecs.push(bv).expect("a buffer's bvecs, reserved");
+    }
+    Ok(())
 }
 
 /// Where a bio's bvec table is: its own BioVecs, or a clone's source's, which
@@ -466,10 +476,7 @@ impl Bio {
     /// its place in the bvecs; nothing has the bio in flight.
     unsafe fn map(&mut self, buf: *mut u8, len: usize) -> Result<(), Errno> {
         let len32 = u32::try_from(len).expect("mapping a buffer of 4G or more into a bio");
-        reserve_bvecs(&mut self.data.vecs, buf_nr_bvecs(buf, len))?;
-        for bv in unsafe { crate::os::bio::sys::bvecs(buf, len) } {
-            self.data.vecs.push(bv).expect("a buffer's bvecs, reserved");
-        }
+        unsafe { map_vecs(&mut self.data.vecs, buf, len)? };
         self.sync(self.bio.0.bi_iter.bi_size + len32);
         Ok(())
     }

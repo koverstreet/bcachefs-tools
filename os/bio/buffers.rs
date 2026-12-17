@@ -7,8 +7,8 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 
 use super::pages::{self, PageBvec};
-use super::{buf_nr_bvecs, Bio, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVec, BioVecs,
-            HasBio};
+use super::{buf_nr_bvecs, Bio, BioAlloc, BioBox, BioHead, BioInPlace, BioOwns, BioRange, BioSubmit, BioVec,
+            BioVecs, Data, HasBio};
 use crate::c;
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::{flags, AlignedBox, AllocError, Flags, IoAligned};
@@ -18,17 +18,7 @@ use crate::util::errno::Errno;
 /// page allocator - or what it can't give from the bounce pool, which waits
 /// rather than fails, but in a NORECLAIM scope.
 #[derive(Default)]
-pub struct Pages {
-    used_pool: bool,
-}
-
-impl Pages {
-    /// Whether the pool made some of it up: its elements may be its reserve,
-    /// and a bio holding those mustn't ask for more till they're freed.
-    pub fn used_pool(&self) -> bool {
-        self.used_pool
-    }
-}
+pub struct Pages;
 
 impl BioOwns for Pages {
     type Bvec = PageBvec;
@@ -36,20 +26,11 @@ impl BioOwns for Pages {
 
 impl Bio<Pages> {
     /// @size bytes of them, in its bvecs - none till now, with room for
-    /// pages::nr_vecs(@size): each allocation a multiple of @bs, with @gfp,
-    /// and the pool making up all of it, or for a bio that can do with less,
-    /// a write's, @at_least. Failing, it has none.
-    pub fn fill(&mut self, bs: u32, size: usize, at_least: usize, gfp: Flags) -> Result<(), Errno> {
-        assert!(self.data.vecs.is_empty(), "bouncing into a bio with {} bvecs already", self.data.vecs.len());
-        let ret = pages::alloc_pages_pool(&mut self.data.vecs, bs, size, at_least, gfp);
-        if ret.is_err() {
-            self.data.vecs.clear();
-        }
-        /* the pool's whole elements may come to more */
-        let covers = pages::vecs_len(&self.data.vecs).min(if matches!(ret, Ok(true)) { at_least } else { size });
-        self.sync(covers as u32);
-        self.owns.used_pool = ret?;
-        Ok(())
+    /// pages::nr_vecs(@size): pages::fill()'s. Failing, it has none.
+    pub fn fill(&mut self, bs: u32, size: usize, gfp: Flags) -> Result<(), Errno> {
+        let ret = pages::fill(&mut self.data.vecs, bs, size, size, gfp);
+        self.sync(ret.as_ref().map_or(0, |&(covers, _)| covers as u32));
+        ret.map(|_| ())
     }
 
     /// Its pages and @vecs', traded: a bio of none given pages.rs's alloc()'s,
@@ -225,6 +206,30 @@ impl<M: MapBuf> Buffer<M> {
         let (p, len) = buf.as_raw();
         unsafe { bio.map(p, len).expect("a buffer, into a fresh bio made with room for its nr_vecs()") };
         Self(buf)
+    }
+}
+
+/// A buffer mapped into bvecs of no bio's, kept beside them - as a bio's
+/// Buffer keeps it - for as long as they point at it.
+pub struct MappedBuf<M: MapBuf> {
+    vecs: BioVecs,
+    _buf: M,
+}
+
+impl<M: MapBuf> MappedBuf<M> {
+    pub fn new(buf: M) -> Result<Self, Errno> {
+        Self::new_in(buf, BioAlloc::KMALLOC)
+    }
+
+    pub fn new_in(buf: M, alloc: BioAlloc) -> Result<Self, Errno> {
+        let mut vecs = BioVecs::<Data>::new_in(alloc);
+        let (p, len) = buf.as_raw();
+        unsafe { super::map_vecs(&mut vecs, p, len)? };
+        Ok(MappedBuf { vecs, _buf: buf })
+    }
+
+    pub fn range(&self) -> BioRange<'_> {
+        BioRange::all(&self.vecs)
     }
 }
 

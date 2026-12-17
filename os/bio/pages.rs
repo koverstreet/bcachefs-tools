@@ -205,19 +205,22 @@ fn push_alloc(vecs: &mut BioVecs<Pages>, p: *mut u8, len: usize) {
     }
 }
 
-/// Allocates @size bytes onto @vecs with alloc_pages(), and the rest, up to
-/// @at_least, from the bounce pool - failing as the pool does, what was
-/// allocated left on them. Whether it took from the pool, as
-/// BouncePool::alloc() says.
-pub(super) fn alloc_pages_pool(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, at_least: usize, gfp: Flags)
-    -> Result<bool, Errno>
+/// @size bytes of pages onto @vecs - none till now - each allocation a
+/// multiple of @bs, with @gfp, and the bounce pool making up all of it, or for
+/// a buffer that can do with less, a write's, @at_least. Failing, as the pool
+/// does, none: or the bytes they cover, and whether the pool made some up.
+pub fn fill(vecs: &mut BioVecs<Pages>, bs: u32, size: usize, at_least: usize, gfp: Flags)
+    -> Result<(usize, bool), Errno>
 {
+    assert!(vecs.is_empty(), "bouncing into {} bvecs already", vecs.len());
     // short is fine: the pool has the rest
     let _ = alloc_pages(vecs, bs, size, gfp);
-    match vecs_len(vecs) < at_least {
-        true  => BOUNCE.alloc(vecs, at_least),
-        false => Ok(false),
-    }
+    let pool = match vecs_len(vecs) < at_least {
+        true  => BOUNCE.alloc(vecs, at_least).inspect_err(|_| vecs.clear())?,
+        false => false,
+    };
+    // the pool's whole elements may come to more
+    Ok((vecs_len(vecs).min(if pool { at_least } else { size }), pool))
 }
 
 /// The most bvecs @size takes, from alloc_pages() and the bounce pool: one an

@@ -739,9 +739,12 @@ use crate::fs::{Fs, WriteRef};
 use crate::locking::MemallocFlags;
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
-use crate::os::bio::{Bio, BioBox, BioRange, BioSubmit, BioVecs, Buffer, Pages, SetAlloc};
+use crate::os::bio::{BioRange, BioVecs, BvecMempool, MappedBuf, Pages};
+use crate::os::module::{Quiesced, ThisModule};
+use crate::util::late::{Late, ModuleInit};
+use crate::util::mempool::Mempool;
 use crate::os::kernel::{local_clock, unlikely, WRITE};
-use crate::util::gather::Gather;
+use crate::util::gather::{kept_size, Gather};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
 use crate::os::workqueue::Queue;
@@ -979,41 +982,58 @@ impl WritePoint {
 pub(crate) enum ExtentData<'a> {
     /// A range of the op's, written in place
     InPlace(BioRange<'a>),
-    Own(ExtentBio),
+    Own(ExtentBuf),
 }
 
-/// bio_write's bios: a stripe's, and a bounce's, allocated as one.
-pub(crate) type StripeBio = Bio<Buffer<&'static mut [u8]>>;
+/// An extent's data of its own: the first @len bytes of its bvecs. Kept by its
+/// batch's Gather, which its replicas borrow it for.
+pub(crate) struct ExtentBuf {
+    vecs: ExtentVecs,
+    len:  u32,
+}
 
-/// A bio of an extent's own, its data in it - freed, its buffers with it, as
-/// it's dropped, once its replicas are done.
-pub(crate) enum ExtentBio {
+pub(crate) enum ExtentVecs {
     /// Pages of its own, the extent's data bounced into them: to compress,
     /// checksum or encrypt
-    Bounce(BioBox<Bio<Pages>, SetAlloc<StripeBio>>),
+    Bounce(BioVecs<Pages>),
     /// The write point's EC stripe buffer, mapped
-    Stripe(BioBox<StripeBio, SetAlloc<StripeBio>>),
+    Stripe(MappedBuf<&'static mut [u8]>),
 }
 
-impl BioSubmit for ExtentBio {
-    fn bio(&self) -> &Bio {
-        match self {
-            ExtentBio::Bounce(b) => b.bio(),
-            ExtentBio::Stripe(b) => b.bio(),
-        }
+impl ExtentBuf {
+    pub(crate) fn new(vecs: ExtentVecs, len: u32) -> Self {
+        ExtentBuf { vecs, len }
     }
 
-    fn bio_mut(&mut self) -> &mut Bio {
-        match self {
-            ExtentBio::Bounce(b) => b.bio_mut(),
-            ExtentBio::Stripe(b) => b.bio_mut(),
-        }
+    pub(crate) fn range(&self) -> BioRange<'_> {
+        match &self.vecs {
+            ExtentVecs::Bounce(v) => BioRange::all(v).erase(),
+            ExtentVecs::Stripe(m) => m.range(),
+        }.take(self.len)
+    }
+
+    pub(crate) fn shrink(&mut self, len: u32) {
+        assert!(len <= self.len, "shrinking an extent's buffer of {} bytes to {len}", self.len);
+        self.len = len;
     }
 }
 
-/// A batch's extents of their own bios: their replicas, in flight, borrow them
-/// till the batch is waited on.
-pub(crate) type Owned = [Option<ExtentBio>; BKEY_PTRS_MAX as usize];
+/// The allocations a batch's Gather keeps its extents' buffers in, and their
+/// bvecs past the inline few: each pool's reserve is drawn on only by the
+/// batch that, having drawn it, ends there - its IO waited on, the buffers
+/// freed - before another extent is written.
+static WRITE_BUFS: Late<Mempool<ExtentBuf>, ModuleInit> = ::pin_init::zeroed();
+pub(crate) static WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
+
+pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
+    WRITE_BUFS.init(m, || Mempool::with_size(1, kept_size::<ExtentBuf, &'static Mempool<ExtentBuf>>()))?;
+    Ok(WRITE_BVECS.init(m, || BvecMempool::new(1))?)
+}
+
+pub fn pools_exit(q: &Quiesced<'_>) {
+    WRITE_BVECS.exit(q);
+    WRITE_BUFS.exit(q);
+}
 
 fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
     keys.iter().map(|k| u64::from(k.k().size)).sum()
@@ -1259,7 +1279,7 @@ enum Next<'a> {
 /// on @batch - and its data written out of @data. Out of line and not async:
 /// its transaction and memalloc scope go before its replicas are waited on.
 fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
-                       data: &mut BioRange<'s>, opf: u32, update: Option<&DataUpdateIndex>) -> Next<'s> {
+                       data: &mut BioRange<'s>, update: Option<&DataUpdateIndex>) -> Next<'s> {
     let Batch { keys, buckets, wp } = batch;
     let (in_caller, stuck) = (st.in_caller, st.stuck);
     let _noio = MemallocFlags::noio();
@@ -1328,7 +1348,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
     };
 
     l.open_buckets_get(buckets);
-    let ret = write_extent(fs, op, st, keys, data, opf, update, &mut l);
+    let ret = write_extent(fs, op, st, keys, data, update, &mut l);
 
     /*
      * The extent wouldn't decompress, so it has to go out as it came
@@ -1363,11 +1383,8 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
 async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
                          data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
 {
-    let mut owned: Owned = [const { None }; BKEY_PTRS_MAX as usize];
-    let mut owned = owned.iter_mut();
-    let opf = c::req_op_REQ_OP_WRITE | op.req_flags;
     stack_pin_init!(let done = Gather::new());
-    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
+    let io = InFlight::new(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
 
     let end = loop {
         /* +1 for possible cache device: */
@@ -1377,16 +1394,20 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
         }
 
         let nr_keys = batch.keys.iter().count();
-        let next = next_extent(fs, op, st, batch, data, opf, update);
+        let next = next_extent(fs, op, st, batch, data, update);
         let Extent { data: written, end, reserved } = match next {
             Next::Extent(e) => e,
             Next::Again => continue,
             Next::End(end) => break end,
         };
 
-        let range = match written {
-            ExtentData::InPlace(r) => r,
-            ExtentData::Own(b)     => owned.next().expect("more extents in a batch than it holds").insert(b).bio_mut().range(),
+        let (range, reserved) = match written {
+            ExtentData::InPlace(r) => (r, reserved),
+            ExtentData::Own(b)     => {
+                let _noio = MemallocFlags::noio();
+                let b = done.keep(b, &*WRITE_BUFS).expect("an extent's buffer: its pool waits for one");
+                (b.range(), reserved || WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn())
+            }
         };
         // its first key: where its pointers point is where the extent's data starts
         let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");

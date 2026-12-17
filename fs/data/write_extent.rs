@@ -5,19 +5,17 @@
 
 use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::util::{alloc::flags, volatile::Out};
-use pin_init::PinInit;
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::update::DataUpdateIndex;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
 use crate::data::ptrs::{extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, ExtentBio, ExtentData, WriteState, WriteKeys, WriteArgs,
-    WriteFlags as w, WRITE_EXTENT_U64s_MAX};
+use crate::data::write::{write_op_error, WRITE_BVECS, ExtentBuf, ExtentData, ExtentVecs, WriteState, WriteKeys,
+    WriteArgs, WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
-use crate::util::errno::Errno;
 use crate::locking::MemallocFlags;
-use crate::os::bio::{pages, Bio, BioRange, BioSubmit, Buffer, Pages};
+use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
 use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
@@ -59,12 +57,12 @@ struct AllocShort {
     pool:  bool,
 }
 
-/// A bio of the extent's own for @len bytes of the op's data, written with
-/// @opf: bounced into pages of its own, or the write point's stripe buffer.
-fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short: &mut AllocShort,
-                   buf: Option<NonNull<[u8]>>) -> ExtentBio {
+/// A buffer of the extent's own for @len bytes of the op's data: pages of its
+/// own to bounce it into, or the write point's stripe buffer.
+fn write_buf_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut AllocShort,
+                   buf: Option<NonNull<[u8]>>) -> ExtentBuf {
     /*
-     * bio_alloc_bioset() is limited to BIO_MAX_VECS: bounce pages are high
+     * A bvec table is limited to BIO_MAX_VECS: bounce pages are high
      * order, but the stripe buffer is mapped a page a bvec - and a vmalloc'd
      * one not on a page boundary takes a page more than its size:
      */
@@ -75,13 +73,14 @@ fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short
     let output_available = (wp.sectors_free() << 9).min(len).min(max);
 
     let block_size = u32::from(fs.opts().block_size.get());
-    assert!(output_available & (block_size - 1) == 0, "a write bio of {output_available} bytes, not whole blocks");
+    assert!(output_available & (block_size - 1) == 0, "an extent's buffer of {output_available} bytes, not whole blocks");
 
+    let _noio = MemallocFlags::noio();
     if let Some(mut buf) = buf {
         let buf = unsafe { &mut buf.as_mut()[..output_available as usize] };
-        return ExtentBio::Stripe(fs.bio_write.alloc(Buffer::nr_vecs(&buf), opf,
-                                                    |b| b.init_from(|bio| Ok(Buffer::fill(bio, buf))))
-            .unwrap_or_else(|e: BchError| panic!("a write's bio for its stripe: its bioset waits, but {e}")));
+        return ExtentBuf::new(ExtentVecs::Stripe(MappedBuf::new_in(buf, WRITE_BVECS.alloc())
+            .unwrap_or_else(|e| panic!("a write's bvecs for its stripe: their pool waits, but {e}"))),
+            output_available);
     }
 
     /*
@@ -95,16 +94,13 @@ fn write_bio_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, opf: u32, short
      * overwritten with real data:
      */
     let required = output_available.min(fs.opts().encoded_extent_max.get());
-    let bounce = {
-        let _noio = MemallocFlags::noio();
-        let size = output_available as usize;
-        fs.bio_write.alloc_as::<Bio<Pages>, _, _>(pages::nr_vecs(size), opf, |b| b.init().pin_chain(|b| {
-            b.get_mut().fill(block_size, size, required as usize, flags::NOIO | flags::SKIP_ZERO)
-        }))
-    }.unwrap_or_else(|e: Errno| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
-    short.pool  = bounce.owns().used_pool();
-    short.pages = bounce.range().len() < output_available;
-    ExtentBio::Bounce(bounce)
+    let mut vecs = BioVecs::<Pages>::new_in(WRITE_BVECS.alloc());
+    let (covers, pool) = pages::fill(&mut vecs, block_size, output_available as usize, required as usize,
+                                     flags::NOIO | flags::SKIP_ZERO)
+        .unwrap_or_else(|e| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
+    short.pool  = pool;
+    short.pages = (covers as u32) < output_available;
+    ExtentBuf::new(ExtentVecs::Bounce(vecs), covers as u32)
 }
 
 fn write_rechecksum(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
@@ -359,24 +355,19 @@ pub(crate) struct Extent<'a> {
 
 /// The next of @op's data - @data, a position in its bvecs, advanced past it,
 /// and @st with it - written out at @wp: its extents' keys appended to @keys, and what to
-/// submit - a bio of its own made with @opf - or an error, and no keys
-/// appended.
+/// submit - a buffer of its own - or an error, and no keys appended.
 // not inlined: next_extent() allocates, through the allocator, under its frame
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
-                               data: &mut BioRange<'a>, opf: u32, update: Option<&DataUpdateIndex>,
+                               data: &mut BioRange<'a>, update: Option<&DataUpdateIndex>,
                                wp: &mut LockedWritePoint<'_>)
     -> Result<Extent<'a>, BchError>
 {
-    /* a bio of its own - bounced, or the stripe's - or none: written in place */
-    let mut dst: Option<ExtentBio> = None;
+    /* a buffer of its own - bounced, or the stripe's - or none: written in place */
+    let mut dst: Option<ExtentBuf> = None;
     let (mut total_output, mut total_input) = (0u32, 0u32);
     let mut short = AllocShort::default();
-    /* the bounce pool's, or a bio of bio_write's while its one reserve bio is out */
-    let reserved = |e: &ExtentData<'_>, short: &AllocShort|
-        short.pool || (matches!(e, ExtentData::Own(_)) && fs.bio_write.reserve_drawn());
-    /* what it has room for still: its own bio's, or, in place, the data's */
+    /* what it has room for still: its own buffer's, or, in place, the data's */
     let room = |out: &Option<BioRange<'_>>, data: &BioRange<'_>| out.map_or(data.len(), |o| o.len());
 
     assert!(data.len() >> 9 != 0, "writing an empty bio");
@@ -389,15 +380,14 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 let all = *data;
                 data.advance(all.len());
                 let extent = if ec_buf.is_some() {
-                    let stripe = write_bio_alloc(fs, wp, all.len(), opf, &mut short, ec_buf);
-                    stripe.bio().range().copy_from_range(all);
+                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf);
+                    stripe.range().copy_from_range(all);
                     ExtentData::Own(stripe)
                 } else {
                     ExtentData::InPlace(all)
                 };
                 init_append_extent(op, st, keys, wp, op.version, st.crc);
-                let reserved = reserved(&extent, &short);
-                return Ok(Extent { data: extent, end: Some(Ok(())), reserved });
+                return Ok(Extent { data: extent, end: Some(Ok(())), reserved: short.pool });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
@@ -408,18 +398,18 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
        op.compression().compresses() ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
-        dst = Some(write_bio_alloc(fs, wp, data.len(), opf, &mut short, ec_buf));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf));
     }
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     let write_corrupt_ratio = crate::data::write::write_corrupt_ratio.get();
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     if dst.is_none() && write_corrupt_ratio != 0 {
-        dst = Some(write_bio_alloc(fs, wp, data.len(), opf, &mut short, ec_buf));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf));
     }
     let bounce = dst.is_some();
     let start = *data;
-    let mut out = dst.as_ref().map(|d| d.bio().range());
+    let mut out = dst.as_ref().map(ExtentBuf::range);
 
     let ret = (|| -> Result<(), BchError> {
         loop {
@@ -446,7 +436,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 CompressionType::incompressible
             } else if op.compression().compresses() {
                 let (mut d, mut s) = (0usize, 0usize);
-                let dst_r = out.expect("compressing into a bio of its own");
+                let dst_r = out.expect("compressing into a buffer of its own");
                 let t = bio_compress(fs, dst_r, &mut d, *data, &mut s, op.compression(),
                                      st.pos, !op.has(w::pages_stable));
                 (dst_len, src_len) = (d as u32, s as u32);
@@ -540,7 +530,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
             if write_corrupt_ratio != 0 && crate::os::kernel::random_u64_below(write_corrupt_ratio.into()) == 0 {
-                out.expect("corrupting a bio of its own").take(dst_len).corrupt();
+                out.expect("corrupting a buffer of its own").take(dst_len).corrupt();
             }
 
             if let Some(o) = &mut out {
@@ -569,7 +559,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
 
     let extent = match dst {
         Some(mut d) => {
-            d.bio_mut().shrink(total_output);
+            d.shrink(total_output);
             ExtentData::Own(d)
         }
         None => {
@@ -577,6 +567,5 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             ExtentData::InPlace(start.take(total_input))
         }
     };
-    let reserved = reserved(&extent, &short);
-    Ok(Extent { data: extent, end, reserved })
+    Ok(Extent { data: extent, end, reserved: short.pool })
 }

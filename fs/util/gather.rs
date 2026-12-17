@@ -31,6 +31,12 @@
 //! 's till then, and asserting it was waited on, or nothing's out. That
 //! rests on nothing forgetting it, as a Gather's wait does.
 //!
+//! What's in flight may borrow what its owner made for it - a write's bounce
+//! buffer - which keep() hands the Gather: each in an allocation of its own,
+//! linked through a head that says how to free it, and lent for as long as
+//! the Gather is borrowed. The Gather frees them as it drops: after its wait,
+//! and after every borrow of it - and so of them - is over.
+//!
 //! Refs held past any borrow of the Gather - a moving context's, a stripe's,
 //! a task box's home's - are for 'static, borrowing nothing: get_pinned(). A
 //! Gather is only ever made pinned (PinInit), so its Drop runs before its
@@ -63,11 +69,11 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::ManuallyDrop;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use core::task::{ready, Context, Poll};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
-use crate::util::alloc::{AllocError, Vec};
+use crate::util::alloc::{init_with, Alloc, AllocError, Box, Vec};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Completion, Done, Resumable, Resume, Resumed, WaitSync, Waiter};
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
@@ -243,9 +249,32 @@ pub struct Gather<T: Fold, Wt: Waiter, W: Width = u32> {
     done:   UnsafeCell<Done<Wt>>,
     #[pin]
     acc:    T::Acc,
+    kept:   AtomicPtr<KeptHead>,
     /// Only ever made pinned, so a &Gather is one that stays: get_pinned()
     #[pin]
     _pin:   PhantomPinned,
+}
+
+#[repr(C)]
+struct KeptHead {
+    next: *mut KeptHead,
+    free: unsafe fn(*mut KeptHead),
+}
+
+#[repr(C)]
+struct Kept<K, A> {
+    head:  KeptHead,
+    alloc: A,
+    value: K,
+}
+
+pub const fn kept_size<K, A>() -> usize {
+    size_of::<Kept<K, A>>()
+}
+
+unsafe fn free_kept<K, A: Alloc + Copy>(h: *mut KeptHead) {
+    let p = h.cast::<Kept<K, A>>();
+    unsafe { drop(Box::from_raw_in(p, (*p).alloc)) };
 }
 
 // SAFETY: @done is written once, by the wait, before WAITED publishes it to
@@ -266,6 +295,7 @@ impl<T: Fold, Wt: Waiter, W: Width> Gather<T, Wt, W> {
             state:  W::new(1),
             done:   UnsafeCell::new(Done::completed()),
             acc     <- T::acc(),
+            kept:   AtomicPtr::new(core::ptr::null_mut()),
             _pin:   PhantomPinned,
         })
     }
@@ -356,6 +386,22 @@ impl<T: Fold, Wt: Waiter, W: Width> Gather<T, Wt, W> {
                 Err(cur) => old = cur,
             }
         }
+    }
+
+    pub fn keep<K: Send, A: Alloc + Copy + Send>(&self, value: K, alloc: A) -> Result<&K, AllocError> {
+        let free = free_kept::<K, A>;
+        let kept = Box::init_in(init_with(|| Kept { head: KeptHead { next: core::ptr::null_mut(), free }, alloc, value }),
+                                alloc)?;
+        let (kept, _) = Box::into_raw_with_allocator(kept);
+        let mut next = self.kept.load(Ordering::Relaxed);
+        loop {
+            unsafe { (*kept).head.next = next };
+            match self.kept.compare_exchange_weak(next, kept.cast(), Ordering::Release, Ordering::Relaxed) {
+                Ok(_)    => break,
+                Err(cur) => next = cur,
+            }
+        }
+        Ok(unsafe { &(*kept).value })
     }
 
     /// Going: not waited on, its owner's ref the only one - no ref's out to
@@ -467,6 +513,14 @@ impl<T: Send, Wt: Waiter, W: Width> Gather<Vec<T>, Wt, W> {
 impl<T: Fold, Wt: Waiter, W: Width> PinnedDrop for Gather<T, Wt, W> {
     fn drop(self: Pin<&mut Self>) {
         self.assert_drained();
+        let mut kept = self.kept.load(Ordering::Acquire);
+        while !kept.is_null() {
+            unsafe {
+                let next = (*kept).next;
+                ((*kept).free)(kept);
+                kept = next;
+            }
+        }
     }
 }
 

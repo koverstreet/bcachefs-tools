@@ -68,7 +68,6 @@ use pin_init::pin_data;
 use crate::data_structures::enum_set::EnumSet;
 use crate::init::rw::read_only_work;
 use crate::new_lock;
-use crate::os::bio::BioSet;
 use crate::os::unicode::UnicodeMap;
 use crate::os::workqueue::{DelayedWork, ReffedWork, Workqueue, WqFlags};
 use crate::sb::{counters::recent_counters, members::btree_bitmap_gc_schedule};
@@ -410,8 +409,6 @@ pub struct Fs {
                           WqFlags::HIGHPRI | WqFlags::FREEZABLE | WqFlags::MEM_RECLAIM | WqFlags::UNBOUND, 512),
            ENOMEM_fs_other_alloc)]
     pub btree_update_wq: Late<Workqueue, StateLock>,
-    #[late(BioSet::new(1), ENOMEM_bio_write_init)]
-    pub(crate) bio_write: Late<BioSet<crate::data::write::StripeBio>, StateLock>,
     #[pin]
     #[init(crate::data::nocow_locking::NocowLocks::new())]
     pub(crate) nocow_locks: crate::data::nocow_locking::NocowLocks,

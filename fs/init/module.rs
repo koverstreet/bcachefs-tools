@@ -56,6 +56,7 @@ pub(crate) fn bcachefs_exit(m: &ModuleExit) {
         crate::vfs::buffered::pools_exit(&q);
     }
     crate::data::read::pools_exit(&q);
+    crate::data::write::pools_exit(&q);
     crate::btree::read::pools_exit(&q);
     crate::btree::write::pools_exit(&q);
     crate::os::bio::pages::pool_exit(&q);
@@ -82,6 +83,7 @@ crate::init_fn! {
         crate::util::task::TASKS.init(m, crate::util::task::TaskList::new)?;
         crate::os::bio::pages::pool_init(m).map_err(|_| BchError::from(Errcode::ENOMEM_bio_bounce_pages_init))?;
         crate::data::read::pools_init(m)?;
+        crate::data::write::pools_init(m)?;
         crate::btree::read::pools_init(m)?;
         crate::btree::write::pools_init(m)?;
         BCACHEFS_KOBJ.kobj().add(fs_kobj(), c"bcachefs")?;
