@@ -141,11 +141,11 @@ pub struct BtreeTransBits {
 pub struct BtreeTrans<'f> {
     pub c: &'f Fs,
 
-    /* the path table, by its paths: TableLayout has the rest around them */
-    pub paths: Cell<*mut BtreePath>,
-
     /* bump allocator, invalidated on transaction restart */
     pub mem: RefCell<TransMem>,
+
+    /* the path table, by its paths: TableLayout has the rest around them */
+    pub paths: Cell<*mut BtreePath>,
 
     pub nr_sorted: Cell<PathIdx>,
     pub nr_paths: Cell<PathIdx>,
@@ -680,13 +680,10 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
     };
 
     if let Some(trans) = NonNull::new(cached) {
-        /* not ->c: it stays on the list, where walkers read it */
+        /* not ->c: it stays on the list, where walkers read it; nor ->mem, whose buffer it keeps */
+        const { assert!(offset_of!(BtreeTrans<'static>, mem) < offset_of!(BtreeTrans<'static>, paths)) };
         let start = offset_of!(BtreeTrans<'_>, paths);
-        let p = trans.as_ptr().cast::<BtreeTrans<'_>>();
-        unsafe {
-            p.cast::<u8>().add(start).write_bytes(0, offset_of!(BtreeTrans<'_>, list) - start);
-            (&raw mut (*p).mem).write(RefCell::new(TransMem::default()));
-        }
+        unsafe { trans.cast::<u8>().add(start).write_bytes(0, offset_of!(BtreeTrans<'_>, list) - start) };
         return trans.cast();
     }
 
@@ -919,7 +916,7 @@ impl Drop for TransGuard<'_> {
 
         trans_paths_exit(t);
 
-        t.mem_with(core::mem::take).free(&c.btree.trans.malloc_pool);
+        t.mem_with(|m| m.put(&c.btree.trans.malloc_pool));
 
         let trans = self.trans.as_ptr();
 
@@ -941,6 +938,7 @@ impl Drop for TransGuard<'_> {
 /// its memory the pool's again a grace period on.
 pub(crate) fn cached_trans_retire(c: &Fs, trans: NonNull<BtreeTrans<'static>>) {
     c.with_trans_list(|list| unsafe { list.remove(trans.as_ref()) });
+    unsafe { trans.as_ref() }.mem_with(core::mem::take).free(&c.btree.trans.malloc_pool);
 
     /*
      * RCU-defer the mempool return: the cycle detector walks
@@ -1007,6 +1005,14 @@ impl TransMem {
         let bytes = BTREE_TRANS_MEM_MAX as usize;
         self.buf = Some(unsafe { Box::from_raw_slice_in(p.cast(), bytes / size_of::<u64>(), bytes, Global) });
         self.used_mempool = true;
+    }
+
+    /// For the next transaction: its buffer kept - unless that's a mempool
+    /// element, which goes back to the pool.
+    fn put(&mut self, pool: &Mempool<TransMem>) {
+        if self.used_mempool {
+            core::mem::take(self).free(pool);
+        }
     }
 
     /// Its buffer freed: given back to the pool, if it's one of its elements.
