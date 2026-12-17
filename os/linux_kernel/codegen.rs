@@ -181,7 +181,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "task_io_account_write", "kthread_use_mm", "kthread_unuse_mm",
     // vfs/writeback.rs
     "writeback_iter", "wbc_to_write_flags", "rust_folio_start_writeback", "folio_end_writeback",
-    "mapping_set_error",
+    "mapping_set_error", "filemap_set_wb_err",
     "i_uid_write", "i_gid_write", "i_size_read", "i_size_write", "uuid_to_fsid",
     "fileattr_fill_xflags", "in_compat_syscall", "dir_emit_dots", "finish_open_simple", "file_accessed",
     "i_user_ns", "inode_get_atime", "inode_get_mtime", "inode_get_ctime",

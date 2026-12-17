@@ -662,6 +662,12 @@ impl<A> Mapping<A> {
         unsafe { c::mapping_set_error(self.as_ptr(), errno) }
     }
 
+    /// set_error(), but not the superblock's, which syncfs() reports:
+    /// filemap_set_wb_err().
+    pub fn set_wb_err(self, errno: i32) {
+        unsafe { c::filemap_set_wb_err(self.as_ptr(), errno) }
+    }
+
     /// Its dirty pages from @start to @end, inclusive, written and waited on:
     /// filemap_write_and_wait_range(). A writeback error is the mapping's,
     /// whoever sees it first - a file's own is File::write_and_wait_range().

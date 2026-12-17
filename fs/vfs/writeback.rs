@@ -18,6 +18,10 @@
 //! flight. They progress only while it runs them, so where writepages() would
 //! block with some in flight, it runs them instead: throttled, on its own
 //! leases, not the filesystem's count, and for an io's box, the pool's wait.
+//!
+//! A failed write is EIO on its mapping and on the superblock, for syncfs() -
+//! but a revoked subvolume's is ESTALE, on its mapping alone: its data's being
+//! thrown away, and another subvolume's syncfs mustn't fail for it.
 
 use core::pin::Pin;
 use crate::c;
@@ -49,7 +53,7 @@ use crate::util::late::{Late, ModuleInit};
 use crate::os::workqueue::Queue;
 use crate::util::sleep::Sleep;
 use crate::os::folio::Wbc;
-use super::folio::{Folio, FolioGuard, FolioSpan, Mapping};
+use super::folio::{FolioGuard, FolioSpan, Mapping};
 use crate::vfs::folio::Writeback;
 use cstruct_macros::in_place;
 use pin_init::{pin_data, pin_init, stack_pin_init};
@@ -118,17 +122,21 @@ impl BioSubmit for Io {
     }
 }
 
-/// Every sector of each of the io's folios left with no replicas - after
-/// @f, on the folio.
-fn folios_clear_replicas(io: &Io, f: impl Fn(&Folio)) {
+/// Every sector of each of the io's folios left with no replicas.
+fn folios_clear_replicas(io: &Io) {
     for v in io.wbio.vecs() {
-        let folio = v.folio();
-        f(folio);
-
-        let mut s = folio.lock_state();
+        let mut s = v.folio().lock_state();
         for x in s.sectors() {
             x.bits.set_nr_replicas(0);
         }
+    }
+}
+
+fn set_writeback_error(mapping: Mapping, e: &BchError) {
+    if e.matches(Errcode::ESTALE_subvolume_revoked) {
+        mapping.set_wb_err(Errno::ESTALE.to_errno())
+    } else {
+        mapping.set_error(Errno::EIO.to_errno())
     }
 }
 
@@ -137,16 +145,13 @@ fn writepage_io_done(io: &mut Io, written: Written) {
     let inode = mapping.inode();
     let i_sectors_delta = io.i_sectors_delta + written.i_sectors_delta;
 
-    if written.ret.is_err() {
+    if let Err(e) = &written.ret {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
-
-        folios_clear_replicas(io, |folio| {
-            folio.mapping().expect("a folio in writeback with no mapping").set_error(Errno::EIO.to_errno())
-        });
+        set_writeback_error(mapping, e);
     }
 
-    if written.inline {
-        folios_clear_replicas(io, |_| {});
+    if written.ret.is_err() || written.inline {
+        folios_clear_replicas(io);
     }
 
     /*
