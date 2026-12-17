@@ -54,27 +54,12 @@ pub mod waiter {
     use super::{current_task, task_in, Context, TaskRef};
 
     /// A thread, with no ref.
-    #[cfg(kernel)]
     #[derive(Clone, Copy)]
     pub struct Sync(pub(super) crate::os::kernel::ThreadId);
 
-    #[cfg(kernel)]
     impl Sync {
         pub fn current() -> Self {
             Sync(crate::os::kernel::ThreadId::current())
-        }
-    }
-
-    /// A thread, sleeping on the Done's word: a futex, all ones while it's
-    /// owed.
-    #[cfg(not(kernel))]
-    #[derive(Clone, Copy)]
-    pub struct Sync;
-
-    #[cfg(not(kernel))]
-    impl Sync {
-        pub fn current() -> Self {
-            Sync
         }
     }
 
@@ -123,25 +108,12 @@ impl Waiter for waiter::Sync {}
 impl sealed::Waiter for waiter::Sync {
     type Mem = ();
 
-    #[cfg(kernel)]
     fn as_ptr(self) -> NonNull<()> {
         NonNull::without_provenance(self.0.into_raw())
     }
 
-    #[cfg(kernel)]
     unsafe fn wake(p: NonNull<()>, _done: NonNull<()>) {
         unsafe { crate::os::kernel::LiveThread::new(crate::os::kernel::ThreadId::from_raw(p.addr())) }.wake_up();
-    }
-
-    #[cfg(not(kernel))]
-    fn as_ptr(self) -> NonNull<()> {
-        NonNull::without_provenance(core::num::NonZero::<usize>::MAX)
-    }
-
-    // done may be gone: its waiter saw it done and returned
-    #[cfg(not(kernel))]
-    unsafe fn wake(_p: NonNull<()>, done: NonNull<()>) {
-        crate::util::futex::futex_wake(done.as_ptr().cast::<core::sync::atomic::AtomicU32>(), 1);
     }
 }
 
@@ -244,21 +216,8 @@ impl<W: Waiter> Done<W> {
 }
 
 impl Done<waiter::Sync> {
-    #[cfg(kernel)]
     pub(super) fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
         crate::util::sleep::sleep_until(how, || self.done().then_some(()))
-    }
-
-    /// Its word's first 32 bits are a futex: all ones while it's owed, as
-    /// the whole word is, and zeroes once it's done - in either byte order.
-    #[cfg(not(kernel))]
-    pub(super) fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
-        let futex = unsafe { &*core::ptr::from_ref(&self.word).cast::<core::sync::atomic::AtomicU32>() };
-        let start = crate::os::kernel::jiffies();
-        while !self.done() {
-            crate::util::futex::futex_wait(futex, u32::MAX, how.since(start))?;
-        }
-        Ok(())
     }
 }
 
