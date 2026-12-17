@@ -4,7 +4,9 @@
 //! sectors, gathered into ios - one bio's worth of contiguous sectors at one
 //! replica count each. Each io is made in the box of a task of its own, from a
 //! pool of the module's, its folios added there, then its task started - its
-//! write awaited there, and its folios' writeback ended.
+//! write awaited there, and its folios' writeback ended. Its bvecs grow as
+//! folios are added, without waiting for memory: where they can't, the io
+//! goes out and a new one, its inline bvecs room enough, takes the folio.
 
 use core::pin::Pin;
 use crate::c;
@@ -21,7 +23,7 @@ use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::MemallocFlags;
-use crate::util::alloc::Box;
+use crate::util::alloc::{flags, Box};
 use crate::os::blkdev::plugged;
 use crate::os::bio::{Bio, BioSubmit, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
@@ -201,7 +203,7 @@ fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
 
     // by reference: pin_init!() would hold a copy
     let opts = &w.opts;
-    let mut io = Slot::exclusive_bio_in(&*WRITEPAGES, &WRITEPAGE_BVECS, c::BIO_MAX_VECS as u16, wbc.write_flags(),
+    let mut io = Slot::exclusive_bio_in(&*WRITEPAGES, &WRITEPAGE_BVECS, 0, wbc.write_flags(),
                                         |bio| pin_init!(Io {
         mapping,
         opts:        *opts,
@@ -342,7 +344,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         if let Some(io) = w.io.as_ref() {
             if io.nr_replicas != nr_replicas_this_write ||
                io.res.nr_replicas.get() != res_nr_replicas ||
-               io.wbio.nr_vecs() >= io.wbio.max_vecs() ||
+               usize::from(io.wbio.nr_vecs()) >= c::BIO_MAX_VECS as usize ||
                io.wbio.range().len() > u32::MAX - (run.len() << 9) as u32 ||
                io.wbio.raw().bi_iter.bi_sector + u64::from(io.wbio.range().len() >> 9) != sector {
                 writepage_do_io(w);
@@ -353,10 +355,20 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
             writepage_io_alloc(wbc, w, mapping, sector, nr_replicas_this_write, res_nr_replicas);
         }
 
+        let bvec = || Bvec::new(folio.share(), start << 9, run.len() << 9);
+        let pushed = {
+            let _nowait = MemallocFlags::for_gfp(flags::NOWAIT);
+            Pin::into_inner(w.io.as_mut().expect("an io, just made").home()).wbio.push(bvec())
+        };
+        if pushed.is_err() {
+            writepage_do_io(w);
+            writepage_io_alloc(wbc, w, mapping, sector, nr_replicas_this_write, res_nr_replicas);
+            Pin::into_inner(w.io.as_mut().expect("an io, just made").home()).wbio.push(bvec())
+                .expect("a new writepage io's inline bvecs: room for one");
+        }
+
         let io = Pin::into_inner(w.io.as_mut().expect("an io, just made").home());
         assert!(io.mapping == mapping, "a writepage io of another inode");
-        io.wbio.push(Bvec::new(folio.share(), start << 9, run.len() << 9))
-            .expect("a writepage io's bvecs: room for BIO_MAX_VECS, checked above");
 
         io.res.sectors.set(io.res.sectors.get() +
                            run.iter().map(|x| u64::from(x.bits.replicas_reserved())).sum::<u64>());
