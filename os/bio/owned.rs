@@ -423,10 +423,15 @@ pub trait Gathered<F: Fold>: HasBio {
 
 /// A T that keeps its bio's device open through the IO by the ref it's given
 /// at submit: for a bio given up to its IO, which a borrow wouldn't outlast.
+/// A gathered one's endio releases it after the box is freed: the device may
+/// own the set the box goes back to.
 pub trait HoldsDev: HasBio {
     type Dev;
 
     fn hold(self: Pin<&mut Self>, dev: Self::Dev);
+
+    /// The ref hold() gave it, if its done() hasn't taken it.
+    fn release(self: Pin<&mut Self>) -> Option<Self::Dev>;
 
     /// The device of the ref it holds: hold()'s, first.
     fn bdev(&self) -> &BlockDevice;
@@ -463,7 +468,7 @@ impl<T: HasBio, A: Alloc + Copy> BioBox<T, A> {
 
 unsafe extern "C" fn gathered_endio<T, A, F, Wt, W>(bio: *mut c::bio)
 where
-    T: Gathered<F>,
+    T: Gathered<F> + HoldsDev,
     A: Alloc + Copy,
     F: Fold,
     Wt: Waiter,
@@ -475,7 +480,9 @@ where
     };
     let status = b.bio().status();
     let v = b.as_mut().done(status);
+    let dev = b.as_mut().release();
     drop(b);
+    drop(dev);
     r.put(v);
 }
 

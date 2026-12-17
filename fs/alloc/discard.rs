@@ -219,6 +219,10 @@ impl HoldsDev for DiscardBio {
         *self.project().discard = Some(d);
     }
 
+    fn release(self: Pin<&mut Self>) -> Option<Discard> {
+        self.project().discard.take()
+    }
+
     fn bdev(&self) -> &blkdev::BlockDevice {
         self.discard.as_ref().expect("a discard bio's discard, before it's submitted").ca.bdev()
     }

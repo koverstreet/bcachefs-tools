@@ -141,6 +141,10 @@ impl<M: MapBuf> HoldsDev for EcBio<M> {
         self.project().dev.hold(ca)
     }
 
+    fn release(self: Pin<&mut Self>) -> Option<BlockDev> {
+        self.project().dev.release()
+    }
+
     fn bdev(&self) -> &BlockDevice {
         self.dev.bdev()
     }

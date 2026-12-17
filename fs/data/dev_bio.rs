@@ -59,23 +59,28 @@ impl<B: BioOwns> DevBio<B> {
     /// device and status, if it failed. The box goes before the io ref, which
     /// keeps the device's bioset its bio is put back to.
     pub fn finish(mut b: BioBox<Self, SetAlloc<DevBio>>) -> Option<(u8, c::blk_status_t)> {
-        let (ca, status) = b.as_mut().take_end();
+        let (dev, status) = {
+            let (ca, status) = b.as_mut().take_end();
+            (ca.dev_idx, status)
+        };
+        let ca = b.as_mut().release();
         drop(b);
-        (status != 0).then_some((ca.dev_idx, status))
+        drop(ca);
+        (status != 0).then_some((dev, status))
     }
 
     /// Its end in its endio, for a bio gathered, whose endio is all its end
     /// has: all of it accounted, and its device and status, for what else its
     /// owner looks at there.
-    pub fn end(self: Pin<&mut Self>) -> (BlockDev, c::blk_status_t) {
+    pub fn end(self: Pin<&mut Self>) -> (&BlockDev, c::blk_status_t) {
         self.at_end();
         self.take_end()
     }
 
     /// Its result accounted against its device: the device, and its status.
-    fn take_end(self: Pin<&mut Self>) -> (BlockDev, c::blk_status_t) {
+    fn take_end(self: Pin<&mut Self>) -> (&BlockDev, c::blk_status_t) {
         let this = self.project();
-        let ca = this.ca.take().expect("a DevBio's end, with no device: it wasn't submitted");
+        let ca = this.ca.as_ref().expect("a DevBio's end, with no device: it wasn't submitted");
         let status = this.bio.raw().bi_status;
         // by the op, not the ref's kind: a btree node write holds a read ref
         let ty = if this.bio.op() == c::req_op_REQ_OP_WRITE { MemberErrorType::write } else { MemberErrorType::read };
@@ -98,6 +103,10 @@ impl<B: BioOwns> HoldsDev for DevBio<B> {
             this.bio.opf() & c::REQ_FUA == 0;
         *this.submit_time = local_clock();
         *this.ca = Some(ca);
+    }
+
+    fn release(self: Pin<&mut Self>) -> Option<BlockDev> {
+        self.project().ca.take()
     }
 
     fn bdev(&self) -> &BlockDevice {
