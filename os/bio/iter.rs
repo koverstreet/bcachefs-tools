@@ -107,6 +107,17 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
         BioRange { vecs, iter: c::bvec_iter { bi_size: size, ..Default::default() } }
     }
 
+    /// As plain bvecs: what owns them - a buffer's pages, a folio's hold - is
+    /// their owner's, and a range doesn't touch it.
+    pub fn erase(self) -> BioRange<'a> {
+        const {
+            assert!(size_of::<V>() == size_of::<c::bio_vec>() && align_of::<V>() == align_of::<c::bio_vec>(),
+                    "erasing bvecs not laid out as bio_vecs")
+        };
+        let vecs = unsafe { core::slice::from_raw_parts(self.vecs.as_ptr().cast(), self.vecs.len()) };
+        BioRange { vecs, iter: self.iter }
+    }
+
     /// Whether it's of @bio's bvecs - a clone's, its source's.
     pub fn is_of(&self, bio: &Bio) -> bool {
         let table = bio.data.table();

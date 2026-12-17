@@ -19,7 +19,7 @@ use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
 use crate::data::write_replicas::{InFlight, IoRefs, Refs, ReplicaErrs};
-use crate::os::{bio::{Bio, BioHead, BioRange}, kernel::unlikely};
+use crate::os::{bio::BioRange, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::capacity::DiskReservation;
 use crate::fs::{Fs, WriteRef};
@@ -287,12 +287,11 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
 }
 
 /// A pass of the op's in-place write, as a batch is of a cow write's: its
-/// extents, from @data, a position in its bio, @src its head, written - the
-/// keys to convert from unwritten on @keys, its sectors and any error on @written.
+/// extents, from @data, a position in its bvecs, written - the keys to
+/// convert from unwritten on @keys, its sectors and any error on @written.
 /// What waiting it does is resumed @at.
-#[allow(clippy::too_many_arguments)]
 async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
-                              written: &mut Written, src: &mut BioHead, data: &mut BioRange<'a>, at: Resume<'_>)
+                              written: &mut Written, data: &mut BioRange<'a>, at: Resume<'_>)
     -> (PassEnd, ReplicaErrs)
 {
     let mut extents = NocowExtents::new();
@@ -311,13 +310,13 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys
     written.sectors += extents.iter().map(|e| e.data.len() >> 9).sum::<u32>();
 
     /* what was taken before an error is written still: its buckets are locked */
-    let mut opf = src.opf() | c::req_op_REQ_OP_WRITE;
+    let mut opf = c::req_op_REQ_OP_WRITE | op.req_flags;
     if op.has(w::flush) {
         opf |= c::REQ_FUA;
     }
-    let mut io = InFlight::new(fs);
+    let mut io = InFlight::new(fs, op.ioprio);
     for e in extents {
-        io.submit::<DevWriteRefKind>(&mut *src, e.data, opf, DataType::user, &e.k, Refs::Nocow(e.cas), at).await;
+        io.submit::<DevWriteRefKind>(e.data, opf, DataType::user, &e.k, Refs::Nocow(e.cas), at).await;
     }
     (end, io.wait(at).await)
 }
@@ -326,7 +325,7 @@ async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys
 /// true - or, where it can't be, false, for the cow write path to write the
 /// rest, from @st. @st's in_caller cleared once it's waited for IO.
 pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
-                                written: &mut Written, wbio: &mut Bio, of: WriteFor<'_>,
+                                written: &mut Written, data: &mut BioRange<'_>, of: WriteFor<'_>,
                                 mut flush: Option<&mut Option<Flush<'_>>>) -> bool
 {
     let fs: &Fs = &res.c;
@@ -344,12 +343,7 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
          */
         let at = Resume::queue(index_update_wq(fs, op));
         let mut keys = WriteKeys::new();
-        let (end, errs, pos) = {
-            let (src, mut data) = wbio.split();
-            let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, src, &mut data, at).await;
-            (end, errs, data.pos())
-        };
-        wbio.set_iter(pos);
+        let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, data, at).await;
         errs.mark_unflushed(of);
         io_error |= errs.failed().next().is_some();
         if written.sectors != 0 {

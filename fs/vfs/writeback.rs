@@ -35,7 +35,7 @@ use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
 use crate::debug::params as debug_params;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
-use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written};
+use crate::data::write::{write, WriteData, WriteFor, WriteArgs, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::MemallocFlags;
@@ -189,12 +189,13 @@ async fn writepage_task<'h>(io: &'h mut Io, write_ref: WriteRef) {
         target:      io.opts.foreground_target,
         write_point: io.write_point,
         new_i_size:  io.new_i_size,
+        req_flags:   io.wbio.opf(),
         ..WriteArgs::new(&write_ref, io.opts)
     };
     op.bits.set_nr_replicas(io.nr_replicas as u8);
 
     let mut res = DiskReservation { c: write_ref, r: core::mem::take(&mut io.res) };
-    let written = write(op, &mut res, WriteBio::Bio(&mut io.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+    let written = write(op, &mut res, WriteData::Vecs(io.wbio.range()), WriteFor::Inode(&inode.ei_devs_need_flush),
                         Resume::queue(Queue::system_dfl()))
         .await;
     writepage_io_done(io, written);

@@ -20,7 +20,7 @@ use crate::fs::{Dev, Fs};
 use crate::locking::MemallocFlags;
 use crate::os::kernel::WRITE;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind};
-use crate::os::bio::{BioBox, BioHead, BioOwner, BioRange, BioSet, Cloned, Data, HasBio, Remapped, SetAlloc, Submitted};
+use crate::os::bio::{Bio, BioBox, BioOwner, BioRange, BioSet, Cloned, Data, HasBio, Remapped, SetAlloc, Submitted};
 use crate::os::workqueue::Queue;
 use crate::util::task::{waiter, Resumable, Resume, ResumeAt};
 use cstruct_macros::args_stored_once;
@@ -110,21 +110,20 @@ pub(crate) enum Refs<R: IoRefIdx> {
 }
 
 impl<'a> InFlight<'a> {
-    pub fn new(fs: &'a Fs) -> Self {
-        Self::with(fs, |ca| &ca.write_clones, 0)
+    pub fn new(fs: &'a Fs, ioprio: u16) -> Self {
+        Self::with(fs, |ca| &ca.write_clones, ioprio)
     }
 
-    /// Its clones from the set @clones picks, at @ioprio: a journal write's.
+    /// Its clones from the set @clones picks: a journal write's.
     pub fn with(fs: &'a Fs, clones: fn(&Dev) -> &BioSet<DevBio>, ioprio: u16) -> Self {
         InFlight { fs, clones, ioprio, bios: ArrayVec::new(), errs: ReplicaErrs::default() }
     }
 
-    /// @range of the bio @src is the head of - @k's data, with @opf - written
-    /// to each device of @k's pointers, with @refs. What waiting it does - for
-    /// its own clones, then a set - is resumed @at: not inline, as a set's wait
-    /// may follow.
-    pub async fn submit<R: IoRefIdx>(&mut self, src: &mut BioHead, range: BioRange<'a>, opf: u32, ty: DataType,
-                                     k: &BkeyI, refs: Refs<R>, at: Resume<'_>)
+    /// @range - @k's data - written with @opf to each device of @k's pointers,
+    /// with @refs. What waiting it does - for its own clones, then a set - is
+    /// resumed @at: not inline, as a set's wait may follow.
+    pub async fn submit<R: IoRefIdx>(&mut self, range: BioRange<'a>, opf: u32, ty: DataType, k: &BkeyI,
+                                     refs: Refs<R>, at: Resume<'_>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -163,27 +162,27 @@ impl<'a> InFlight<'a> {
             if self.bios.is_full() {
                 self.drain(at).await;
             }
-            let n = self.clone_of(&ca, src, range, opf);
+            let n = self.clone_of(&ca, range, opf);
             let n = match n {
                 Some(n) => n,
                 None => {
                     self.drain(at).await;
-                    self.clone_of(&ca, src, range, opf).expect("a replica's clone, waited for with none held")
+                    self.clone_of(&ca, range, opf).expect("a replica's clone, waited for with none held")
                 }
             };
             self.bios.push(Replica { io: n.submit_owned(ca.into(), ptr.offset(), waiter), dev: ptr.dev(), nocow });
         }
     }
 
-    /// A clone of @src at @range for @ca - waited for if nothing's in flight,
-    /// else only if its set has one now.
-    fn clone_of(&self, ca: &Dev, src: &BioHead, range: BioRange<'a>, opf: u32)
+    /// A clone of @range for @ca - waited for if nothing's in flight, else
+    /// only if its set has one now.
+    fn clone_of(&self, ca: &Dev, range: BioRange<'a>, opf: u32)
         -> Option<BioBox<DevBio<Cloned<'a>>, SetAlloc<DevBio>>>
     {
         let _noio = MemallocFlags::noio();
         let _nowait = (!self.bios.is_empty()).then(MemallocFlags::noreclaim);
         let mut n = (self.clones)(ca)
-            .alloc_as::<_, BchError, _>(0, opf, |b| DevBio::new(b.clone_of(src, range)))
+            .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::new(Ok(Bio::of(range, opf))))
             .ok()?;
         if self.ioprio != 0 {
             n.as_mut().bio_mut().set_ioprio(self.ioprio);
@@ -225,11 +224,11 @@ pub async fn write_replicas<O: BioOwner<Owns = Data>>(fs: &Fs, bio: Remapped<'_,
     let mut bio = bio;
     let (head, range) = bio.split();
     let opf = head.opf();
-    let mut io = InFlight::new(fs);
+    let mut io = InFlight::new(fs, 0);
     /*
      * XXX: btree writes should be using io_ref[WRITE], but we aren't retrying
      * failed btree writes yet (due to device removal/ro):
      */
-    io.submit::<DevReadRefKind>(head, range, opf, ty, k, Refs::Get, Resume::queue(Queue::system_dfl())).await;
+    io.submit::<DevReadRefKind>(range, opf, ty, k, Refs::Get, Resume::queue(Queue::system_dfl())).await;
     io.wait(at).await
 }

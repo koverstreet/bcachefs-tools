@@ -358,7 +358,7 @@ pub(crate) struct Extent<'a> {
     pub reserved: bool,
 }
 
-/// The next of @op's data - @data, a position in its bio, advanced past it,
+/// The next of @op's data - @data, a position in its bvecs, advanced past it,
 /// and @st with it - written out at @wp: its extents' keys appended to @keys, and what to
 /// submit - a bio of its own made with @opf - or an error, and no keys
 /// appended.

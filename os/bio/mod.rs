@@ -399,7 +399,7 @@ impl<'a> Bio<Cloned<'a>> {
     /// no bio's head. A value, as empty()'s.
     pub fn of<V: Borrow<c::bio_vec>>(range: BioRange<'a, V>, opf: u32) -> Self {
         let mut bio = Self::of_vecs(BioVecs::<Cloned<'a>>::new_in(BioAlloc::KMALLOC), Cloned(PhantomData), opf);
-        bio.borrow_range(range);
+        bio.borrow_range(range.erase());
         bio
     }
 }
@@ -557,12 +557,8 @@ impl Bio {
 
     /// Its bvecs @range's, borrowed, at @range's position: a clone's, made
     /// with none of its own.
-    fn borrow_range<V: Borrow<c::bio_vec>>(&mut self, range: BioRange<'_, V>) {
-        const {
-            assert!(size_of::<V>() == size_of::<c::bio_vec>() && align_of::<V>() == align_of::<c::bio_vec>(),
-                    "borrowing bvecs not laid out as bio_vecs")
-        };
-        let table = NonNull::slice_from_raw_parts(NonNull::from(range.vecs).cast(), range.vecs.len());
+    fn borrow_range(&mut self, range: BioRange<'_>) {
+        let table = NonNull::from(range.vecs);
         self.data.at = VecsAt::Borrowed(table);
         let b = &mut self.bio.0;
         b.bi_flags |= 1 << c::BIO_CLONED;

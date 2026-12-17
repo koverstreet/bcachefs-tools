@@ -601,6 +601,15 @@ impl DataUpdate {
                 op.write_point = wp;
                 use crate::data::write::WriteFlags as w;
                 op.set(w::pages_stable | w::pages_owned | w::data_encoded | w::update | data_opts.write_flags);
+                op.ioprio = IOPRIO_IDLE;
+                /*
+                 * Internal moves can be issued FUA, making the journal's cache
+                 * flush a no-op for them. Off by default: the per-write FUA
+                 * regresses background-move throughput, and the journal flushes
+                 * every device on commit regardless, so durability is unchanged.
+                 */
+                op.req_flags = c::REQ_SYNC | c::REQ_IDLE |
+                    if fs.opts().move_writes_fua.get() { c::REQ_FUA } else { 0 };
                 op.bits.set_compression_opt(io_opts.background_compression);
                 op.bits.set_watermark(data_opts.write_watermark());
             },

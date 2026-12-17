@@ -16,7 +16,7 @@ use crate::util::errno::Errno;
 use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::WritePointSpecifier};
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::data::durability::BkeyVDurability;
-use crate::data::write::{write, WriteBio, WriteFor, WriteArgs, Written, WriteFlags as w};
+use crate::data::write::{write, WriteData, WriteFor, WriteArgs, Written, WriteFlags as w};
 use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
@@ -257,6 +257,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
         dio_write_copy_iov(d)?;
     }
 
+    let mut req_flags = c::REQ_SYNC | c::REQ_IDLE;
     loop {
         let op = &mut WriteArgs {
             subvol: inode.inum().subvol,
@@ -264,6 +265,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             target: opts.foreground_target,
             write_point,
             flags:  w::check_enospc,
+            req_flags,
             ..WriteArgs::new(write_ref, opts)
         };
         op.bits.set_nr_replicas(opts.data_replicas);
@@ -290,7 +292,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
 
         task_io_account_write(d.wbio.range().len() as usize);
 
-        let written = write(op, &mut res, WriteBio::Bio(&mut d.wbio), WriteFor::Inode(&inode.ei_devs_need_flush),
+        let written = write(op, &mut res, WriteData::Vecs(d.wbio.range()), WriteFor::Inode(&inode.ei_devs_need_flush),
                             Resume::queue(Queue::system_dfl()))
             .await;
 
@@ -300,11 +302,11 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             return Ok(());
         }
 
-        let opf = match d.sync {
-            true  => c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE,
-            false => c::req_op_REQ_OP_WRITE,
+        req_flags = match d.sync {
+            true  => c::REQ_SYNC | c::REQ_IDLE,
+            false => 0,
         };
-        d.wbio.clear(opf);
+        d.wbio.clear(c::req_op_REQ_OP_WRITE);
         dio_write_pin(d, Some(&mut *end)).await?;
     }
 }
@@ -374,7 +376,7 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
-        let opf = c::req_op_REQ_OP_WRITE | c::REQ_SYNC | c::REQ_IDLE;
+        let opf = c::req_op_REQ_OP_WRITE;
         let mut task = Slot::<P>::exclusive_bio_in(&*DIO_WRITES, &DIO_WRITE_BVECS, nr_vecs, opf, |bio| pin_init!(Dio::<P> {
             pos:       ki_pos,
             fdm:       FdmEntry::new(mapping),

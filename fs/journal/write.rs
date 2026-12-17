@@ -1351,8 +1351,8 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
         // the replicas are clones of the buffer's bio, from the journal's own set:
         // they don't wait behind data writes'
         let mut io = InFlight::with(fs, |ca| &ca.journal.bio_set, IOPRIO_RT);
-        let (head, range) = written.data.split();
-        io.submit::<DevWriteRefKind>(head, range.take(bytes), opf, DataType::journal, &key, Refs::Given(cas),
+        let (_, range) = written.data.split();
+        io.submit::<DevWriteRefKind>(range.take(bytes), opf, DataType::journal, &key, Refs::Given(cas),
                                      Resume::queue(wq)).await;
         let errs = io.wait(Resume::INLINE).await;
         drop(io);

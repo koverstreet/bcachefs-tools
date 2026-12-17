@@ -17,7 +17,7 @@ use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
 use crate::data::{extents::ReadFlags, io_misc, read::{self, Rbio}};
-use crate::data::write::{self, WriteArgs, WriteBio, WriteFlags as w, WriteFor, Written};
+use crate::data::write::{self, WriteArgs, WriteData, WriteFlags as w, WriteFor, Written};
 use crate::errcode::{BchError, Errcode};
 use crate::init::error::{count_fsck_err, id};
 use crate::fs::{Fs, WriteRef};
@@ -279,12 +279,12 @@ impl InodeInfo {
 
 pub fn write_and_wait<M: MapBuf + Send>(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, buf: M,
                                         of: WriteFor<'_>) -> Result<Written, BchError> {
-    let mut bio = BioBox::<Bio<Buffer<M>>>::new(Buffer::nr_vecs(&buf), c::req_op_REQ_OP_WRITE,
+    let bio = BioBox::<Bio<Buffer<M>>>::new(Buffer::nr_vecs(&buf), c::req_op_REQ_OP_WRITE,
         |b| b.init_from(|bio| Ok::<_, BchError>(Buffer::fill(bio, buf))))?;
 
     let mut join = Join::new();
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move {
-        write::write(op, res, WriteBio::Bio(bio.bio_mut()), of, Resume::queue(Queue::system_dfl())).await
+        write::write(op, res, WriteData::Vecs(bio.range()), of, Resume::queue(Queue::system_dfl())).await
     }, waiter::Sync::current())?;
     Ok(wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a write's task, ended with what it wrote"))
 }

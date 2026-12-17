@@ -308,9 +308,9 @@ impl Body<'_> {
             let UpdateSide::Write(res) = side else {
                 panic!("a data update that writes, holding no write ref");
             };
-            use crate::data::write::{write, WriteBio, WriteFor};
+            use crate::data::write::{write, WriteData, WriteFor};
             let len = op.crc.compressed_size << 9;
-            write(op, res, WriteBio::Update(buf, len), WriteFor::Update(index), resume).await.ret?;
+            write(op, res, WriteData::Update(buf, len), WriteFor::Update(index), resume).await.ret?;
         }
         Ok(())
     }

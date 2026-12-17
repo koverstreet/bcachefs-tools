@@ -721,7 +721,7 @@ use crate::data::compress::CompressionOptValue;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, InlineDataCsum};
-use crate::data::update::{DataUpdateIndex, IOPRIO_IDLE};
+use crate::data::update::DataUpdateIndex;
 use crate::init::dev::{AtomicDevsMask, DevsList};
 use crate::opts::IoOpts;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
@@ -814,6 +814,9 @@ nest! {
         pub devs_have: DevsList,
         pub target: crate::alloc::disk_groups_format::TargetEncoded,
         pub nonce: u16,
+        /* what its IO is submitted with: its caller's */
+        pub ioprio: u16,
+        pub req_flags: u32,
 
         /*
          * The fs/file's configured options - policy, not intent. @csum_type and
@@ -1356,87 +1359,58 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
     }
 }
 
-/// What an op's replicas are written with, besides its bio's.
-fn write_opf(fs: &Fs, op: &WriteArgs) -> u32 {
-    let mut opf = c::req_op_REQ_OP_WRITE;
-
-    if op.has(w::update) {
-        opf |= c::REQ_SYNC | c::REQ_IDLE;
-    }
-
-    /*
-     * Internal moves can be issued FUA, making the journal's cache
-     * flush a no-op for them. Off by default: the per-write FUA
-     * regresses background-move throughput, and the journal flushes
-     * every device on commit regardless, so durability is unchanged.
-     */
-    if op.has(w::update) && fs.opts().move_writes_fua.get() {
-        opf |= c::REQ_FUA;
-    }
-    opf
-}
-
 /// @batch's extents - as many as its open buckets and keylist take -
-/// allocated and written out from @bio, advanced past them as @st is, and
+/// allocated and written out from @data, advanced past them as @st is, and
 /// their IO waited on, its failures returned.
-async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>, bio: &mut Bio,
-                         update: Option<&DataUpdateIndex>, at: Resume<'_>) -> (BatchEnd, ReplicaErrs)
+async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
+                         data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>, at: Resume<'_>)
+    -> (BatchEnd, ReplicaErrs)
 {
-    // the split of @bio, and what's in flight borrowing it, gone before its
-    // position's set
-    let (end, errs, pos) = {
-        let mut owned: Owned = [const { None }; BKEY_PTRS_MAX as usize];
-        let mut owned = owned.iter_mut();
-        let (src, mut data) = bio.split();
-        let opf = src.opf() | write_opf(fs, op);
-        let mut io = InFlight::new(fs);
+    let mut owned: Owned = [const { None }; BKEY_PTRS_MAX as usize];
+    let mut owned = owned.iter_mut();
+    let opf = c::req_op_REQ_OP_WRITE | op.req_flags;
+    let mut io = InFlight::new(fs, op.ioprio);
 
-        let end = loop {
-            /* +1 for possible cache device: */
-            if usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
-               batch.keys.reserve(BKEY_EXTENT_U64s_MAX).is_err() {
-                break BatchEnd::More(None);
-            }
+    let end = loop {
+        /* +1 for possible cache device: */
+        if usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
+           batch.keys.reserve(BKEY_EXTENT_U64s_MAX).is_err() {
+            break BatchEnd::More(None);
+        }
 
-            let nr_keys = batch.keys.iter().count();
-            let next = next_extent(fs, op, st, batch, &mut data, opf, update);
-            let Extent { data: written, end, reserved } = match next {
-                Next::Extent(e) => e,
-                Next::Again => continue,
-                Next::End(end) => break end,
-            };
-
-            let (src, range) = match written {
-                ExtentData::InPlace(r) => (&mut *src, r),
-                ExtentData::Own(b)     => {
-                    let slot = owned.next().expect("more extents in a batch than it holds");
-                    slot.insert(b).bio_mut().split()
-                }
-            };
-            // its first key: where its pointers point is where the extent's data starts
-            let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");
-            io.submit::<DevWriteRefKind>(src, range, opf, DataType::user, k, Refs::Get, at).await;
-
-            if let Some(ret) = end {
-                break BatchEnd::Last(ret);
-            }
-            /* a reserve's memory is the next extent's only once this one's done */
-            if reserved {
-                break BatchEnd::More(None);
-            }
+        let nr_keys = batch.keys.iter().count();
+        let next = next_extent(fs, op, st, batch, data, opf, update);
+        let Extent { data: written, end, reserved } = match next {
+            Next::Extent(e) => e,
+            Next::Again => continue,
+            Next::End(end) => break end,
         };
 
-        /* failed before finding a write point: nothing submitted, nothing to wait for */
-        let errs = match batch.wp {
-            Some(wp) => {
-                st.in_caller = false;
-                io.wait(Resume::single_thread_queue(wp.index_updates())).await
-            }
-            None => ReplicaErrs::default(),
+        let range = match written {
+            ExtentData::InPlace(r) => r,
+            ExtentData::Own(b)     => owned.next().expect("more extents in a batch than it holds").insert(b).bio_mut().range(),
         };
-        (end, errs, data.pos())
+        // its first key: where its pointers point is where the extent's data starts
+        let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");
+        io.submit::<DevWriteRefKind>(range, opf, DataType::user, k, Refs::Get, at).await;
+
+        if let Some(ret) = end {
+            break BatchEnd::Last(ret);
+        }
+        /* a reserve's memory is the next extent's only once this one's done */
+        if reserved {
+            break BatchEnd::More(None);
+        }
     };
-    bio.set_iter(pos);
+
+    /* failed before finding a write point: nothing submitted, nothing to wait for */
+    let errs = match batch.wp {
+        Some(wp) => {
+            st.in_caller = false;
+            io.wait(Resume::single_thread_queue(wp.index_updates())).await
+        }
+        None => ReplicaErrs::default(),
+    };
     (end, errs)
 }
 
@@ -1506,11 +1480,11 @@ impl<'a> WriteFor<'a> {
     }
 }
 
-/// A write's data: its caller's bio, or a data update's buffer, its first
-/// bytes - as many as given - written, and the buffer freed once they are,
-/// before the index update.
-pub enum WriteBio<'a> {
-    Bio(&'a mut Bio),
+/// A write's data: its caller's bvecs, from their position, or a data
+/// update's buffer, its first bytes - as many as given - written, and the
+/// buffer freed once they are, before the index update.
+pub enum WriteData<'a> {
+    Vecs(BioRange<'a>),
     Update(&'a mut BioVecs<Pages>, u32),
 }
 
@@ -1527,7 +1501,7 @@ pub enum WriteBio<'a> {
  * after the data is written it calls bch_journal, and after the keys have been
  * added to the next journal write they're inserted into the btree.
  */
-/// @wbio's data written, @wbio its caller's, and indexed: inline in its key,
+/// @data written, and indexed: inline in its key,
 /// if it's small enough - a batch of no IO - or a batch at a time, as many
 /// extents as a batch takes, their IO waited on, then indexed. What one
 /// couldn't write - its write point full, its open buckets used up, the
@@ -1541,7 +1515,7 @@ pub enum WriteBio<'a> {
 /// already in process context - so its caller's completion runs there, as
 /// C's end_io did. @res is the reservation it's written with, put when it's
 /// done.
-pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio: WriteBio<'_>, of: WriteFor<'_>,
+pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data: WriteData<'_>, of: WriteFor<'_>,
                    at: Resume<'_>) -> Written {
     // not borrowed from @res, which is lent out beside it
     let write_ref = res.c.clone();
@@ -1549,21 +1523,14 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
     let update = of.update();
 
     assert!(update.is_some() == op.has(w::update), "a write's update and its w::update flag disagree");
-    assert!(update.is_some() == matches!(wbio, WriteBio::Update(..)), "a write's update and its bio disagree");
+    assert!(update.is_some() == matches!(data, WriteData::Update(..)), "a write's update and its data disagree");
 
-    // a data update's buffer, written from a clone of it - gone before the
-    // buffer's freed, once its data's written, before the last index update
-    let mut clone = None;
-    let bio: &mut Bio = match &mut wbio {
-        WriteBio::Bio(b) => b,
-        WriteBio::Update(buf, len) => {
-            let b = clone.insert(Bio::of(BioRange::all(buf).take(*len), 0));
-            b.set_ioprio(IOPRIO_IDLE);
-            b
-        }
+    let mut range = match &data {
+        WriteData::Vecs(r)         => *r,
+        WriteData::Update(buf, len) => BioRange::all(buf).take(*len).erase(),
     };
 
-    let len = bio.range().len();
+    let len = range.len();
     let sectors = u64::from(len >> 9);
 
     if update.is_none() {
@@ -1613,7 +1580,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
 
     'write: {
         if !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&
-           nocow_write(op, res, &mut st, &mut written, bio, of, Some(&mut flush)).await {
+           nocow_write(op, res, &mut st, &mut written, &mut range, of, Some(&mut flush)).await {
             break 'write;
         }
 
@@ -1623,10 +1590,10 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
             let (end, errs) = match inline {
                 // its data in its one key: a batch of no IO, the write's last
                 true  => {
-                    let ret = write_data_inline(fs, op, &mut st, &mut batch.keys, bio.range(), data_len as u32);
+                    let ret = write_data_inline(fs, op, &mut st, &mut batch.keys, range, data_len as u32);
                     (BatchEnd::Last(ret), ReplicaErrs::default())
                 }
-                false => write_batch(fs, op, &mut st, &mut batch, bio, update, at).await,
+                false => write_batch(fs, op, &mut st, &mut batch, &mut range, update, at).await,
             };
             errs.mark_unflushed(of);
 
@@ -1635,8 +1602,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut wbio
                     if ret.is_err() {
                         written.ret = ret;
                     }
-                    drop(clone);
-                    if let WriteBio::Update(buf, _) = &mut wbio {
+                    if let WriteData::Update(buf, _) = &mut data {
                         buf.clear();
                     }
                     if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, update, Some(&mut flush)) {
