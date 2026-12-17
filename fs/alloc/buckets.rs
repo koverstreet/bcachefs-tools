@@ -257,6 +257,7 @@ impl TransAttempt<'_, '_> {
     /// Gc bucket @g's state, as an alloc key, edited by @f under its lock -
     /// left as it was if @f fails - and device @ca's counters moved from the
     /// old to the new after: a trigger's gc side, on a bucket.
+    #[inline(never)]
     pub fn gc_bucket_mod(&self, ca: &Dev, g: &Bucket, flags: UpdateTriggerFlags,
                          f: impl FnOnce(&mut AllocV4) -> Result<(), BchError>) -> Result<(), BchError> {
         let (old, new) = {
@@ -458,7 +459,7 @@ fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC
         bucket_backpointer_mod(t, k, &mut bp, insert)?;
     }
 
-    if flags.contains(UpdateTriggerFlags::GC) {
+    if unlikely(flags.contains(UpdateTriggerFlags::GC)) {
         let g = ca.gc_bucket(bucket.offset).expect("gc has every valid bucket's");
         t.gc_bucket_mod(&ca, g, flags, |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a))?;
     }
@@ -485,6 +486,7 @@ fn mark_stripe_ptr_no_match(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, idx: u64) -
 /// An erasure coded pointer's sectors, in its block of the stripe - the key
 /// in the stripes btree, and gc's copy with gc - and in the stripe's replicas
 /// accounting.
+#[inline(never)]
 fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, ec: ExtentStripePtr, ptr: &ExtentPtr,
                       data_type: DataType, sectors: i64, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
