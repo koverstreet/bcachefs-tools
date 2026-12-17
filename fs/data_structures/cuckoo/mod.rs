@@ -107,6 +107,7 @@ fn u64_word(v: Contents<u64>) -> u64 {
 }
 
 fn u64_contents(w: u64) -> Contents<u64> {
+    invariant!(w != 3);
     match w {
         0 => Contents::Empty,
         1 => Contents::Claimed,

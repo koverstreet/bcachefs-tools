@@ -86,6 +86,7 @@ impl<B: Buf> Vector<B> {
 
     /// Returns the capacity left in the vector.
     pub fn remaining_capacity(&self) -> usize {
+        invariant!(self.len() <= self.capacity());
         self.capacity() - self.len()
     }
 
@@ -116,7 +117,7 @@ impl<B: Buf> Vector<B> {
     /// This method uses *debug assertions* to check that the vector is not full.
     pub unsafe fn push_unchecked(&mut self, element: B::Elem) {
         let len = self.len();
-        debug_assert!(len < self.capacity());
+        invariant!(len < self.capacity());
         unsafe {
             ptr::write(self.as_mut_ptr().add(len), element);
             self.set_len(len + 1);
@@ -264,6 +265,7 @@ impl<B: Buf> Vector<B> {
 
         impl<B: Buf> Drop for BackshiftOnDrop<'_, B> {
             fn drop(&mut self) {
+                invariant!(self.deleted_cnt <= self.processed_len, self.processed_len <= self.original_len);
                 if self.deleted_cnt > 0 {
                     unsafe {
                         ptr::copy(
@@ -286,6 +288,7 @@ impl<B: Buf> Vector<B> {
             f: &mut F,
             g: &mut BackshiftOnDrop<'_, B>
         ) -> bool {
+            invariant!(g.deleted_cnt <= g.processed_len, g.processed_len < g.original_len);
             let cur = unsafe { g.v.as_mut_ptr().add(g.processed_len) };
             if !f(unsafe { &mut *cur }) {
                 g.processed_len += 1;
@@ -718,6 +721,7 @@ impl<'a, B: Buf> Drop for Drain<'a, B> {
                 let tail = self.tail_start;
                 let ptr = source_vec.as_mut_ptr();
                 ptr::copy(ptr.add(tail), ptr.add(start), self.tail_len);
+                invariant!(start.checked_add(self.tail_len).is_some());
                 source_vec.set_len(start + self.tail_len);
             }
         }

@@ -36,6 +36,7 @@ impl<T> RefCell<T> {
     pub fn borrow(&self) -> Ref<'_, T> {
         let b = self.borrow.get();
         assert!(b >= 0, "a RefCell borrowed while it's borrowed mutably");
+        invariant!(b < isize::MAX);
         self.borrow.set(b + 1);
         Ref(self)
     }
@@ -64,7 +65,9 @@ impl<T> Deref for Ref<'_, T> {
 
 impl<T> Drop for Ref<'_, T> {
     fn drop(&mut self) {
-        self.0.borrow.set(self.0.borrow.get() - 1);
+        let b = self.0.borrow.get();
+        invariant!(b > 0);
+        self.0.borrow.set(b - 1);
     }
 }
 

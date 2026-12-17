@@ -46,6 +46,7 @@ pub unsafe trait FifoRead {
     }
 
     fn free(&self) -> usize {
+        invariant!(self.len() <= self.capacity());
         self.capacity() - self.len()
     }
 
@@ -227,6 +228,7 @@ impl<T, I: Unsigned> Fifo<T, I> {
     /// and the length of the second, from the buffer's start.
     fn stretches(&self, i: I, n: usize) -> (usize, usize, usize) {
         let start = (i & self.mask).as_usize();
+        invariant!(start <= self.buf_len());
         let first = n.min(self.buf_len() - start);
         (start, first, n - first)
     }

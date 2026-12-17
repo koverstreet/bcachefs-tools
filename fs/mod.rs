@@ -114,7 +114,7 @@ macro_rules! ebug_assert {
 macro_rules! invariant {
     ($($cond:expr),+ $(,)?) => {
         if !cfg!(CONFIG_BCACHEFS_DEBUG) {
-            $(unsafe { core::hint::assert_unchecked($cond) };)+
+            $(#[allow(unused_unsafe)] unsafe { core::hint::assert_unchecked($cond) };)+
         } else if !($($cond)&&+) {
             $crate::invariant_failed(concat!($(stringify!($cond), "; "),+))
         }
