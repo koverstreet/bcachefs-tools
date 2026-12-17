@@ -127,6 +127,7 @@ pub struct StripeNew {
     start_time:           u64,
     /// For what can't take its lock: an open bucket's to_text, under spinlocks
     pub(crate) idx:                  AtomicU64,
+    pub(crate) redundancy:           u8,
 
     io_refs:              AtomicI32,
     /// Before @in_flight: a Gather's drop waits for its refs
@@ -324,6 +325,7 @@ impl StripeNew {
             fs:         unsafe { BackRef::new(fs) },
             start_time: local_clock(),
             idx:        AtomicU64::new(0),
+            redundancy: nr_parity as u8,
             io_refs:    AtomicI32::new(0),
             in_flight_ref: RefSlot::new(),
             in_flight   <- Gather::new(),

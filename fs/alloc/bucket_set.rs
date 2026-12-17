@@ -63,7 +63,10 @@ impl AllocRequest<'_, '_> {
     fn want_bucket(&self, ob: &OpenBucketRef) -> bool {
         self.devs_may_alloc[usize::from(ob.id().dev())] &&
             ob.data_type.get() == self.data_type.0 as u8 &&
-            self.bits.ec() == !ob.ec.load(Relaxed).is_null()
+            match ob.stripe() {
+                Some(s) => self.bits.ec() && s.redundancy + 1 == self.ec_replicas,
+                None    => !self.bits.ec(),
+            }
     }
 }
 
