@@ -36,6 +36,15 @@
 // change made through another. For the same reason casefolding can't be
 // turned on or off here: the kernel would keep the names folded the old way,
 // and FUSE can't drop them from inside a request without risking deadlock.
+// A chattr comes as an ioctl, whose reply carries no attributes: after one we
+// drop the inode's cached attributes (inval_inode(), which takes no lock the
+// kernel holds across the ioctl).
+//
+// The inode flags the VFS acts on are ours to act on: FUSE's kernel side
+// doesn't see them. Immutable and append-only refuse what the VFS refuses
+// them - may_open(), notify_change(), may_delete(), may_linkat(),
+// xattr_permission(), and a filesystem's own write path - each op checking
+// with eperm_if(); sync makes a write durable before we reply.
 //
 // Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon finds out
 // when /dev/fuse goes dead - so umount returns while we're still shutting
@@ -48,7 +57,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::ffi::{c_long, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -65,6 +74,7 @@ use bcachefs_kernel::c;
 use bcachefs_kernel::opts::OptsGiven;
 use bcachefs_kernel::posix::dirent::{DType, RenameMode};
 use bcachefs_kernel::posix::inode::InodeUnpacked;
+use bcachefs_kernel::posix::inode_format::InodeFlags;
 use bcachefs_kernel::posix::dev::dev_t;
 use bcachefs_kernel::posix::mode::{umode_t, S_IFDIR};
 use bcachefs_kernel::snapshots::{format::BCACHEFS_ROOT_SUBVOL, subvolume::SubvolInum, subvolume};
@@ -127,7 +137,7 @@ use fuser::{
     Request, TimeOrNow, IoctlFlags,
     Errno, FileHandle, FopenFlags, Generation,
     INodeNo, OpenAccMode, OpenFlags, RenameFlags,
-    BsdFileFlags, WriteFlags, LockOwner,
+    BsdFileFlags, WriteFlags, LockOwner, Notifier,
 };
 
 const TTL: Duration = Duration::MAX;
@@ -572,6 +582,8 @@ struct BcachefsFs {
     /// let go in destroy(), with the filesystem shut down, so they're free by
     /// the time umount returns - not when the process gets round to exiting.
     held: Vec<File>,
+    /// The session's, once there is one: fuse_serve()
+    notifier: Arc<OnceLock<Notifier>>,
 }
 
 // Safety: bch_fs is internally synchronized with its own locking.
@@ -643,6 +655,19 @@ impl BcachefsFs {
 
     fn subvol_writable(&self, subvol: u32) -> Result<(), Errno> {
         subvolume::is_ro(self.fs(), subvol).map_err(ReplyErr::errno)
+    }
+
+    fn attrs_changed(&self, ino: INodeNo) {
+        if let Some(n) = self.notifier.get() {
+            let _ = n.inval_inode(ino, -1, 0);
+        }
+    }
+
+    fn eperm_if(inode: &InodeInfo, flags: InodeFlags) -> Result<(), Errno> {
+        match inode.ei_inode.bi_flags.get().flags().intersects(flags) {
+            true  => Err(Errno::EPERM),
+            false => Ok(()),
+        }
     }
 
     fn node_put(&self, node: INodeNo, nlookup: u64) {
@@ -820,6 +845,13 @@ impl Filesystem for BcachefsFs {
         let inode = or_reply!(reply, self.inode(ino));
         or_reply!(reply, self.subvol_writable(inode.inum().subvol));
 
+        let touch = mode.is_none() && uid.is_none() && gid.is_none() && size.is_none() &&
+            ![&atime, &mtime].iter().any(|t| matches!(t, Some(TimeOrNow::SpecificTime(_))));
+        or_reply!(reply, Self::eperm_if(&inode, match touch {
+            true  => InodeFlags::immutable,
+            false => InodeFlags::immutable | InodeFlags::append,
+        }));
+
         let fs = self.fs();
         let now = ktime_get_coarse_real_ts64();
         let time = |t: TimeOrNow| match t {
@@ -879,6 +911,7 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
+        or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
         let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
                                                        dev_t::from_user(rdev as u64), umask));
         self.reply_entry(reply, &dir, inode);
@@ -900,6 +933,7 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
         let inode = or_reply!(reply, dir.lookup(name));
+        or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable | InodeFlags::append).and(Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append)));
 
         or_reply!(reply, dir.unlink(&inode, name, false));
         self.inode_unlinked(inode);
@@ -920,6 +954,7 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
+        or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
         let owner = inode::Owner::stored(req.uid(), req.gid());
 
         let inode = or_reply!(reply, dir.symlink(owner, name, link.as_os_str().as_bytes(), |_, _, _, _| Ok(())));
@@ -961,6 +996,14 @@ impl Filesystem for BcachefsFs {
             (false, true)  => Ok(RenameMode::BCH_RENAME_OVERWRITE),
             (false, false) => Ok(RenameMode::BCH_RENAME),
         });
+        let dst_dir_flags = match dst_inode {
+            Some(_) => InodeFlags::immutable | InodeFlags::append,
+            None    => InodeFlags::immutable,
+        };
+        or_reply!(reply, Self::eperm_if(&src_dir, InodeFlags::immutable | InodeFlags::append)
+            .and(Self::eperm_if(&src_inode, InodeFlags::immutable | InodeFlags::append))
+            .and(Self::eperm_if(&dst_dir, dst_dir_flags))
+            .and(dst_inode.as_deref().map_or(Ok(()), |i| Self::eperm_if(i, InodeFlags::immutable | InodeFlags::append))));
 
         or_reply!(reply, src_dir.rename(name, &src_inode, &dst_dir, newname, dst_inode.as_deref(), mode, None));
         if let (RenameMode::BCH_RENAME_OVERWRITE, Some(dst_inode)) = (mode, dst_inode) {
@@ -980,6 +1023,7 @@ impl Filesystem for BcachefsFs {
         ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         let dir = or_reply!(reply, self.inode(newparent));
+        or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append).and(Self::eperm_if(&dir, InodeFlags::immutable)));
 
         or_reply!(reply, inode.link(&dir, newname));
         self.reply_entry(reply, &dir, inode);
@@ -988,9 +1032,15 @@ impl Filesystem for BcachefsFs {
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
         ensure_thread_init();
 
-        if flags.acc_mode() != OpenAccMode::O_RDONLY {
-            let inum = or_reply!(reply, self.resolve(ino));
-            or_reply!(reply, self.subvol_writable(inum.subvol));
+        let writing = flags.acc_mode() != OpenAccMode::O_RDONLY;
+        let has = |f: rustix::fs::OFlags| flags.0 & f.bits() as i32 != 0;
+        if writing || has(rustix::fs::OFlags::TRUNC) {
+            let inode = or_reply!(reply, self.inode(ino));
+            or_reply!(reply, self.subvol_writable(inode.inum().subvol));
+            or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable));
+            if has(rustix::fs::OFlags::TRUNC) || !has(rustix::fs::OFlags::APPEND) {
+                or_reply!(reply, Self::eperm_if(&inode, InodeFlags::append));
+            }
         }
 
         // A read the page cache answers never reaches us to update atime
@@ -1072,6 +1122,7 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
+        or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable));
         let inum = inode.inum();
         let size = data.len();
 
@@ -1110,6 +1161,9 @@ impl Filesystem for BcachefsFs {
             bi.bi_ctime = now;
             Ok(())
         }));
+        if inode.ei_inode.bi_flags.get().flags().contains(InodeFlags::sync) {
+            or_reply!(reply, inode.flush_journal(&mut 0));
+        }
         reply.written(size as u32);
     }
 
@@ -1209,12 +1263,14 @@ impl Filesystem for BcachefsFs {
                 flags: i32, _position: u32, reply: ReplyEmpty) {
         ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
+        or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append));
         reply_empty(reply, self.xattr_set(&inode, name, Some(value), flags));
     }
 
     fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
+        or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append));
         // As the VFS does: XATTR_REPLACE, so that a missing xattr is ENODATA
         reply_empty(reply, self.xattr_set(&inode, name, None,
                                           rustix::fs::XattrFlags::REPLACE.bits() as i32));
@@ -1237,12 +1293,14 @@ impl Filesystem for BcachefsFs {
             FS_IOC_SETFLAGS => {
                 let flags = or_reply!(reply, read_plain::<u32>(in_data).map_err(|_| Errno::EINVAL));
                 or_reply!(reply, self.fileattr_set(&inode, FileattrSet::Flags(flags)));
+                self.attrs_changed(ino);
                 reply.ioctl(0, &[]);
             }
             FS_IOC_FSSETXATTR => {
                 let fsx = or_reply!(reply, read_plain::<c::fsxattr>(in_data).map_err(|_| Errno::EINVAL)).0;
                 let set = FileattrSet::Xattr { xflags: fsx.fsx_xflags, projid: fsx.fsx_projid };
                 or_reply!(reply, self.fileattr_set(&inode, set));
+                self.attrs_changed(ino);
                 reply.ioctl(0, &[]);
             }
             _ => reply.error(Errno::ENOTTY),
@@ -1270,6 +1328,7 @@ impl Filesystem for BcachefsFs {
     ) {
         ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
+        or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
 
         let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
                                                        dev_t::NONE, umask));
@@ -1561,8 +1620,14 @@ fn fuse_serve(
     config:      &Config,
     fd:          Option<OwnedFd>,
 ) -> std::io::Result<()> {
+    let notifier = bcachefs_fs.notifier.clone();
+    let serve = |se: fuser::Session<BcachefsFs>| {
+        let _ = notifier.set(se.notifier());
+        se.spawn().and_then(|bg| bg.join())
+    };
+
     let Some(fd) = fd else {
-        return fuser::mount2(bcachefs_fs, mountpoint, config);
+        return fuser::Session::new(bcachefs_fs, mountpoint, config).and_then(serve);
     };
 
     // Session::from_fd() reads FUSE_INIT, which the kernel sent when the mount
@@ -1570,8 +1635,7 @@ fn fuse_serve(
     // between. From here a failure leaves a mount with nothing serving it;
     // detach it rather than leave it hanging.
     fuser::Session::from_fd(bcachefs_fs, fd, config.acl, config.clone())
-        .and_then(|se| se.spawn())
-        .and_then(|bg| bg.join())
+        .and_then(serve)
         .inspect_err(|_| fuse_unclaim(mountpoint))
 }
 
@@ -1876,6 +1940,7 @@ fn mount_and_serve(
         nodes: Mutex::new(NodeMap::new()),
         atime,
         held,
+        notifier: Default::default(),
     };
     // Failing, the filesystem is already shut down: by destroy() if the
     // session started, else dropped with bcachefs_fs.
