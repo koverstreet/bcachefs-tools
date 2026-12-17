@@ -512,6 +512,7 @@ impl<'f> BtreeTrans<'f> {
         (BitSlice::from_slice(words), nr)
     }
 
+    #[inline]
     fn next_path_idx(&self, idx: PathIdx) -> Option<PathIdx> {
         self.paths_allocated().0.first_one_from(idx as usize).map(|i| i as PathIdx)
     }

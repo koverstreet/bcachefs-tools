@@ -124,7 +124,7 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
         let mut crc = crc_none(k);
         let mut ec = None;
 
-        self.walk(sizes).filter_map(move |(pos, e)| match e {
+        self.walk(sizes).filter_map(#[inline(always)] move |(pos, e)| match e {
             ExtentEntry::ptr(ptr) => Some(DecodedPtr {
                 p: ExtentPtrDecoded { crc, ptr: *ptr, ec: ec.take(), ..Default::default() },
                 ptr,

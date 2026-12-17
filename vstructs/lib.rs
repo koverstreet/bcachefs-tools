@@ -2048,13 +2048,13 @@ pub trait WalkState<E: ?Sized>: State {
 impl<E: Unsized + ?Sized> WalkState<E> for Validated {
     #[inline(always)]
     fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
-        let (e, rest) = rest.split_at(checked(entry_len::<E>(rest, m.len_in(rest)?).ok()));
+        let (e, rest) = rest.split_at(checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok()));
         Ok((unsafe { &*E::from_raw(e.as_ptr(), e.len()) }, rest))
     }
 
     #[inline(always)]
     fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
-        let (e, rest) = rest.split_at_mut(checked(entry_len::<E>(rest, m.len_in(rest)?).ok()));
+        let (e, rest) = rest.split_at_mut(checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok()));
         Ok((unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) }, rest))
     }
 }
