@@ -317,15 +317,18 @@ impl Folio {
 
 /// The sectors of [@offset, @offset + @len), in bytes, rounded out to whole
 /// blocks.
+// XXX: a block size wants a type that says it's a power of two - a
+// refinement - with rounding helpers that compile to masks, so callers
+// don't hand-write them
 pub(super) fn blocks_out(fs: &Fs, offset: usize, len: usize) -> Range<usize> {
-    let block_bytes = fs.block_bytes() as usize;
-    offset / block_bytes * block_bytes >> 9..(offset + len).next_multiple_of(block_bytes) >> 9
+    let mask = fs.block_bytes() as usize - 1;
+    (offset & !mask) >> 9..((offset + len + mask) & !mask) >> 9
 }
 
 /// As blocks_out(), rounded in: only the whole blocks.
 pub(super) fn blocks_in(fs: &Fs, offset: usize, len: usize) -> Range<usize> {
-    let block_bytes = fs.block_bytes() as usize;
-    offset.next_multiple_of(block_bytes) >> 9..(offset + len) / block_bytes * block_bytes >> 9
+    let mask = fs.block_bytes() as usize - 1;
+    ((offset + mask) & !mask) >> 9..((offset + len) & !mask) >> 9
 }
 
 impl SectorState {
