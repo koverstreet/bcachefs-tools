@@ -1355,6 +1355,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
         io.submit::<DevWriteRefKind>(head, range.take(bytes), opf, DataType::journal, &key, Refs::Given(cas),
                                      Resume::queue(wq)).await;
         let errs = io.wait(Resume::INLINE).await;
+        drop(io);
         written.note_failed(fs, errs.failed(), false);
         if flush {
             wake_flush_waiters(w, &written);

@@ -209,9 +209,9 @@ impl<'a> InFlight<'a> {
     }
 
     /// Every replica done, resumed @at: what they came to.
-    pub async fn wait(mut self, at: Resume<'_>) -> ReplicaErrs {
+    pub async fn wait(&mut self, at: Resume<'_>) -> ReplicaErrs {
         self.drain(at).await;
-        self.errs
+        core::mem::take(&mut self.errs)
     }
 }
 
