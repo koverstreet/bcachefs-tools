@@ -796,7 +796,6 @@ xmacro! {
         (erofs_no_writes, erofs_no_writes_ioctl_data, 769),
         (ENOMEM, ENOMEM_dev_sysfs_name, 770),
         (EBUSY, EBUSY_dev_remove_has_data, 771),
-        (EBUSY, EBUSY_dev_remove_still_has_data, 772),
         (ENOMEM, ENOMEM_dev_add_label, 773),
         (ENOMEM, ENOMEM_dev_add_alloc, 774),
         (EINVAL, EINVAL_open_no_devices, 775),

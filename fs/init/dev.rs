@@ -1264,20 +1264,6 @@ impl StateLockWrite<'_> {
 
             fs.btree_interior_updates_flush();
 
-            /* Check if device still has data before blowing away alloc info */
-            let usage = ca.usage_read_fast();
-            let mut ret = Ok(());
-            for &t in DataType::ALL {
-                if !t.is_empty() && !t.is_hidden() && usage.buckets[t] != 0 {
-                    if ret.is_ok() {
-                        prt!(err, "Remove failed: still has data\n");
-                        ret = fs.throw(Errcode::EBUSY_dev_remove_has_data);
-                    }
-                    prt!(err, "  {}: {} buckets\n", t, usage.buckets[t]);
-                }
-            }
-            ret?;
-
             /*
              * Flush journal pins that reference the device being removed, and any
              * outstanding pins (data_drop's btree updates), before tearing down
@@ -1290,8 +1276,21 @@ impl StateLockWrite<'_> {
             fs.journal.flush_device_pins(ca.dev_idx.into())
                 .inspect_err(|e| prt!(err, "journal.flush_device_pins() error: {}\n", e))?;
 
-            fs.journal_flush()
-                .inspect_err(|e| prt!(err, "journal_flush() error: {}\n", e))?;
+            /* Kill the replicas entries the data drop left at zero: */
+            fs.replicas_settle()
+                .inspect_err(|e| prt!(err, "replicas_settle() error: {}\n", e))?;
+
+            /* Check if device still has data before blowing away alloc info */
+            let mut data = Printbuf::new();
+            let usage = ca.usage_read_fast();
+            for &t in DataType::ALL.iter().filter(|&&t| !t.is_empty() && !t.is_hidden() && usage.buckets[t] != 0) {
+                prt!(&mut data, "  {}: {} buckets\n", t, usage.buckets[t]);
+            }
+            fs.dev_replicas_to_text(&mut data, ca.dev_idx.into());
+            if !data.as_str().is_empty() {
+                prt!(err, "Remove failed: still has data\n{data}");
+                return fs.throw(Errcode::EBUSY_dev_remove_has_data);
+            }
 
             /*
              * Disallow reads before we remove alloc info, otherwise we'll get
@@ -1304,17 +1303,10 @@ impl StateLockWrite<'_> {
 
             /*
              * dev_remove_alloc issued btree deletes that need to be durable before
-             * we drop the sb member entry - and the replicas entries their
-             * accounting left at zero killed, so has_data() is right:
+             * we drop the sb member entry:
              */
-            fs.replicas_settle()
-                .inspect_err(|e| prt!(err, "replicas_settle() error: {}\n", e))?;
-
-            let data = ca.has_data();
-            if !data.is_empty() {
-                prt!(err, "Remove failed, still has data ({data})\n");
-                return fs.throw(Errcode::EBUSY_dev_remove_still_has_data);
-            }
+            fs.journal_flush()
+                .inspect_err(|e| prt!(err, "journal_flush() error: {}\n", e))?;
 
             let slot = {
                 let _sb = fs.sb_lock();
