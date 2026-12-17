@@ -1491,6 +1491,53 @@ pub enum WriteData<'a> {
  * after the data is written it calls bch_journal, and after the keys have been
  * added to the next journal write they're inserted into the btree.
  */
+/// @data written cow from @st, a batch at a time - inline, @inline its length:
+/// a batch of no IO - each indexed once its IO's done but the last, returned
+/// for the caller to index once it's done with the data's buffer; None if the
+/// write failed before it. Its own future: a batch lives across its awaits.
+#[allow(clippy::too_many_arguments)]
+async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
+                       written: &mut Written, mut data: BioRange<'_>, inline: Option<u32>,
+                       update: Option<&DataUpdateIndex>, at: Resume<'_>)
+    -> Option<(Batch<'f>, ReplicaErrs, Result<(), BchError>)>
+{
+    loop {
+        let mut batch = Batch::new();
+
+        let (end, errs) = match inline {
+            Some(len) => {
+                let ret = write_data_inline(fs, op, st, &mut batch.keys, data, len);
+                (BatchEnd::Last(ret), ReplicaErrs::default())
+            }
+            None => write_batch(fs, op, st, &mut batch, &mut data, update).await,
+        };
+
+        let blocked = match end {
+            BatchEnd::Last(ret) => return Some((batch, errs, ret)),
+            BatchEnd::More(blocked) => blocked,
+        };
+
+        if let Err(e) = index_batch(op, res, &mut batch, &errs, written, update, None) {
+            written.ret = Err(e);
+            return None;
+        }
+
+        st.stuck = match blocked {
+            Some((on, seen)) => match on.wait_async(fs, seen, at).await {
+                Ok(stuck) => stuck,
+                Err(e) => {
+                    written.ret = Err(e);
+                    return None;
+                }
+            },
+            None => {
+                requeue(at).await;
+                false
+            }
+        };
+    }
+}
+
 /// @data written, and indexed: inline in its key,
 /// if it's small enough - a batch of no IO - or a batch at a time, as many
 /// extents as a batch takes, their IO waited on, then indexed. What one
@@ -1574,52 +1621,19 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
             break 'write;
         }
 
-        loop {
-            let mut batch = Batch::new();
-
-            let (end, errs) = match inline {
-                // its data in its one key: a batch of no IO, the write's last
-                true  => {
-                    let ret = write_data_inline(fs, op, &mut st, &mut batch.keys, range, data_len as u32);
-                    (BatchEnd::Last(ret), ReplicaErrs::default())
-                }
-                false => write_batch(fs, op, &mut st, &mut batch, &mut range, update).await,
-            };
-
-            let blocked = match end {
-                BatchEnd::Last(ret) => {
-                    if ret.is_err() {
-                        written.ret = ret;
-                    }
-                    if let WriteData::Update(buf, _) = &mut data {
-                        buf.clear();
-                    }
-                    if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, update, Some(&mut flush)) {
-                        written.ret = Err(e);
-                    }
-                    break 'write;
-                }
-                BatchEnd::More(blocked) => blocked,
-            };
-
-            if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, update, None) {
-                written.ret = Err(e);
-                break 'write;
-            }
-
-            st.stuck = match blocked {
-                Some((on, seen)) => match on.wait_async(fs, seen, at).await {
-                    Ok(stuck) => stuck,
-                    Err(e) => {
-                        written.ret = Err(e);
-                        break 'write;
-                    }
-                },
-                None => {
-                    requeue(at).await;
-                    false
-                }
-            };
+        let inline = inline.then_some(data_len as u32);
+        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, range, inline, update, at).await
+        else {
+            break 'write;
+        };
+        if ret.is_err() {
+            written.ret = ret;
+        }
+        if let WriteData::Update(buf, _) = &mut data {
+            buf.clear();
+        }
+        if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, update, Some(&mut flush)) {
+            written.ret = Err(e);
         }
     }
 
