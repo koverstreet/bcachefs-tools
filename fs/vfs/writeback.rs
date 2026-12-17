@@ -7,6 +7,9 @@
 //! write awaited there, and its folios' writeback ended. Its bvecs grow as
 //! folios are added, without waiting for memory: where they can't, the io
 //! goes out and a new one, its inline bvecs room enough, takes the folio.
+//! A folio's sector states are copied out under its lock to the walk's
+//! SectorsCopy: on the stack for a folio of up to 64K, the pool's buffer once
+//! the walk meets a bigger one.
 
 use core::pin::Pin;
 use crate::c;
@@ -255,7 +258,7 @@ fn throttle_writes(fs: &Fs) {
     }
 }
 
-fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut [FolioSector]) {
+fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut SectorsCopy<'_>) {
     let mapping = folio.mapping().expect("a folio in writeback with no mapping");
     let inode = mapping.inode();
     let fs = inode.fs();
@@ -307,7 +310,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     folio.reserve_writeback(inode).expect("writeback's disk reservation can't fail");
 
     /* Before unlocking the page, get copy of reservations: */
-    let tmp = &mut tmp[..f_sectors];
+    let tmp = tmp.room(f_sectors);
     let (nr_replicas_this_write, res_nr_replicas) = {
         let mut st = folio.lock_state();
 
@@ -379,14 +382,37 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     drop(folio);
 }
 
+const SECTORS_INLINE: usize = 128;
+
+struct SectorsCopy<'p> {
+    inline: [FolioSector; SECTORS_INLINE],
+    big:    Option<Box<[FolioSector], &'p Mempool<[FolioSector]>>>,
+    pool:   &'p Mempool<[FolioSector]>,
+}
+
+impl<'p> SectorsCopy<'p> {
+    fn new(pool: &'p Mempool<[FolioSector]>) -> Self {
+        SectorsCopy { inline: [FolioSector::default(); SECTORS_INLINE], big: None, pool }
+    }
+
+    fn room(&mut self, n: usize) -> &mut [FolioSector] {
+        if n <= SECTORS_INLINE {
+            return &mut self.inline[..n];
+        }
+        let pool = self.pool;
+        let big = self.big.get_or_insert_with(|| {
+            let _noio = MemallocFlags::noio();
+            Box::try_zeroed_slice_in(pool.element_size() / size_of::<FolioSector>(), pool)
+                .expect("a pool's allocation: it waits for an element")
+        });
+        &mut big[..n]
+    }
+}
+
 pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
     let inode = mapping.inode();
     let fs = inode.fs();
-    let pool = &fs.vfs.writepage_buf_pool;
-    let mut tmp = {
-        let _noio = MemallocFlags::noio();
-        Box::<[FolioSector], _>::try_zeroed_slice_in(pool.element_size() / size_of::<FolioSector>(), &**pool)
-    }.expect("a pool's allocation: it waits for an element");
+    let mut tmp = SectorsCopy::new(&fs.vfs.writepage_buf_pool);
     let mut w = WritepageState {
         io:   None,
         opts: inode.io_opts(),
@@ -407,6 +433,5 @@ pub(super) fn writepages(mapping: Mapping, wbc: Wbc) -> i32 {
         ret
     });
 
-    drop(tmp);
     ret
 }
