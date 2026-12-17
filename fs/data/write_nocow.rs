@@ -13,17 +13,17 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::IoOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
-use crate::data_structures::{dst_room::DstRoomIn, array_vec::ArrayVec};
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
-use crate::data::write_replicas::{InFlight, IoRefs, Refs, ReplicaErrs};
+use crate::data::write_replicas::{InFlight, IoRefs, Refs};
 use crate::os::{bio::BioRange, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::capacity::DiskReservation;
 use crate::fs::{Fs, WriteRef};
-use crate::format::{Btree, DataType, BKEY_PTRS_MAX, REPLICAS_MAX};
+use crate::format::{Btree, DataType, REPLICAS_MAX};
 use crate::snapshots::subvolume;
 use crate::util::{gather::Gather, rcu::read_lock, task::Resume};
 use crate::{btree_trans, fs_inconsistent};
@@ -145,33 +145,21 @@ fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) ->
     })
 }
 
-/// An extent written in place: its part of the op's data, the key it
-/// overwrites, and an io ref for each of its pointers, its buckets locked.
-struct NocowExtent<'a> {
-    data: BioRange<'a>,
-    k:    DstRoomIn<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>,
-    cas:  IoRefs<DevWriteRefKind>,
-}
-
-type NocowExtents<'a> = ArrayVec<NocowExtent<'a>, { BKEY_PTRS_MAX as usize }>;
-
-/// How a pass of an in-place write ended.
-enum PassEnd {
-    /// The write's data all taken, or the write failed
+/// How an in-place write ended.
+enum NocowEnd {
+    /// The write's data all written, or the write failed
     Last,
-    /// Its extents full: another pass goes on from where it stopped
-    More,
     /// At what can't be written in place: the cow write path writes the rest
     Fallback,
 }
 
-/// The write's data - @data, a position in its bio, and @st, advanced past
-/// what's done - written in place, as much as its extents allow, in @t: each
-/// extent to write in @extents, its buckets locked. Once @st's
-/// convert_unwritten is set, each extent's key also goes on @keys, to convert
-/// from unwritten.
-fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
-                          data: &mut BioRange<'a>, extents: &mut NocowExtents<'a>) -> Result<PassEnd, BchError>
+/// The write's data - @data, and @st, advanced past what's done - written in
+/// place, as far as it can be, in @t: each extent submitted to @io, its
+/// buckets locked till its end. Once @st's convert_unwritten is set, each
+/// extent's key also goes on @keys, to convert from unwritten.
+fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut WriteState,
+                                  keys: &mut WriteKeys, io: &InFlight<'s>, data: &mut BioRange<'a>)
+    -> Result<NocowEnd, BchError>
 {
     let fs = t.fs();
 
@@ -192,12 +180,12 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
 
         iter.set_pos(spos(st.pos.inode, st.pos.offset, snapshot));
         let Some(k) = iter.peek_slot_max(t, pos(st.pos.inode, st.pos.offset + sectors))? else {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         };
 
         /* fall back to normal cow write path? */
         if unlikely(k.k.p.snapshot != snapshot || !extent_is_writeable(fs, op, k)) {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         }
 
         /*
@@ -207,22 +195,22 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
          */
         if k.k.p.offset < st.pos.offset + sectors &&
            (k.k.p.offset - st.pos.offset) & (u64::from(fs.block_sectors()) - 1) != 0 {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         }
 
         if keys.reserve(k.k.u64s.into()).is_err() {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         }
 
         /* Get iorefs before dropping btree locks: */
         let Some(refs) = bkey_get_dev_iorefs(fs, k.arm::<Ptrs>().expect("a writeable extent")) else {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         };
 
         /* Unlock before taking nocow locks, doing IO: */
         let mut copy = DstRoomIn::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
         if copy.reassemble(k).is_err() {
-            return Ok(PassEnd::Fallback);
+            return Ok(NocowEnd::Fallback);
         }
         let k = BkeySC::from(&*copy);
 
@@ -276,59 +264,20 @@ fn nocow_write_submit<'a>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut Wri
             keys.push_key(&copy);
         }
 
-        extents.push(NocowExtent { data: range, k: copy, cas: refs });
+        io.submit::<DevWriteRefKind>(range, &copy, Refs::Nocow(refs));
 
         if last {
-            return Ok(PassEnd::Last);
-        }
-        if extents.is_full() {
-            return Ok(PassEnd::More);
+            return Ok(NocowEnd::Last);
         }
     }
 }
 
-/// A pass of the op's in-place write, as a batch is of a cow write's: its
-/// extents, from @data, a position in its bvecs, written - the keys to
-/// convert from unwritten on @keys, its sectors and any error on @written.
-/// What waiting it does is resumed @at.
-#[allow(clippy::too_many_arguments)]
-async fn nocow_write_pass<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
-                              written: &mut Written, data: &mut BioRange<'a>, of: WriteFor<'_>, at: Resume<'_>)
-    -> (PassEnd, ReplicaErrs)
-{
-    let mut extents = NocowExtents::new();
-    let ret = {
-        let trans = btree_trans!(fs);
-        trans.lockrestart_do(|t| nocow_write_submit(t, op, st, keys, data, &mut extents))
-    };
-    // its transaction gone first: the error's message has one of its own
-    let end = ret.unwrap_or_else(|e| {
-        if !subvolume::revoked_io(fs, subvolume::SubvolInum { subvol: op.subvol, inum: op.pos.inode }, &e) {
-            write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write_pass(): btree lookup error: {e}"));
-        }
-        written.ret = Err(e);
-        PassEnd::Last
-    });
-    written.sectors += extents.iter().map(|e| e.data.len() >> 9).sum::<u32>();
-
-    /* what was taken before an error is written still: its buckets are locked */
-    let opf = c::req_op_REQ_OP_WRITE | op.req_flags | if op.has(w::flush) { c::REQ_FUA } else { 0 };
-    stack_pin_init!(let done = Gather::new());
-    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
-    for e in extents {
-        io.submit::<DevWriteRefKind>(e.data, &e.k, Refs::Nocow(e.cas));
-    }
-    let errs = io.wait(at).await;
-    io.mark_unflushed(of);
-    (end, errs)
-}
-
-/// The op written in place, a pass at a time, with its reservation @res:
-/// true - or, where it can't be, false, for the cow write path to write the
-/// rest, from @st. @st's in_caller cleared once it's waited for IO.
+/// The op written in place, with its reservation @res: true - or, where it
+/// can't all be, false, for the cow write path to write the rest, from @st.
+/// @st's in_caller cleared once it's waited for IO.
 pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
                                 written: &mut Written, data: &mut BioRange<'_>, of: WriteFor<'_>,
-                                mut flush: Option<&mut Option<Flush<'_>>>) -> bool
+                                flush: Option<&mut Option<Flush<'_>>>) -> bool
 {
     let fs: &Fs = &res.c;
 
@@ -336,36 +285,46 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
         return false;
     }
 
-    let mut io_error = false;
-    loop {
-        /*
-         * XXX
-         * needs to run out of process context because ei_quota_lock is
-         * a mutex
-         */
-        let at = Resume::queue(index_update_wq(fs, op));
-        let mut keys = WriteKeys::new();
-        let (end, errs) = nocow_write_pass(fs, op, st, &mut keys, written, data, of, at).await;
-        io_error |= errs.failed().next().is_some();
-        if written.sectors != 0 {
-            st.in_caller = false;
-        }
+    /*
+     * XXX
+     * needs to run out of process context because ei_quota_lock is
+     * a mutex
+     */
+    let at = Resume::queue(index_update_wq(fs, op));
+    let mut keys = WriteKeys::new();
+    let opf = c::req_op_REQ_OP_WRITE | op.req_flags | if op.has(w::flush) { c::REQ_FUA } else { 0 };
+    stack_pin_init!(let done = Gather::new());
+    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
+    let start = st.pos.offset;
 
-        // a replica of this pass or one before failed: the write did
-        if unlikely(io_error) {
-            written.ret = Err(fs.err(Errcode::data_write_io));
-        } else if unlikely(st.convert_unwritten) {
-            // with the write's last pass, its journal flush
-            let flush = flush.as_deref_mut().filter(|_| matches!(end, PassEnd::Last));
-            if let Err(e) = nocow_write_convert_unwritten(op, res, &keys, flush) {
-                written.ret = Err(e);
-            }
+    let ret = {
+        let trans = btree_trans!(fs);
+        trans.lockrestart_do(|t| nocow_write_submit(t, op, st, &mut keys, &io, data))
+    };
+    // its transaction gone first: the error's message has one of its own
+    let end = ret.unwrap_or_else(|e| {
+        if !subvolume::revoked_io(fs, subvolume::SubvolInum { subvol: op.subvol, inum: op.pos.inode }, &e) {
+            write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write(): btree lookup error: {e}"));
         }
+        written.ret = Err(e);
+        NocowEnd::Last
+    });
+    written.sectors += (st.pos.offset - start) as u32;
+    let errs = io.wait(at).await;
+    io.mark_unflushed(of);
+    if written.sectors != 0 {
+        st.in_caller = false;
+    }
 
-        match end {
-            PassEnd::Last     => return true,
-            PassEnd::More     => {}
-            PassEnd::Fallback => return false,
+    if unlikely(!errs.is_empty()) {
+        written.ret = Err(fs.err(Errcode::data_write_io));
+    } else if unlikely(st.convert_unwritten) {
+        // with the write's end, its journal flush
+        let flush = flush.filter(|_| matches!(end, NocowEnd::Last));
+        if let Err(e) = nocow_write_convert_unwritten(op, res, &keys, flush) {
+            written.ret = Err(e);
         }
     }
+
+    matches!(end, NocowEnd::Last)
 }
