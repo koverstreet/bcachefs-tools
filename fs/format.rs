@@ -2022,6 +2022,7 @@ impl Level {
 
     /// For a bitfield member that only ever holds a level.
     pub const fn from_bits(v: u8) -> Level {
+        invariant!(v < BTREE_MAX_DEPTH as u8);
         Level(deranged::RangedU8::new_saturating(v))
     }
 
