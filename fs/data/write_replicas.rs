@@ -11,7 +11,6 @@
 use crate::btree::{bkey::prelude::*, bkey::{pos, BkeyI, BkeySC}};
 use crate::c;
 use crate::data::extents_format::ExtentPtr;
-use crate::data::write::WriteFor;
 use crate::errcode::{status::BLK_STS_REMOVED, BchError};
 use crate::init::dev::AtomicDevsMask;
 use crate::sb::members_format::MEMBER_INVALID;
@@ -58,8 +57,8 @@ pub(crate) struct InFlight<'s> {
     opf:       u32,
     ioprio:    u16,
     done:      Scope<'s, ReplicaErrs, waiter::Async>,
-    /* devices of nocow replicas, not FUA, the device may hold in its cache */
-    unflushed: AtomicDevsMask,
+    /* nocow writes: devices written without FUA, whose caches need a flush */
+    unflushed: Option<&'s AtomicDevsMask>,
 }
 
 /// An io ref for each of a key's pointers, in order.
@@ -86,7 +85,11 @@ impl<'s> InFlight<'s> {
     /// Its clones from the set @clones picks: a journal write's.
     pub(crate) fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
                 ty: DataType, opf: u32, ioprio: u16) -> Self {
-        InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO }
+        InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: None }
+    }
+
+    pub(crate) fn noting_unflushed(self, devs: &'s AtomicDevsMask) -> Self {
+        InFlight { unflushed: Some(devs), ..self }
     }
 
     /// @range - @k's data - written to each device of @k's pointers, with
@@ -123,8 +126,8 @@ impl<'s> InFlight<'s> {
                 }
                 continue;
             }
-            if nocow.is_some() && opf & c::REQ_FUA == 0 {
-                self.unflushed.set_aliased(ptr.dev().into(), true);
+            if let Some(devs) = self.unflushed && nocow.is_some() && opf & c::REQ_FUA == 0 {
+                devs.set_aliased(ptr.dev().into(), true);
             }
 
             let _noio = MemallocFlags::noio();
@@ -141,16 +144,6 @@ impl<'s> InFlight<'s> {
     /// Every replica done, resumed @at: what they came to.
     pub(crate) fn wait<'w>(&'w self, at: Resume<'w>) -> Resumed<'w, GatherWait<'w, ReplicaErrs, u32>> {
         self.done.wait(at)
-    }
-
-    /// Its unflushed devices marked on @of's inode, for its fsync: once its
-    /// replicas are done.
-    pub(crate) fn mark_unflushed(&self, of: WriteFor<'_>) {
-        if let WriteFor::Inode(devs_need_flush) = of {
-            for dev in self.unflushed.load_values().iter_ones() {
-                devs_need_flush.set_aliased(dev, true);
-            }
-        }
     }
 }
 

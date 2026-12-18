@@ -23,6 +23,7 @@ use crate::os::{bio::BioRange, kernel::unlikely};
 use crate::errcode::{Errcode, BchError};
 use crate::alloc::capacity::DiskReservation;
 use crate::fs::{Fs, WriteRef};
+use crate::init::dev::AtomicDevsMask;
 use crate::format::{Btree, DataType, REPLICAS_MAX};
 use crate::snapshots::subvolume;
 use crate::util::{gather::Gather, rcu::read_lock, task::Resume};
@@ -295,8 +296,9 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
     let at = Resume::queue(index_update_wq(fs, op));
     let mut keys = WriteKeys::new();
     let opf = c::req_op_REQ_OP_WRITE | op.req_flags | if op.has(w::flush) { c::REQ_FUA } else { 0 };
+    let unflushed = AtomicDevsMask::ZERO;
     stack_pin_init!(let done = Gather::new());
-    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio);
+    let io = InFlight::new(fs, &done, DataType::user, opf, op.ioprio).noting_unflushed(&unflushed);
     let start = st.pos.offset;
 
     let ret = {
@@ -313,7 +315,11 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
     });
     written.sectors += (st.pos.offset - start) as u32;
     let errs = io.wait(at).await;
-    io.mark_unflushed(of);
+    if let WriteFor::Inode(devs_need_flush) = of {
+        for dev in unflushed.load_values().iter_ones() {
+            devs_need_flush.set_aliased(dev, true);
+        }
+    }
     if written.sectors != 0 {
         st.in_caller = false;
     }
