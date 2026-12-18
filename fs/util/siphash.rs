@@ -171,8 +171,16 @@ impl<const C: usize, const D: usize> SipHasher<C, D> {
 }
 
 impl<const C: usize, const D: usize> core::hash::Hasher for SipHasher<C, D> {
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        self.absorb(bytes, true)
+        let (words, rest) = bytes.as_chunks::<8>();
+        if self.bytes % 8 != 0 || !rest.is_empty() {
+            return self.absorb(bytes, true);
+        }
+        self.bytes = self.bytes.wrapping_add(bytes.len() as u32);
+        for w in words {
+            self.block(u64::from_le_bytes(*w));
+        }
     }
 
     fn finish(&self) -> u64 {
