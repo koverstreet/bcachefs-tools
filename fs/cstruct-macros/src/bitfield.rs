@@ -48,20 +48,22 @@ pub(crate) fn bitfield_expand(attr: TokenStream, item: TokenStream) -> Result<To
 
     // For a struct holding one in a #[members] field: its getters and
     // setters for that struct - not pub(self)'s - storing it by @store
-    let fns_storing = |store: TokenStream| members.iter().filter(|(.., vis)| outside(vis))
+    let fns_storing = |load: TokenStream, store: TokenStream| members.iter().filter(|(.., vis)| outside(vis))
         .map(|(m, set, set_checked, update, ty, vis)| quote! {
             #vis fn #m(&self) -> #ty { let b = self.$field; b.#m() }
-            #vis fn #set(&mut self, v: #ty) { let mut b = self.$field; b.#set(v); #store; }
+            #vis fn #set(&mut self, v: #ty) { let mut b = #load; b.#set(v); #store; }
             // bitfield_struct's name, which for a type_ is set_type__checked
             #[allow(non_snake_case)]
             #vis fn #set_checked(&mut self, v: #ty) -> Result<(), ()> {
-                let mut b = self.$field; b.#set_checked(v)?; #store; Ok(())
+                let mut b = #load; b.#set_checked(v)?; #store; Ok(())
             }
             #vis fn #update(&mut self, f: impl FnOnce(#ty) -> #ty) { self.#set(f(self.#m())) }
         }).collect::<Vec<_>>();
-    let fns = fns_storing(quote!(self.$field = b));
-    // #[members(published)]: through the struct's Mut, for whoever peeks
-    let published_fns = fns_storing(quote!(crate::locking::Publish::writer_mut(self).$field.set(b)));
+    let fns = fns_storing(quote!(self.$field), quote!(self.$field = b));
+    // #[members(published)]: through the struct's Mut, for whoever peeks - loaded
+    // through it too, as a plain load can be widened over fresh neighbouring stores
+    let published_fns = fns_storing(quote!(crate::locking::Publish::writer_mut(self).$field.get()),
+                                    quote!(crate::locking::Publish::writer_mut(self).$field.set(b)));
     let cell_fns = members.iter().filter(|(.., vis)| outside(vis))
         .map(|(m, set, set_checked, update, ty, vis)| quote! {
             #vis fn #m(&self) -> #ty { self.$field.get().#m() }
