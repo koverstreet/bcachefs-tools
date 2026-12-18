@@ -208,10 +208,13 @@ static STATE: Locked<ByteLock, State, RcuArray<AtomicPtr<u8>>> = Locked::new_con
     size_at_grain: Vec::new(),
 }, RcuArray::new());
 
-/* Each possible CPU's chunk - in a read-side section, which keeps the slots */
+/*
+ * Each possible CPU's chunk, each read in a read-side section of its own - a
+ * caller's loop may sleep: a chunk's never freed, and a rebuild keeps a
+ * slot's index.
+ */
 fn possible_cpus() -> impl Iterator<Item = *mut u8> {
-    let rcu = read_lock();
-    (0..).map_while(move |cpu| STATE.read(&rcu).get(cpu).map(|chunk| chunk.load(Ordering::Relaxed)))
+    (0..).map_while(|cpu| STATE.read(&read_lock()).get(cpu).map(|chunk| chunk.load(Ordering::Relaxed)))
 }
 
 #[inline(always)]
