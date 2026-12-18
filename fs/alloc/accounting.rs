@@ -66,7 +66,7 @@ use crate::init::error::BkeyValidate;
 use crate::os::percpu::Counters as _;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::util::log::Log;
-use crate::util::vstructs::{cast_plain_slice, plain_bytes, plain_bytes_mut, ArmError, ArmOf, Head,
+use crate::util::vstructs::{cast_plain_slice, plain_bytes, ArmError, ArmOf, Head,
     Unvalidated, VStructError};
 use crate::util::{rcu, Join, Printbuf};
 use crate::{bkey_fsck_err, bkey_fsck_err_on, btree_trans, message, percpu_field};
@@ -74,29 +74,29 @@ use crate::{bkey_fsck_err, bkey_fsck_err_on, btree_trans, message, percpu_field}
 /// Size of a bpos in bytes — maximum size of any accounting key payload.
 const BPOS_SIZE: usize = size_of::<Bpos>();
 
-/// A bpos is one integer in native byte order, and a disk_accounting_pos the
-/// same integer big-endian - so its first byte, the inode's top one, is the
-/// type: reversed on little endian, a copy on big.
-fn memcpy_swab_le(dst: &mut [u8], src: &[u8]) {
-    dst.copy_from_slice(src);
-    if cfg!(target_endian = "little") {
-        dst.reverse();
-    }
-}
-
+/// A bpos is one integer, and a disk_accounting_pos the same integer
+/// big-endian: inode, offset, snapshot - so its first byte, the inode's top
+/// one, is the type.
 impl DiskAccountingPos<Unvalidated> {
     pub fn from_bpos(p: Bpos) -> Self {
         let mut b = [0u8; BPOS_SIZE];
-        memcpy_swab_le(&mut b, plain_bytes(&p));
+        b[..8].copy_from_slice(&{ p.inode }.to_be_bytes());
+        b[8..16].copy_from_slice(&{ p.offset }.to_be_bytes());
+        b[16..].copy_from_slice(&{ p.snapshot }.to_be_bytes());
         Self::from_bytes(&b)
     }
 }
 
 impl<S> DiskAccountingPos<S> {
     pub fn to_bpos(&self) -> Bpos {
-        let mut p = Bpos::default();
-        memcpy_swab_le(plain_bytes_mut(&mut p), self.as_bytes());
-        p
+        let (inode, b) = self.as_bytes().split_first_chunk().expect("a position's inode");
+        let (offset, b) = b.split_first_chunk().expect("a position's offset");
+        let snapshot = b.first_chunk().expect("a position's snapshot");
+        Bpos {
+            inode:    u64::from_be_bytes(*inode),
+            offset:   u64::from_be_bytes(*offset),
+            snapshot: u32::from_be_bytes(*snapshot),
+        }
     }
 
     pub fn nr_counters(&self) -> usize {
