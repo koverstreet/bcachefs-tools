@@ -1551,25 +1551,29 @@ async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<Wri
     -> Option<(Batch<'f>, ReplicaErrs, Result<(), BchError>)>
 {
     loop {
-        let mut batch = Batch::new();
+        // scoped, so the batch isn't held in the future across the wait
+        let blocked = {
+            let mut batch = Batch::new();
 
-        let (end, errs) = match inline {
-            Some(len) => {
-                let ret = write_data_inline(fs, op, st, &mut batch.keys, data, len);
-                (BatchEnd::Last(ret), ReplicaErrs::default())
+            let (end, errs) = match inline {
+                Some(len) => {
+                    let ret = write_data_inline(fs, op, st, &mut batch.keys, data, len);
+                    (BatchEnd::Last(ret), ReplicaErrs::default())
+                }
+                None => write_batch(fs, op, st, &mut batch, &mut data, update).await,
+            };
+
+            let blocked = match end {
+                BatchEnd::Last(ret) => return Some((batch, errs, ret)),
+                BatchEnd::More(blocked) => blocked,
+            };
+
+            if let Err(e) = index_batch(op, res, &mut batch, &errs, written, update, None) {
+                written.ret = Err(e);
+                return None;
             }
-            None => write_batch(fs, op, st, &mut batch, &mut data, update).await,
+            blocked
         };
-
-        let blocked = match end {
-            BatchEnd::Last(ret) => return Some((batch, errs, ret)),
-            BatchEnd::More(blocked) => blocked,
-        };
-
-        if let Err(e) = index_batch(op, res, &mut batch, &errs, written, update, None) {
-            written.ret = Err(e);
-            return None;
-        }
 
         st.stuck = match blocked {
             Some((on, seen)) => match on.wait_async(fs, seen, at).await {
@@ -1668,8 +1672,8 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
         }
 
         let inline = inline.then_some(data_len as u32);
-        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, data.range(), inline, update,
-                                                     at).await
+        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, data.range(), inline,
+                                                     of.update(), at).await
         else {
             break 'write;
         };
@@ -1679,7 +1683,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
         if let WriteData::Update(buf, _) = &mut data {
             buf.clear();
         }
-        if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, update, Some(&mut flush)) {
+        if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, of.update(), Some(&mut flush)) {
             written.ret = Err(e);
         }
     }
