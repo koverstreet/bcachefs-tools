@@ -1093,10 +1093,11 @@ impl BchError {
         NonZeroU16::new(v as u16).map(|code| Self { code, site: Site((v >> 32) as u32 as i32) })
     }
 
-    pub fn msg(&self) -> &'static str {
+    /// Its name - "ENOMEM", "transaction_restart" - if this build knows it:
+    /// an errno's needs CONFIG_SYMBOLIC_ERRNAME in-kernel.
+    pub fn name(&self) -> Option<&'static str> {
         let e = u32::from(self.code.get());
-        let name = if e < START { Errno::new(e as i32).and_then(Errno::name) } else { Errcode(e).name() };
-        name.unwrap_or("(Invalid error)")
+        if e < START { Errno::new(e as i32).and_then(Errno::name) } else { Errcode(e).name() }
     }
 
     fn chain(&self) -> impl Iterator<Item = u32> {
@@ -1146,7 +1147,12 @@ impl<T> Found<T> for Result<T, BchError> {
 /// build spells it: "src/fs/bcachefs/", or "fs/".
 impl fmt::Display for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.msg())?;
+        let e = u32::from(self.code.get());
+        match self.name() {
+            Some(name)           => write!(f, "{name}")?,
+            None if e < START    => write!(f, "errno {e}")?,
+            None                 => write!(f, "errcode {e}")?,
+        }
         if let Some(l) = self.site() {
             let root = file!().strip_suffix("errcode.rs").unwrap_or("");
             write!(f, " at {}:{}", l.file().strip_prefix(root).unwrap_or(l.file()), l.line())?;
@@ -1378,15 +1384,15 @@ mod tests {
 
     #[test]
     fn an_errno_has_its_name() {
-        assert_eq!(BchError::from(Errno::ENOMEM).msg(), "ENOMEM");
-        assert_eq!(BchError::from(Errno::EHWPOISON).msg(), "EHWPOISON");
+        assert_eq!(BchError::from(Errno::ENOMEM).name(), Some("ENOMEM"));
+        assert_eq!(BchError::from(Errno::EHWPOISON).name(), Some("EHWPOISON"));
     }
 
     /// The first errcode is Errcode::START's value: its name is its own
     #[test]
     fn an_errcode_has_its_name() {
-        assert_eq!(BchError::from(Errcode::blockdev_io_error).msg(), "blockdev_io_error");
-        assert_eq!(BchError::from(Errcode::transaction_restart).msg(), "transaction_restart");
+        assert_eq!(BchError::from(Errcode::blockdev_io_error).name(), Some("blockdev_io_error"));
+        assert_eq!(BchError::from(Errcode::transaction_restart).name(), Some("transaction_restart"));
     }
 
     #[test]
