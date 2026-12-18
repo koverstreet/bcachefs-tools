@@ -101,7 +101,7 @@ fn set_up<P: UserPage>(b: &mut Bio<Holds<P>>, iter: &mut IovIter<'_>, offset: &m
 {
     b.set_opf(c::req_op_REQ_OP_READ | c::REQ_SYNC);
     b.set_sector(*offset >> 9);
-    P::extract_pages(b, iter)?;
+    b.with_vecs(|vecs| P::extract_pages(vecs, iter))?;
 
     *offset += u64::from(b.range().len());
 

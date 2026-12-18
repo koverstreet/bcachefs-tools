@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! O_DIRECT writes: direct.c's write half. A dio write is a task, its future
-//! owning a Dio - the user's pages, each bio of them written by a write op of
-//! its own - in a box from a pool of the module's: freed when its task is
-//! done, after the dio's ended, when the filesystem may be gone. It writes
-//! a bio's worth of pages at a time, in order, awaiting each write: the
+//! owning a Dio - the user's pages, each bvecs' worth of them written by a
+//! write op of its own - in a box from a pool of the module's: freed when its
+//! task is done, after the dio's ended, when the filesystem may be gone. It
+//! writes a bvecs' worth of pages at a time, in order, awaiting each write: the
 //! first in its caller's context, started inline, the rest in a worker, in
 //! the caller's address space. Then it's ended, as a read dio is: the
 //! kiocb's completion, or the caller waiting for it.
@@ -20,7 +20,7 @@ use crate::data::write::{write, WriteData, WriteFor, WriteArgs, Written, WriteFl
 use crate::errcode::{Errcode, BchError};
 use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
-use crate::os::bio::{Bio, BvecMempool, Holds};
+use crate::os::bio::{BioRange, BioVecs, Bvec, BvecMempool, Holds};
 use crate::util::alloc::AllocError;
 use crate::util::mempool::Mempool;
 use crate::util::task::{exclusive_size, requeue, Exclusive, Resume, Spawn, TaskSlot};
@@ -41,13 +41,12 @@ use core::pin::Pin;
 use cstruct_macros::{args_stored_once, in_place};
 use pin_init::{pin_data, pin_init};
 
-/// P is what its bio has of the user's pages: Pinned, a user-backed iter's,
+/// P is what its bvecs have of the user's pages: Pinned, a user-backed iter's,
 /// or the caller's. Its task's box's home: made in the box, then its task
-/// started on it, which pins its first bio's pages in its caller's context.
+/// started on it, which pins its first write's pages in its caller's context.
 #[pin_data]
-#[repr(C)]
 struct Dio<P: UserPage> {
-    /* where its next bio's written: the kiocb's, moved on as it's done */
+    /* where its next write's written: the kiocb's, moved on as it's done */
     pos:       u64,
     /* its mapping, its page faults disabled on it while it pins the user's
      * pages */
@@ -64,10 +63,10 @@ struct Dio<P: UserPage> {
     /* the dio count and the page cache blocked: till it's done */
     started:   Option<DioStarted>,
 
-    #[pin]
-    wbio:      Bio<Holds<P>>,
+    /* its next write's pages, and the whole blocks of them it writes */
+    pages:     BioVecs<Holds<P>>,
+    len:       u32,
 }
-crate::has_bio!(Dio<P>, wbio, owns Holds<P> where P: UserPage);
 
 type Pool = &'static Mempool<DioWriteFut<'static, Pinned>>;
 type Slot<P> = TaskSlot<'static, Dio<P>, DioWriteFut<'static, P>, Pool, Exclusive>;
@@ -116,14 +115,23 @@ fn check_range_allocated(fs: &Fs, inum: SubvolInum, mut offset: u64, size: u64,
 }
 
 impl<P: UserPage> Dio<P> {
-    fn bio_sectors(&self) -> u64 {
-        u64::from(self.wbio.range().len() >> 9)
+    fn sectors(&self) -> u64 {
+        u64::from(self.len >> 9)
+    }
+
+    fn range(&self) -> BioRange<'_> {
+        BioRange::all(&self.pages).take(self.len).erase()
+    }
+
+    fn release_pages(&mut self) {
+        self.pages.clear();
+        self.len = 0;
     }
 }
 
 #[inline(never)]
 fn dio_write_check_allocated<P: UserPage>(fs: &Fs, dio: &Dio<P>, op: &WriteArgs) -> bool {
-    check_range_allocated(fs, dio.fdm.mapping().inode().inum(), op.pos.offset, dio.bio_sectors(),
+    check_range_allocated(fs, dio.fdm.mapping().inode().inum(), op.pos.offset, dio.sectors(),
                           op.opts.data_replicas.into(), op.opts.compression.compresses())
 }
 
@@ -176,7 +184,7 @@ fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
         inode.i_sectors_acct_put(&mut dio.quota_res, written.i_sectors_delta);
     }
 
-    dio.wbio.release();
+    dio.release_pages();
 
     if let Err(e) = written.ret {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
@@ -184,7 +192,7 @@ fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
     }
 }
 
-/// The dio's next bio's worth of pages, whole blocks of them: in its caller's
+/// The dio's next write's pages, whole blocks of them: in its caller's
 /// context - or a worker, for @end, in its submitter's address space.
 async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
@@ -198,9 +206,10 @@ async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Re
 
             let fdm = fs.fdm_table.set(&d.fdm);
 
-            let ret = P::extract_pages(&mut d.wbio, &mut d.iter.get());
+            let ret = P::extract_pages(&mut d.pages, &mut d.iter.get());
             (ret, fdm.dropped_locks())
         };
+        d.len = d.pages.iter().map(Bvec::len).sum();
 
         /*
          * If the fault handler returned an error but also signalled
@@ -220,17 +229,16 @@ async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Re
             }
             d.fdm.mapping().write_invalidate_range(d.pos, d.pos + iter_count as u64 - 1)?;
 
-            if d.wbio.range().is_empty() {
+            if d.len == 0 {
                 continue;
             }
         }
 
-        let len = d.wbio.range().len();
-        let unaligned = len & (fs.block_bytes() as u32 - 1);
-        d.wbio.shrink(len - unaligned);
+        let unaligned = d.len & (fs.block_bytes() as u32 - 1);
+        d.len -= unaligned;
         d.iter.get().revert(unaligned as usize);
 
-        if d.wbio.range().is_empty() {
+        if d.len == 0 {
             /*
              * bio_iov_iter_get_pages was only able to get <
              * blocksize worth of pages:
@@ -241,17 +249,17 @@ async fn dio_write_pin<P: UserPage>(d: &mut Dio<P>, end: Option<&mut End>) -> Re
     }
 }
 
-/// The dio's writes, a bio's worth of its pages at a time, the first's
+/// The dio's writes, a bvecs' worth of its pages at a time, the first's
 /// pinned in its caller's context.
 #[args_stored_once]
 async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: &mut End) -> Result<(), BchError> {
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
     let opts = inode.io_opts();
-    // its caller's, not a worker's: every bio of the dio to the same one
+    // its caller's, not a worker's: every write of the dio to the same one
     let write_point = WritePointSpecifier::hashed(current_id());
 
-    // if there's more than the first bio's pages, an async kiocb's iovec -
+    // if there's more than the first write's pages, an async kiocb's iovec -
     // which may be on its caller's stack - is copied
     dio_write_pin(d, None).await?;
     if unlikely(d.iter.get().count() != 0) && !d.sync {
@@ -275,7 +283,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             op.set(w::flush);
         }
 
-        let sectors = d.bio_sectors();
+        let sectors = d.sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
 
         let mut res = DiskReservation::new(write_ref.clone());
@@ -291,9 +299,9 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             }
         }
 
-        task_io_account_write(d.wbio.range().len() as usize);
+        task_io_account_write(d.len as usize);
 
-        let written = write(op, &mut res, WriteData::Vecs(d.wbio.range()), WriteFor::Inode(&inode.ei_devs_need_flush),
+        let written = write(op, &mut res, WriteData::Vecs(d.range()), WriteFor::Inode(&inode.ei_devs_need_flush),
                             Resume::queue(Queue::system_dfl()))
             .await;
 
@@ -307,7 +315,6 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             true  => c::REQ_SYNC | c::REQ_IDLE,
             false => 0,
         };
-        d.wbio.clear(c::req_op_REQ_OP_WRITE);
         dio_write_pin(d, Some(&mut *end)).await?;
     }
 }
@@ -316,7 +323,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
 async fn dio_write_task<'h, P: UserPage>(d: &'h mut Dio<P>, write_ref: WriteRef, mut end: End) {
     if let Err(e) = dio_write_loop(d, &write_ref, &mut end).await {
         d.error = Some(e);
-        d.wbio.release();
+        d.release_pages();
         d.fdm.mapping().inode().quota_reservation_put(&mut d.quota_res);
     }
 
@@ -377,8 +384,9 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
-        let opf = c::req_op_REQ_OP_WRITE;
-        let mut task = Slot::<P>::exclusive_bio_in(&*DIO_WRITES, &DIO_WRITE_BVECS, nr_vecs, opf, |bio| pin_init!(Dio::<P> {
+        let mut pages = BioVecs::<Holds<P>>::new_in(DIO_WRITE_BVECS.alloc());
+        pages.reserve(nr_vecs.into()).expect("a dio write's bvecs: their pool waits for an element");
+        let mut task = Slot::<P>::exclusive_in::<_, BchError>(&*DIO_WRITES, pin_init!(Dio::<P> {
             pos:       ki_pos,
             fdm:       FdmEntry::new(mapping),
             extending,
@@ -389,8 +397,9 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
             iter:      unsafe { HeldIovIter::new(it) },
             started:   Some(started),
             error:     None,
-            wbio <- bio.init::<BchError, _>(),
-        }? BchError)).expect("a dio write's box: its pool waits for an element");
+            pages,
+            len:       0,
+        })).expect("a dio write's box: its pool waits for an element");
         let d = Pin::into_inner(task.home());
 
         /*
