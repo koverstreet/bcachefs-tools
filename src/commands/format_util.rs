@@ -17,7 +17,7 @@ use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
 use bcachefs_kernel::os::blkdev;
 
 use crate::util::{die, read_exact_at, write_all_at};
-use bcachefs_kernel::format::{MetadataVersion, SbFeatures, EncryptedKey, Key, Sb,
+use bcachefs_kernel::format::{DataType, MetadataVersion, SbFeatures, EncryptedKey, Key, Sb,
     SbFieldCrypt, SbFieldExt, SbLayout};
 use bcachefs_kernel::sb::{io::{BCHFS_MAGIC, SbResize}, members::SbMembersMut};
 use bcachefs_kernel::util::{vstructs::Head, Printbuf};
@@ -438,6 +438,12 @@ fn dev_zones(dev: &DevOpts) -> Option<Vec<u64>> {
     if zone_sectors != u64::from(bucket_sectors) {
         die(&format!("{path}: its zones are {} bytes: --bucket_size={}",
                      zone_sectors << 9, zone_sectors << 9));
+    }
+
+    // data only: btree and journal are written at the offset they name
+    let allowed = dev.opts.data_allowed_or_default();
+    if [DataType::journal, DataType::btree].into_iter().any(|t| allowed.contains(t.into())) {
+        die(&format!("{path}: it has sequential zones: it holds user data only: --data_allowed=user"));
     }
 
     let mut err = Printbuf::new();

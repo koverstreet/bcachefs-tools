@@ -18,7 +18,7 @@
 
 use cstruct_macros::stable_enum;
 use crate::errcode::{BchError, Errcode};
-use crate::format::SbLayout;
+use crate::format::{DataType, SbLayout};
 use crate::fs::{Dev, Fs};
 use crate::util::rcu::read_lock;
 use crate::os::blkdev::{self, BlockDevice};
@@ -73,7 +73,8 @@ pub(crate) fn zones_attach(fs: &Fs, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu
             sb_err_on!(err, z.capacity != z.len, dev_zones_invalid,
                        "zone {b} has a capacity of {} sectors, not its size of {}\n", z.capacity, z.len)?;
             ca.zone_seq.put(ca, b, true).map_err(|_| BchError::from(Errcode::ENOMEM_dev_zones))?;
-            if z.cond == ZoneCond::empty {
+            // userspace has no zone append and writes no zone: all zones are non-empty
+            if z.cond == ZoneCond::empty && cfg!(kernel) {
                 ca.zone_empty.put(ca, b, true).map_err(|_| BchError::from(Errcode::ENOMEM_dev_zones))?;
             }
         }
@@ -105,6 +106,15 @@ pub(crate) fn zones_attach(fs: &Fs, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu
             return Err(Errcode::dev_zones_invalid.into());
         }
     }
+    // a bucket on a sequential zone is only ever data: a btree node or the journal is written
+    // at an offset it names, which an append doesn't keep
+    if [DataType::journal, DataType::btree].into_iter().any(|t| mi.data_allowed.contains(t.into())) {
+        prt!(err, "a zoned device holds user data only: its data_allowed has to be user\n");
+        ca.zone_seq.free();
+        ca.zone_empty.free();
+        return Err(Errcode::dev_zones_invalid.into());
+    }
+
     // a write is a whole number of blocks
     let append = blkdev::max_zone_append_sectors(bdev);
     let append = append - append % fs.block_sectors();
