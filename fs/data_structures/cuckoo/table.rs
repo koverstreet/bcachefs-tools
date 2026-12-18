@@ -338,6 +338,16 @@ impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M>
         }
     }
 
+    pub(super) fn replace_if<Q: ?Sized + Hash + Equivalent<I::Target>>(&self, key: &Q, pred: impl Fn(&I) -> bool, new: I) -> bool {
+        let g = read_lock();
+        loop {
+            let Some((s, i)) = self.find_all(key, &g).filter(|(_, i)| pred(i)) else { return false };
+            if s.cas(Contents::Item(i), Contents::Item(new)) {
+                return true;
+            }
+        }
+    }
+
     /// The tables' writer: the rehash lock's, which @g shows we hold.
     fn writer(&self, g: &Held<'_>) -> &RcuArrayWriter<Slot<I>, Head> {
         debug_assert!(core::ptr::eq(g.lock(), &self.lock));

@@ -436,6 +436,12 @@ impl<E: Hash + Eq + Sync, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<Entry
     pub fn remove_entry<Q: ?Sized + Hash + Equivalent<E>>(&self, key: &Q, e: NonNull<E>) -> bool {
         self.take_if(key, |i| i.0 == e).is_some()
     }
+
+    /// @new, which has @key, in @old's place, if @old is what @key has -
+    /// in its slot, so there's no moment with neither in: whether it was.
+    pub fn replace_entry<Q: ?Sized + Hash + Equivalent<E>>(&self, key: &Q, old: NonNull<E>, new: Entry<E>) -> bool {
+        self.replace_if(key, |i| i.0 == old, new)
+    }
 }
 
 impl<I: CuckooItem, S: CuckooHasher, const W: usize, M: Mode> Cuckoo<I, S, W, M> {
