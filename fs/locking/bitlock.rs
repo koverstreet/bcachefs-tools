@@ -8,7 +8,7 @@
 //! wait: a wake wakes them all, and each rechecks its condition - of the whole
 //! word, so a waiter can wait on several bits at once. The waker changes the
 //! word first, then wakes; futex_wake() fences between the two, as a
-//! waiter's futex_wait() does between its count and its read.
+//! waiter's futex_wait() does between its queueing and its read.
 
 use core::sync::atomic::Ordering;
 use crate::os::kernel::jiffies;

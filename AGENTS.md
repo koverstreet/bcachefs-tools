@@ -193,8 +193,8 @@ clean and make it easy to compare old vs new or revert.
   for userspace, `os/linux_kernel` for the module. Under it, `errno/`,
   `bcachefs-errno`: `Errno`, what an error is to C and to userspace -
   `util::errno`; `sched/`, `bcachefs-sched`: the futex, and `Sleep`, how
-  a thread sleeps - the syscall in userspace, the kernel's
-  `wait_var_event()` in the module - and userspace's scheduler,
+  a thread sleeps - `wait_var_event()`'s hashed waitqueues, the kernel's
+  in the module, its own in userspace - and userspace's scheduler,
   `task_struct`, `schedule()` and `wake_up_process()`; and `vstructs/`, `bcachefs-vstructs`:
   variable-size structs, and the storage they're built in -
   `util::vstructs`, `data_structures::dst_room` and `typeinfo`. Its `c::`

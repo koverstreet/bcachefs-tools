@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! An eventcount: a counter every wake bumps, for a wait on a condition over
-//! state that isn't a futex word, its waiters on a list. And the futex crate's
-//! futex, bcachefs-futex, which this module re-exports.
+//! state that isn't a futex word, its waiters on a list. And bcachefs-sched's
+//! futex, which this module re-exports.
 
 use core::pin::{pin, Pin};
 use core::sync::atomic::{AtomicU32, Ordering};
