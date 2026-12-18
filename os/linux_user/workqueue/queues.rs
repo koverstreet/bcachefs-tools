@@ -28,7 +28,8 @@
 //! never between the two, as with a timer per work that's firing.
 
 use crate::c;
-use crate::os::kthread::{kthread_create_name, kthread_should_stop, kthread_stop};
+use crate::os::kthread::kthread_create_name;
+use crate::os::sched::{kthread_should_stop, kthread_stop};
 use crate::os::kernel::{jiffies, time_after_eq};
 use crate::os::timer::TimerList;
 use core::ffi::{c_char, c_int, c_void, CStr};
@@ -242,6 +243,7 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
 
         drop(st);
         unsafe { (*work).func.expect("a work item's function")(work) };
+        crate::os::kernel::cond_resched();
         st = WQ_LOCK.lock();
 
         /*

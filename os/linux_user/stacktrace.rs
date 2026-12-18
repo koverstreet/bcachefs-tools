@@ -102,8 +102,13 @@ pub unsafe fn save_tsk(task: *mut c::task_struct, store: *mut c_ulong, size: usi
     }
 
     /* Our own: no signal needed, just walk our own stack. */
-    if pid == gettid() {
+    if task == super::sched::current() {
         return unwind(store, size, skipnr, save_tsk as *const () as usize);
+    }
+
+    /* A coroutine's thread is its executor's, running some other task */
+    if unsafe { super::sched::task_is_coroutine(task) } {
+        return 0;
     }
 
     BT_HANDLER.call_once(bt_install_handler);

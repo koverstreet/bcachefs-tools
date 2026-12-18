@@ -201,6 +201,8 @@ impl Srcu {
             }
             s.done.fetch_add(n, Release);
             s.event.wake();
+
+            super::kernel::cond_resched();
         }
     }
 

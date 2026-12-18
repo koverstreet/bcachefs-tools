@@ -1,27 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Userspace's: the scheduler - each thread's task_struct, current, and
-//! sleeping and waking on its state, a futex word - with the futex, waitqueue.rs,
-//! and each thread's io_uring, ring.rs.
+//! Userspace's: the scheduler. A task is a thread's - the main thread's,
+//! fuse's workers', an executor's own - sleeping on its state, a futex word;
+//! or a kthread's, a coroutine on an executor, executor.rs, whose sleep
+//! suspends it there. A kthread is created stopped - the first wake starts
+//! it - and exits when its function returns; its pid, for messages, is above
+//! PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
+//! thread's io_uring, ring.rs.
 
+mod executor;
 mod waitqueue;
 mod ring;
 
 pub(crate) use waitqueue::{wait, wake};
+pub use executor::set_cpu_online;
 pub use ring::{ring_drain, ring_submit, ring_supported, RingIo};
+use executor::{Coro, Executor, STACK_SIZE};
 use ring::ring_sleep;
 
 use bcachefs_shim::c;
 use bcachefs_shim::ffi::{c_long, c_ulong};
 use core::alloc::Layout;
-use core::cell::Cell;
-use core::ffi::{c_char, CStr};
+use core::cell::{Cell, UnsafeCell};
+use core::ffi::{c_char, c_int, c_void, CStr};
 use core::mem::offset_of;
-use core::ptr::{null_mut, NonNull};
-use core::sync::atomic::{fence, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
+use core::ptr::{self, null_mut, NonNull};
+use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
+use corosensei::stack::DefaultStack;
+use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const TASK_RUNNING:         u32 = 0;
@@ -54,13 +62,16 @@ pub fn jiffies() -> usize {
 #[allow(non_camel_case_types)]
 pub struct task_struct {
     usage:             AtomicU32,
-    /// The futex word a sleep waits on
+    /// The futex word a thread's sleep waits on
     state:             AtomicU32,
 
-    /* kthread: */
-    pub kthread_flags: AtomicUsize,
-    /// Joined by kthread_stop(), or detached when the task's freed
-    pub thread:        Option<JoinHandle<()>>,
+    executor:          *const Executor,
+    on_rq:             AtomicBool,
+    rq_next:           AtomicPtr<task_struct>,
+    coro:              UnsafeCell<Option<Coro>>,
+    yielder:           Cell<*const Yielder<(), ()>>,
+    exited:            Exited,
+    should_stop:       AtomicBool,
 
     pub comm:          [c_char; TASK_COMM_LEN],
     pid:               i32,
@@ -73,8 +84,13 @@ impl task_struct {
         task_struct {
             usage:         AtomicU32::new(1),
             state:         AtomicU32::new(state),
-            kthread_flags: AtomicUsize::new(0),
-            thread:        None,
+            executor:      ptr::null(),
+            on_rq:         AtomicBool::new(false),
+            rq_next:       AtomicPtr::new(null_mut()),
+            coro:          UnsafeCell::new(None),
+            yielder:       Cell::new(ptr::null()),
+            exited:        Exited::new(),
+            should_stop:   AtomicBool::new(false),
             comm:          [0; TASK_COMM_LEN],
             pid:           0,
             rcu:           Default::default(),
@@ -107,13 +123,64 @@ fn task_new() -> *mut task_struct {
     task_alloc(t).expect("error allocating a task_struct").as_ptr()
 }
 
-/// A kthread's task, stopped, for its thread to take with set_current().
-pub fn kthread_task_new(name: &CStr) -> Option<NonNull<task_struct>> {
-    let mut t = task_struct::new(TASK_UNINTERRUPTIBLE);
+static COROUTINE_PIDS: AtomicI32 = AtomicI32::new(1 << 22);
+
+pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void)
+    -> Option<NonNull<task_struct>>
+{
+    let stack = DefaultStack::new(STACK_SIZE).ok()?;
+
+    let mut t = task_struct {
+        executor: executor::pick(),
+        pid:      COROUTINE_PIDS.fetch_add(1, Relaxed),
+        ..task_struct::new(TASK_UNINTERRUPTIBLE)
+    };
     for (d, &s) in t.comm[..TASK_COMM_LEN - 1].iter_mut().zip(name.to_bytes()) {
         *d = s as c_char;
     }
-    task_alloc(t)
+    let p = task_alloc(t)?.as_ptr();
+
+    let coro = Coroutine::with_stack(stack, move |y: &Yielder<(), ()>, ()| unsafe {
+        (*p).yielder.set(y);
+        thread_fn(data);
+    });
+    unsafe { *(*p).coro.get() = Some(coro) };
+    NonNull::new(p)
+}
+
+struct Exited(AtomicU32);
+
+impl Exited {
+    const fn new() -> Self {
+        Exited(AtomicU32::new(0))
+    }
+
+    fn set(&self) {
+        self.0.store(1, Release);
+        crate::futex_wake(&raw const self.0, usize::MAX);
+    }
+
+    fn wait(&self) {
+        while self.0.load(Acquire) == 0 {
+            let Ok(()) = crate::futex_wait(&self.0, 0, crate::Sleep::UNINTERRUPTIBLE);
+        }
+    }
+}
+
+pub fn kthread_should_stop() -> bool {
+    unsafe { (*current()).should_stop.load(SeqCst) }
+}
+
+/// # Safety
+/// @p is kthread_create()'s, live, and not the caller.
+pub unsafe fn kthread_stop(p: *mut task_struct) {
+    unsafe {
+        get_task_struct(p);
+        (*p).should_stop.store(true, SeqCst);
+        wake_up_process(p);
+        (*p).exited.wait();
+        put_task_struct(p);
+    }
 }
 
 /// This thread's task_struct, made the first time it's asked for, if
@@ -133,10 +200,14 @@ pub fn current() -> *mut task_struct {
     get_current()
 }
 
-/// Nothing preempts us here.
-#[inline(always)]
 pub fn need_resched() -> bool {
-    false
+    executor::need_resched()
+}
+
+pub fn cond_resched() {
+    if need_resched() {
+        schedule();
+    }
 }
 
 /// This task's state, @state, ordered before what it then checks: as
@@ -157,6 +228,12 @@ pub fn might_sleep() {}
 
 /// # Safety
 /// @task is a task, live.
+pub unsafe fn task_is_coroutine(task: *mut task_struct) -> bool {
+    unsafe { !(*task).executor.is_null() }
+}
+
+/// # Safety
+/// @task is a task, live.
 pub unsafe fn task_pid(task: *mut task_struct) -> i32 {
     unsafe { (*task).pid }
 }
@@ -173,12 +250,7 @@ pub fn signal_pending_state(_state: u32) -> bool {
     false
 }
 
-/// A kthread's: its own task_struct, before anything asks for one.
-///
-/// # Safety
-/// @p is kthread_task_new()'s, and this its thread.
-pub unsafe fn set_current(p: *mut task_struct) {
-    unsafe { (*p).pid = gettid() };
+fn set_current(p: *mut task_struct) {
     CURRENT.with(|cur| cur.set(p));
 }
 
@@ -228,14 +300,26 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
     fence(SeqCst);
 
     let s = state(p);
-    let ret = s.swap(TASK_RUNNING, Relaxed) != TASK_RUNNING;
-    let _ = futex::wake(s, futex::Flags::PRIVATE, i32::MAX as u32);
-    ret as i32
+    if s.swap(TASK_RUNNING, SeqCst) == TASK_RUNNING {
+        return 0;
+    }
+    match unsafe { (*p).executor.as_ref() } {
+        Some(e) => if unsafe { !(*p).on_rq.swap(true, SeqCst) } {
+            unsafe { e.enqueue(p) };
+        },
+        None => { let _ = futex::wake(s, futex::Flags::PRIVATE, i32::MAX as u32); }
+    }
+    1
 }
 
 pub fn schedule() {
-    let s = state(get_current());
+    let t = get_current();
+    if let Some(y) = unsafe { (*t).yielder.get().as_ref() } {
+        y.suspend(());
+        return;
+    }
 
+    let s = state(t);
     loop {
         let v = s.load(Acquire);
         if v == TASK_RUNNING {
@@ -273,13 +357,20 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
     }
 
     let expire = jiffies().wrapping_add(timeout as c_ulong);
+
+    let t = get_current();
+    if let Some(e) = unsafe { (*t).executor.as_ref() } {
+        e.sleep_until(t, expire);
+        return (expire.wrapping_sub(jiffies()) as c_long).max(0);
+    }
+
     let ns = (timeout as u64).saturating_mul(NSEC_PER_JIFFY);
     let Some(deadline) = Instant::now().checked_add(Duration::from_nanos(ns)) else {
         schedule();
         return timeout;
     };
 
-    let s = state(get_current());
+    let s = state(t);
 
     /* schedule(), till @deadline: run out, it's woken as the kernel's timer would wake it */
     loop {

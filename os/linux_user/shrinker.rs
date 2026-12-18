@@ -18,8 +18,8 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
 use crate::locking::{Locked, Mutex};
 
-use super::kthread::{kthread_create_name, kthread_should_stop};
-use super::sched::{linux_thread_init, schedule_timeout, wake_up_process};
+use super::kthread::kthread_create_name;
+use super::sched::{kthread_should_stop, linux_thread_init, schedule_timeout, wake_up_process};
 use crate::c;
 use crate::os::kernel::{HZ, PAGE_SIZE};
 use crate::util::alloc::{flags, AllocError, Flags};

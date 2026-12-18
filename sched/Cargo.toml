@@ -16,6 +16,7 @@ unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
 # thread's io_uring, which it sleeps on.
 [target.'cfg(not(kernel))'.dependencies]
 bcachefs-shim = { path = "../os/linux_user/shim" }
+corosensei    = "0.3"
 io-uring      = "0.7"
 libc          = "0.2.69"
 rustix        = { version = "1.1.4", features = ["thread", "time"] }

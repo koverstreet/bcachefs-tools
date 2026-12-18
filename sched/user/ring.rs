@@ -84,7 +84,7 @@ fn enter(r: &Ring, want: usize, timeout: Option<Duration>) {
     }
 }
 
-fn reap() {
+pub(super) fn reap() {
     loop {
         let mut done = [(0u64, 0i32); 32];
         let mut nr = 0;

@@ -64,8 +64,9 @@ pub fn dump_stack() {
     crate::util::backtrace::dump_stack()
 }
 
-/// Nothing to yield to that the scheduler wouldn't run anyway.
-pub fn cond_resched() {}
+pub fn cond_resched() {
+    super::sched::cond_resched()
+}
 
 /// Always, in userspace.
 pub fn capable(_cap: Capability) -> bool {

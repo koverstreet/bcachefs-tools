@@ -8,12 +8,12 @@
 //! into it. Its drop only puts the ref, as a thread that exits by itself - a
 //! task's, util::task - may be the one dropping it.
 //!
-//! The kthreads themselves are below: a std thread with the shim's
-//! task_struct, created stopped - in schedule() till woken - to run its
-//! function, then exit, which kthread_stop() joins.
+//! The kthreads themselves are bcachefs-sched's: coroutines, created
+//! stopped - the first wake starts them - to run their function, then
+//! exit, which kthread_stop() waits for.
 
-use super::sched::{get_current, get_task_struct, kthread_task_new, linux_thread_exit, linux_thread_init,
-                   put_task_struct, schedule, set_current, task_struct, wake_up_process, ThreadRef};
+use super::sched::{get_task_struct, kthread_create, kthread_stop, linux_thread_init, set_cpu_online, task_struct,
+                   wake_up_process, ThreadRef};
 use crate::util::alloc::AllocError;
 use crate::util::errno::Errno;
 use crate::util::Printbuf;
@@ -21,7 +21,6 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use core::fmt;
 use core::mem::{align_of, needs_drop, size_of};
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 #[path = "../kthread.rs"]
 mod common;
@@ -89,80 +88,13 @@ pub fn try_to_freeze() -> bool {
     false
 }
 
-// ── The kthreads: a std thread and the shim's task_struct ──────────────────
-
-const KTHREAD_SHOULD_STOP: u32 = 1;
-
-fn kthread_flags<'a>(p: *mut task_struct) -> &'a AtomicUsize {
-    unsafe { &(*p).kthread_flags }
-}
-
-struct Start {
-    task:      *mut task_struct,
-    thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int,
-    data:      *mut c_void,
-}
-
-unsafe impl Send for Start {}
-
-fn kthread_start_fn(s: Start) {
-    unsafe {
-        set_current(s.task);
-        linux_thread_init();
-        schedule();
-        (s.thread_fn)(s.data);
-
-        put_task_struct(s.task);
-        linux_thread_exit();
-    }
-}
-
 /// kthread_create(), the name formatted: created stopped - wake_up_process()
 /// starts it.
 pub(crate) unsafe fn kthread_create_name(thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int,
                                          thread_data: *mut c_void,
                                          name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
     let name = unsafe { CStr::from_ptr(name) };
-    let task = kthread_task_new(name).ok_or(AllocError)?;
-    let p = task.as_ptr();
-
-    let start = Start { task: p, thread_fn, data: thread_data };
-    match std::thread::Builder::new()
-        .name(name.to_string_lossy().into_owned())
-        .stack_size(256 << 10)
-        .spawn(move || kthread_start_fn(start))
-    {
-        Ok(handle) => {
-            unsafe { (*p).thread = Some(handle) };
-            Ok(task)
-        }
-        Err(e) => {
-            unsafe { put_task_struct(p) };
-            Err(e.into())
-        }
-    }
+    set_cpu_online(linux_thread_init);
+    Ok(kthread_create(name, thread_fn, thread_data).ok_or(AllocError)?)
 }
 
-/// Whether this kthread should return now: someone's called kthread_stop()
-/// on it, which waits for it to.
-pub(crate) fn kthread_should_stop() -> bool {
-    let p = get_current();
-    kthread_flags(p).load(SeqCst) & (1 << KTHREAD_SHOULD_STOP) != 0
-}
-
-/// Set kthread_should_stop() for @p, wake it, and wait for it to exit. It
-/// may never have been woken: it runs its function, then exits.
-pub(crate) unsafe fn kthread_stop(p: *mut task_struct) -> i32 {
-    unsafe {
-        get_task_struct(p);
-
-        kthread_flags(p).fetch_or(1 << KTHREAD_SHOULD_STOP, SeqCst);
-        wake_up_process(p);
-        if let Some(thread) = (*p).thread.take() {
-            let _ = thread.join();
-        }
-
-        put_task_struct(p);
-    }
-    0
-}
