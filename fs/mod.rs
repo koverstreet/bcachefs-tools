@@ -389,21 +389,35 @@ pub const BTREE_IS_EXTENTS_MASK: Btrees = btrees_with(BtreeFlags::extents);
 /// Btrees whose keys point to data; C's btree_has_data_ptrs_mask.
 pub const BTREE_HAS_DATA_PTRS_MASK: Btrees = btrees_with(BtreeFlags::data);
 
+impl BtreeFlags {
+    pub const fn is_extents(self) -> bool {
+        self.contains(BtreeFlags::extents)
+    }
+
+    pub const fn has_snapshots(self) -> bool {
+        self.contains(BtreeFlags::snapshots)
+    }
+
+    pub const fn has_snapshot_field(self) -> bool {
+        self.intersects(BtreeFlags::snapshots.union(BtreeFlags::snapshot_field))
+    }
+}
+
 impl Btree {
     /// Whether its keys are extents, covering ranges: btree_id_is_extents().
     pub const fn is_extents(self) -> bool {
-        self.flags().contains(BtreeFlags::extents)
+        self.flags().is_extents()
     }
 
     /// Whether its keys are snapshotted: btree_type_has_snapshots().
     pub const fn has_snapshots(self) -> bool {
-        self.flags().contains(BtreeFlags::snapshots)
+        self.flags().has_snapshots()
     }
 
     /// Whether its keys' positions have a snapshot field:
     /// btree_type_has_snapshot_field().
     pub const fn has_snapshot_field(self) -> bool {
-        self.flags().intersects(BtreeFlags::snapshots.union(BtreeFlags::snapshot_field))
+        self.flags().has_snapshot_field()
     }
 
     /// Whether its keys point to data: btree_type_has_data_ptrs().

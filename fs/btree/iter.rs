@@ -454,17 +454,19 @@ fn alive_btree(trans: &BtreeTrans<'_>, id: u32) -> Btree {
 }
 
 fn btree_iter_flags(trans: &BtreeTrans<'_>, btree: Btree, level: u32, mut flags: BtreeIterFlags) -> BtreeIterFlags {
+    let bf = btree.flags();
+
     if level != 0 || !btree_id_cached(btree) {
         flags -= BtreeIterFlags::CACHED | BtreeIterFlags::KEY_CACHED;
     } else if !flags.contains(BtreeIterFlags::CACHED) {
         flags |= BtreeIterFlags::KEY_CACHED;
     }
 
-    if !flags.intersects(BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::NOT_EXTENTS) && btree.is_extents() {
+    if !flags.intersects(BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::NOT_EXTENTS) && bf.is_extents() {
         flags |= BtreeIterFlags::IS_EXTENTS;
     }
 
-    if !flags.contains(BtreeIterFlags::SNAPSHOT_FIELD) && !btree.has_snapshot_field() {
+    if !flags.contains(BtreeIterFlags::SNAPSHOT_FIELD) && !bf.has_snapshot_field() {
         flags -= BtreeIterFlags::ALL_SNAPSHOTS;
     }
 
@@ -473,11 +475,11 @@ fn btree_iter_flags(trans: &BtreeTrans<'_>, btree: Btree, level: u32, mut flags:
      * advancing past a key at (inode, offset, snapshot) must not skip the
      * others at (inode, offset).
      */
-    if btree.has_snapshot_field() && !btree.has_snapshots() {
+    if bf.has_snapshot_field() && !bf.has_snapshots() {
         flags |= BtreeIterFlags::ALL_SNAPSHOTS;
     }
 
-    if !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) && btree.has_snapshots() {
+    if !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) && bf.has_snapshots() {
         flags |= BtreeIterFlags::FILTER_SNAPSHOTS;
     }
 
