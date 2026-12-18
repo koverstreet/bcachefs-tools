@@ -40,6 +40,7 @@ use crate::util::alloc::{charges_itself, init_at, Alloc, AllocError, Allocator, 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
+use crate::util::task::StartList;
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
 use crate::util::mempool::Mempool;
@@ -179,6 +180,8 @@ pub struct BtreeTrans<'f> {
      */
     pub locking_hash_val: Cell<u64>,
     pub locking_wait: TransWaiter<'f>,
+
+    pub queued_writes: StartList,
 
     /* update path: */
     pub journal_entries: Cell<BtreeTransSubbuf<JsetEntry<Validated>>>,

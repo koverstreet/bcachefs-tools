@@ -222,7 +222,7 @@ impl BtreeTrans<'_> {
             });
             if let Some((b, held)) = dirty {
                 if b.flags.dirty(Relaxed) {
-                    node_write(self.fs(), LockedNode::of_hold(b, &held), BtreeWriteType::cache_reclaim,
+                    node_write(self, LockedNode::of_hold(b, &held), BtreeWriteType::cache_reclaim,
                                BtreeWriteFlags::empty());
                 }
                 drop(held);

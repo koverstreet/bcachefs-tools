@@ -1024,9 +1024,11 @@ impl Fs {
 }
 
 pub fn btree_node_wait_on_read(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, b: &BtreeNode) {
+    trans.start_queued_writes();
     trans.wait_on_node_flag(paths, b, BtreeNodeFlags::read_in_flight);
 }
 
 pub fn btree_node_wait_on_write(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, b: &BtreeNode) {
+    trans.start_queued_writes();
     trans.wait_on_node_flag(paths, b, BtreeNodeFlags::write_in_flight);
 }

@@ -31,7 +31,7 @@ use crate::util::alloc::{init_at, kvfree_rcu, Alloc, AllocError, AllocTag, Globa
 use crate::util::errno::Errno;
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
-use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, Task, TaskList, TaskRef, Waiter};
+use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, StartList, Task, TaskList, TaskRef, Waiter};
 use pin_init::PinInit;
 
 /// The future @M makes, for a home of @H: its borrow of the home erased, as
@@ -241,6 +241,24 @@ where
         R: Send + Sync + 'static,
         M: MakeTask<H, R, Fut<'static> = F> + 'static,
     {
+        unsafe { self.make_held(held, on, list, make).start() }
+    }
+
+    /// start_held(), started when @later's owner starts what's on it.
+    pub fn start_held_later<R, M>(self, held: R, on: impl FnOnce(&R) -> Spawn<'_, '_>, list: &TaskList, make: M,
+                                  later: &StartList)
+    where
+        R: Send + Sync + 'static,
+        M: MakeTask<H, R, Fut<'static> = F> + 'static,
+    {
+        unsafe { later.push(self.make_held(held, on, list, make)) }
+    }
+
+    fn make_held<R, M>(self, held: R, on: impl FnOnce(&R) -> Spawn<'_, '_>, list: &TaskList, make: M) -> TaskRef
+    where
+        R: Send + Sync + 'static,
+        M: MakeTask<H, R, Fut<'static> = F> + 'static,
+    {
         const { assert!(size_of::<R>() <= size_of::<*const ()>() && align_of::<R>() <= align_of::<*const ()>(),
                         "a task's held ref, more than a word") };
         let home = ManuallyDrop::new(self).home;
@@ -253,7 +271,6 @@ where
             init_task::<H, _, A>(home, at, list, move || make.make(r, Pin::new_unchecked(&mut *home.as_ptr())),
                                  None, held_done::<H, _, A, R>)
                 .expect("a task: only a thread's fails to start")
-                .start()
         }
     }
 

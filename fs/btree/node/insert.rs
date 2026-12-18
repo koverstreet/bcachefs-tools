@@ -227,7 +227,7 @@ impl<const I: usize> PinHolder<crate::field!(writes[I])> for BtreeNode {
 
             let held = paths[path_idx].locked_btree_node(self.c.level())
                 .expect("the node, locked by node_lock_with_path()");
-            node_write(fs, held, BtreeWriteType::initial, BtreeWriteFlags::only_if_need);
+            node_write(trans, held, BtreeWriteType::initial, BtreeWriteFlags::only_if_need);
 
             trans.node_unlock(&mut paths, path_idx, self.c.level());
             trans.path_put(&mut paths, path_idx, true);

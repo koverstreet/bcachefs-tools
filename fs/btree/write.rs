@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! Btree node writes. node_write(), under the caller's lock on the node, sorts
+//! its unwritten bsets into a bounce, seals it, and queues the write's task on
+//! the caller's transaction - started inline as the transaction drops its
+//! locks or waits on a node's IO: no block layer work under node locks, and no
+//! workqueue round trip per write. But a queued task holds its bounce, box and
+//! bvecs till then, and a split writes two or three nodes: with a pool's
+//! reserve drawn, the next write would wait on what its own transaction holds,
+//! so the task's started at once.
+
 use core::mem::offset_of;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicI64, Ordering::{Relaxed, Release, SeqCst}};
@@ -127,7 +136,8 @@ fn start_next_write(f: BtreeNodeFlags, only_if_need: bool, written: bool) -> Opt
     })
 }
 
-fn write_done(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
+fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
+    let fs = trans.fs();
     let w = b.in_flight_write();
 
     /* If this was the first write to a btree node, signal to the interior
@@ -144,7 +154,7 @@ fn write_done(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
 
     if start_next_write(done(old), true, true).is_some() {
         /* Re-arm: bit stays set across the new write, no counter change. */
-        submit_write(fs, b, old, old.write_type(), local_clock());
+        submit_write(trans, b, old, old.write_type(), local_clock());
     } else {
         fs.btree.cache.nr_in_flight.fetch_sub(1, Relaxed);
         fs.btree_node_write_done_clean(&b);
@@ -261,7 +271,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
         let mut paths = trans.paths();
         let idx = trans.node_lock_with_path(&mut paths, &b.c, SixLockType::SIX_LOCK_read, 0)?;
         let level = b.c.level();
-        write_done(fs, paths[idx].locked_btree_node(level).expect("the node, locked by node_lock_with_path()"));
+        write_done(&trans, paths[idx].locked_btree_node(level).expect("the node, locked by node_lock_with_path()"));
         trans.node_unlock(&mut paths, idx, level);
         trans.path_put(&mut paths, idx, true);
         Ok(())
@@ -344,8 +354,10 @@ fn validate_bset_for_write<H: BsetHolder + ?Sized>(fs: &Fs, b: &BtreeNode, conte
     ret
 }
 
-/// @b's next write, if it's to be written: started, then submitted.
-pub(crate) fn node_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWriteType, flags: BtreeWriteFlags) {
+/// @b's next write, if it's to be written: queued on @trans, or started.
+pub(crate) fn node_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWriteType,
+                         flags: BtreeWriteFlags) {
+    let fs = trans.fs();
     let start_time = local_clock();
     let only_if_need = flags.contains(BtreeWriteFlags::only_if_need);
     let written = b.written.get() != 0;
@@ -357,7 +369,7 @@ pub(crate) fn node_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWri
     }
 
     fs.btree.cache.nr_in_flight.fetch_add(1, Relaxed);
-    submit_write(fs, b, old, ty, start_time);
+    submit_write(trans, b, old, ty, start_time);
 }
 
 /// What a write start_next_write() claimed has of its node, beyond the
@@ -382,7 +394,9 @@ impl WriteClaim<'_> {
 
 /// The write started from flags @old: sorted into a bounce and sealed under the
 /// caller's lock, then the rest its task's.
-fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: BtreeWriteType, start_time: u64) {
+fn submit_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: BtreeWriteType,
+                start_time: u64) {
+    let fs = trans.fs();
     assert!((ty == BtreeWriteType::initial) == (b.written.get() == 0));
     assert!(!b.is_fake());
 
@@ -410,7 +424,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
     };
 
     let Some(mut w) = w else {
-        write_done(fs, b);
+        write_done(trans, b);
         return;
     };
 
@@ -438,7 +452,7 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
         b.flags.set_noevict(true, Relaxed);
         b.written.set(b.written.get() + w.sectors);
         drop(w);
-        write_done(fs, b);
+        write_done(trans, b);
         return;
     }
 
@@ -446,15 +460,16 @@ fn submit_write(fs: &Fs, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: 
         prt!(out, "offset {} sectors {} bytes {}\n{}", b.written.get(), w.sectors, w.bytes, b.pos_to_text(fs));
     });
 
-    start_write(fs, fs_ref, b, w, ty, start_time);
+    start_write(trans, fs_ref, b, w, ty, start_time);
 }
 
 /// @w, sealed, given to a write task. Not inlined: the node's key and the
 /// task's closure would sit in submit_write()'s frame, under the sort and the
 /// seal's validate - deep in a commit that split a node.
 #[inline(never)]
-fn start_write(fs: &Fs, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: BsetWrite, ty: BtreeWriteType,
-               start_time: u64) {
+fn start_write(trans: &BtreeTrans<'_>, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: BsetWrite,
+               ty: BtreeWriteType, start_time: u64) {
+    let fs = trans.fs();
     let contents = b.contents();
     let mut key = NodeKey::default();
     key.set_key(b.key());
@@ -483,9 +498,21 @@ fn start_write(fs: &Fs, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: Bs
 
     /* write_in_flight pins the node's identity: reclaim leaves it */
     let b = unsafe { BackRef::new(b.node()) };
-    /* no block layer work while the caller holds btree node locks */
-    slot.start_held(fs_ref, |fs| Spawn::Queue(&fs.btree.write_complete_wq), fs.tasks(),
-                    Start(b, w, key, sector_offset, shard_cpu, start_time));
+    let start = Start(b, w, key, sector_offset, shard_cpu, start_time);
+    if fs.btree.bounce_pool.reserve_drawn() || NODE_WRITES.reserve_drawn() || NODE_WRITE_BVECS.reserve_drawn() {
+        slot.start_held(fs_ref, |_| Spawn::Inline, fs.tasks(), start);
+    } else {
+        slot.start_held_later(fs_ref, |_| Spawn::Inline, fs.tasks(), start, &trans.queued_writes);
+    }
+}
+
+impl BtreeTrans<'_> {
+    pub(crate) fn start_queued_writes(&self) {
+        if !self.queued_writes.is_empty() {
+            self.set_srcu_io_submitted(true);
+            self.queued_writes.start_all();
+        }
+    }
 }
 
 #[cold]
@@ -702,14 +729,14 @@ pub(crate) fn node_write_trans(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, id
     let read = paths[idx].locked_type(level) == BTREE_NODE_READ_LOCKED;
 
     if read && !paths[idx].try_upgrade_level(level) {
-        node_write(fs, paths[idx].locked_btree_node(level).expect("a node to write, held by its path"), ty, flags);
+        node_write(trans, paths[idx].locked_btree_node(level).expect("a node to write, held by its path"), ty, flags);
         return;
     }
 
     let just_written = {
         let b = paths[idx].locked_btree_node(level).expect("a node to write, held by its path");
         assert!(!six_lock_write_held(b.c.lock.six()), "node_write_trans() of a node held for write: node_write_locked()");
-        node_write(fs, b, ty, flags);
+        node_write(trans, b, ty, flags);
         b.flags.just_written(Relaxed)
     };
 
@@ -730,7 +757,7 @@ pub(crate) fn node_write_trans(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, id
 pub(crate) fn node_write_locked(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_, BtreeNode, Write>,
                                 ty: BtreeWriteType, flags: BtreeWriteFlags) {
     let fs = trans.fs();
-    node_write(fs, b.held(), ty, flags);
+    node_write(trans, b.held(), ty, flags);
     if b.flags.just_written(Relaxed) {
         post_write_cleanup(fs, b);
     }

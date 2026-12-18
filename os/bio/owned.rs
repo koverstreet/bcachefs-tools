@@ -237,6 +237,10 @@ impl BvecMempool {
     fn element_size() -> usize {
         DstVec::<BioVec, u16, BioAlloc>::alloc_size(c::BIO_MAX_VECS as usize)
     }
+
+    pub fn reserve_drawn(&self) -> bool {
+        self.pool.reserve_drawn()
+    }
 }
 
 impl LateInit for BvecMempool {

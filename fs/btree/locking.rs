@@ -1011,6 +1011,8 @@ impl BtreeTrans<'_> {
         for i in self.path_idxs() {
             self.path_unlock(paths, i);
         }
+
+        self.start_queued_writes();
     }
 
     pub(crate) fn relock_traced(&self, paths: &mut Paths<'_>, trace: bool, ret_ip: usize) -> Result<(), BchError> {

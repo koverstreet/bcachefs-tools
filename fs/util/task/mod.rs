@@ -104,6 +104,7 @@ pub mod completion;
 mod list;
 mod queue;
 mod select;
+mod start_list;
 mod wait_llist;
 mod waitlist;
 
@@ -112,6 +113,7 @@ pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWi
 pub use list::{TaskList, TASKS};
 pub use queue::{CallerQueue, RunqLease, SingleThreadQueue, TaskQueue};
 pub use select::{Select, SelectWait};
+pub use start_list::StartList;
 pub use wait_llist::{WaitLlist, WaitLlistCompletion};
 pub use waitlist::{Complete, DynComplete, WaitList, WaitlistCompletion};
 pub use r#box::{exclusive_size, spawn, Exclusive, Join, MakeTask, Shared, TaskBox, TaskSlot, UninitSlot};
