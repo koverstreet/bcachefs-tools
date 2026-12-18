@@ -4,7 +4,7 @@
 //! waiters, each in its waiter's memory, the oldest woken by the unlock. A
 //! woken waiter tries again, and goes back on if someone took it first.
 
-use crate::locking::{RawLock, RawLockBase, RawNestedLock, RawTryLock};
+use crate::locking::{NoInit, RawLock, RawLockBase, RawNestedLock, RawTryLock};
 use crate::os::lockdep::LockClass;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitList, WaitSync, WaitlistCompletion};
@@ -30,6 +30,9 @@ impl RawLockBase for Mutex {
         Ok(())
     }
 }
+
+/* Zeroed, its WaitList's spinlock is unlocked and its list empty */
+unsafe impl NoInit for Mutex {}
 
 impl RawLock for Mutex {
     fn lock(&self) {

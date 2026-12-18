@@ -39,6 +39,10 @@ pub trait RawLockBase {
     unsafe fn destroy(&self) {}
 }
 
+/// # Safety
+/// init() on zeroes leaves them as they were.
+pub unsafe trait NoInit: RawLockBase {}
+
 /// A lock taken and released whole, by one holder at a time: lock() excludes
 /// every other holder until unlock().
 pub trait RawLock: RawLockBase {
@@ -215,6 +219,12 @@ impl<R: RawLockBase, G: ?Sized, P> Locked<R, G, P> {
     /// uninit()'s.
     pub unsafe fn init_zeroed(&self, name: &'static CStr, key: LockClass) -> Result<(), R::InitError> {
         unsafe { R::init(core::ptr::from_ref(&self.raw).cast_mut(), name, key) }
+    }
+}
+
+impl<R: NoInit, G, P> Locked<R, G, P> {
+    pub const fn new_const(g: G, p: P) -> Self {
+        unsafe { Self::uninit(g, p) }
     }
 }
 

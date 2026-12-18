@@ -30,7 +30,7 @@
 use core::convert::Infallible;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU8, Ordering};
-use crate::locking::{Locked, RawLock, RawLockBase, RawTimedLock, RawTryLock};
+use crate::locking::{Locked, NoInit, RawLock, RawLockBase, RawTimedLock, RawTryLock};
 use crate::os::{kernel::jiffies, lockdep::LockClass, sched::might_sleep};
 use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::sleep::Sleep;
@@ -49,13 +49,7 @@ unsafe impl Zeroable for ByteLock {}
 // what it holds is valid zeroed
 unsafe impl<G: Zeroable, P: Zeroable> Zeroable for Locked<ByteLock, G, P> {}
 
-impl<G, P> Locked<ByteLock, G, P> {
-    /// In a const, for a static: there's nothing to init().
-    pub const fn new_const(g: G, p: P) -> Self {
-        // SAFETY: zeroed, a ByteLock is unlocked and initialized
-        unsafe { Self::uninit(g, p) }
-    }
-}
+unsafe impl NoInit for ByteLock {}
 
 impl ByteLock {
     fn try_take(&self) -> bool {

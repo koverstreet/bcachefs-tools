@@ -6,7 +6,7 @@
 //! there are no interrupts to save, and nothing sleeps that a RawSpinLock
 //! wouldn't. They're kept apart for what each may do, as the kernel's are.
 
-use crate::locking::{MemallocFlags, RawLock, RawLockBase, RawNestedLock};
+use crate::locking::{MemallocFlags, NoInit, RawLock, RawLockBase, RawNestedLock};
 use crate::os::lockdep::LockClass;
 use core::convert::Infallible;
 use core::ffi::CStr;
@@ -101,6 +101,9 @@ impl RawLockBase for SpinLock {
         unsafe { RawSpinLock::init(l.cast(), name, key) }
     }
 }
+
+/* Here, not in the kernel's: there, init() is lockdep's */
+unsafe impl NoInit for SpinLock {}
 
 impl RawLock for SpinLock {
     fn lock(&self) -> MemallocFlags {
