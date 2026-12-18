@@ -16,7 +16,7 @@ use crate::data::write::WriteFor;
 use crate::errcode::{status::BLK_STS_REMOVED, BchError};
 use crate::init::dev::AtomicDevsMask;
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::data::dev_bio::{DevBio, DevErrs};
+use crate::data::dev_bio::{DevBio, DevErrs, Landings};
 use crate::data::nocow_locking::NocowKind;
 use crate::data::ptrs::Ptrs;
 use crate::data_structures::array_vec::ArrayVec;
@@ -26,6 +26,7 @@ use crate::locking::MemallocFlags;
 use crate::os::kernel::WRITE;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind};
 use crate::os::bio::{Bio, BioOwner, BioRange, BioSet, Data, HasBio, Remapped};
+use crate::util::alloc::Vec;
 use crate::util::gather::{Gather, GatherWait, Scope};
 use crate::util::task::{waiter, Resume, Resumed};
 use cstruct_macros::args_stored_once;
@@ -43,6 +44,14 @@ fn key_replicas(fs: &Fs, k: &BkeyI) -> ArrayVec<Replica, PTRS> {
 fn key_devs(fs: &Fs, k: &BkeyI) -> ArrayVec<ExtentPtr, PTRS> {
     let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
     ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
+}
+
+/// A zone append: the batch's key it starts with, and where each key's data
+/// is in it.
+pub struct Append {
+    pub first_key: usize,
+    /// In sectors from the append's start, as the keys are in the batch
+    pub starts:    Vec<u32>,
 }
 
 /// What writes' replicas came to - one key's, or each extent's of a data
@@ -65,6 +74,8 @@ pub(crate) struct InFlight<'s> {
     done:      Scope<'s, ReplicaErrs, waiter::Async>,
     /* devices of nocow replicas, not FUA, the device may hold in its cache */
     unflushed: AtomicDevsMask,
+    /* where each append landed: read once they're all done */
+    landings:  Landings,
 }
 
 /// An io ref for each of a key's pointers, in order.
@@ -91,20 +102,38 @@ impl<'s> InFlight<'s> {
     /// Its clones from the set @clones picks: a journal write's.
     pub fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
                 ty: DataType, opf: u32, ioprio: u16) -> Self {
-        InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO }
+        InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO, landings: Landings::new() }
     }
 
-    /// @range - @k's data - written to each device of @k's pointers, at their
-    /// offsets, with @refs.
+    /// @range - @k's data - written to each device of @k's pointers, with
+    /// @refs.
     pub fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
-        self.submit_extent(range, &key_replicas(self.fs, k), refs)
+        self.submit_to(range, &key_replicas(self.fs, k), None, &mut Landings::new(), refs)
     }
 
-    /// @range written to each of @replicas, with @refs.
-    pub fn submit_extent<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: &[Replica], refs: Refs<R>)
+    /// @range written to each of @replicas. @append is where each key's data
+    /// is in it, for the replicas that are appends. Landings are in
+    /// landings() once done.
+    pub fn submit_extent<R: IoRefIdx>(&mut self, range: BioRange<'s>, replicas: &[Replica], append: Option<Append>,
+                                      refs: Refs<R>)
+    where
+        DevIoRef<R>: Into<BlockDev>,
+    {
+        let mut landings = core::mem::take(&mut self.landings);
+        self.submit_to(range, replicas, append.as_ref(), &mut landings, refs);
+        self.landings = landings;
+    }
+
+    /// Where each append landed, once all replicas are done.
+    pub fn landings(&self) -> &Landings {
+        &self.landings
+    }
+
+    fn submit_to<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: &[Replica], append: Option<&Append>,
+                              landings: &mut Landings, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -119,7 +148,6 @@ impl<'s> InFlight<'s> {
         };
 
         for r in replicas {
-            let Dest::At(sector) = r.dest;
             let ca = match &mut given {
                 None      => fs.dev_get_ioref::<R>(r.dev.into()),
                 Some(cas) => Some(cas.next().expect("a write's io refs, one per pointer")),
@@ -129,7 +157,16 @@ impl<'s> InFlight<'s> {
                 continue;
             };
             ca.io_done_add(WRITE, ty, (range.len() >> 9).into());
-            let nocow = nocow.then(|| ca.sector_to_bucket(sector));
+            // A nocow replica is locked by bucket, to be written at its offset.
+            // An append replica has no bucket: its data goes to its zone at
+            // whatever offset the device chooses. Nocow never submits one - a
+            // pointer into a sequential zone is not writeable, so it falls back
+            // to COW.
+            let bucket = match r.dest {
+                Dest::At(sector) => Some(ca.sector_to_bucket(sector)),
+                Dest::Append(_)  => None,
+            };
+            let nocow = nocow.then(|| bucket.expect("a nocow write that is an append"));
             if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() {
                 if let Some(bucket) = nocow {
                     fs.nocow_locks.unlock_bucket(pos(r.dev.into(), bucket), NocowKind::Update);
@@ -140,14 +177,32 @@ impl<'s> InFlight<'s> {
                 self.unflushed.set_aliased(r.dev.into(), true);
             }
 
+            // an append goes to the zone's start, and the device says where the
+            // data went; a write goes where it's told
+            let (opf, start, landing) = match r.dest {
+                Dest::At(sector) => {
+                    assert!(!ca.zone_is_seq(ca.sector_to_bucket(sector)), "a write, not an append, to a sequential zone");
+                    (opf, sector, None)
+                }
+                Dest::Append(zone_start) => {
+                    let append = append.expect("an append with no keys' places in it");
+                    let zone = zone_start..zone_start + u64::from(ca.mi.bucket_size());
+                    let Some(landing) = landings.push(r.dev, zone, (range.len() >> 9).into(), append.first_key, &append.starts) else {
+                        self.done.get().put(Some((r.dev, c::BLK_STS_RESOURCE)));
+                        continue;
+                    };
+                    ((opf & !((1 << c::REQ_OP_BITS) - 1)) | c::req_op_REQ_OP_ZONE_APPEND, zone_start, Some(landing))
+                }
+            };
+
             let _noio = MemallocFlags::noio();
             let mut n = (self.clones)(&ca)
-                .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::holding_nocow(nocow, Ok(Bio::of(range, opf))))
+                .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::holding(nocow, landing, Ok(Bio::of(range, opf))))
                 .expect("a replica's clone: its set waits for one");
             if self.ioprio != 0 {
                 n.as_mut().bio_mut().set_ioprio(self.ioprio);
             }
-            n.submit_gathered(ca.into(), sector, self.done.get());
+            n.submit_gathered(ca.into(), start, self.done.get());
         }
     }
 

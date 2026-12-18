@@ -731,6 +731,8 @@ use crate::data::keylist::Keylist;
 use crate::data::ptrs::{Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
 use crate::data::write_nocow::nocow_write;
+use crate::data::dev_bio::Landings;
+use crate::data::write_replicas::Append;
 use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
@@ -1384,7 +1386,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
                          data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
 {
     stack_pin_init!(let done = Gather::new());
-    let io = InFlight::new(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
+    let mut io = InFlight::new(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
 
     let end = loop {
         /* +1 for possible cache device: */
@@ -1393,8 +1395,9 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
             break BatchEnd::More(None);
         }
 
+        let nr_keys = batch.keys.iter().count();
         let next = next_extent(fs, op, st, batch, data, update);
-        let Extent { data: written, dests, end, reserved } = match next {
+        let Extent { data: written, dests, starts, end, reserved } = match next {
             Next::Extent(e) => e,
             Next::Again => continue,
             Next::End(end) => break end,
@@ -1408,7 +1411,8 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
                 (b.range(), reserved || WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn())
             }
         };
-        io.submit_extent::<DevWriteRefKind>(range, &dests, Refs::Get);
+        let append = starts.map(|starts| Append { first_key: nr_keys, starts });
+        io.submit_extent::<DevWriteRefKind>(range, &dests, append, Refs::Get);
 
         if let Some(ret) = end {
             break BatchEnd::Last(ret);
@@ -1420,14 +1424,43 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
     };
 
     /* failed before finding a write point: nothing submitted, nothing to wait for */
-    let errs = match batch.wp {
+    let mut errs = match batch.wp {
         Some(wp) => {
             st.in_caller = false;
             io.wait(Resume::single_thread_queue(wp.index_updates())).await
         }
         None => ReplicaErrs::default(),
     };
+    // land the keys before anything reads them
+    write_land_ptrs(fs, &mut batch.keys, io.landings(), &mut errs);
     (end, errs)
+}
+
+/// @keys' pointers to the zones of @landings' appends filled in with where
+/// the device wrote them. Only a pointer still 0 - where an append was made
+/// to point - is filled in; an append that failed, or landed outside its
+/// zone, is already a failed replica in @errs, and its pointer is left for
+/// the write's error handling to drop with the rest of that replica.
+fn write_land_ptrs(fs: &Fs, keys: &mut WriteKeys, landings: &Landings, errs: &mut ReplicaErrs) {
+    for l in landings.iter().filter(|l| l.landed().is_some() && !l.in_zone()) {
+        let _ = errs.0.try_push((l.dev, c::BLK_STS_IOERR));
+    }
+    if landings.is_empty() {
+        return;
+    }
+
+    let mut i = 0;
+    let _ = keys.try_for_each_shrink(|mut k| {
+        if let Some(mut p) = k.reborrow().arm::<PtrsMut>() {
+            for ptr in p.ptrs_mut(fs).filter(|ptr| ptr.offset() == 0) {
+                if let Some(offset) = landings.offset_for(i, ptr.dev()) {
+                    ptr.set_offset(offset);
+                }
+            }
+        }
+        i += 1;
+        Ok::<(), core::convert::Infallible>(())
+    });
 }
 
 /// @data_len of @data written into a key, inline, on @keys, at @st's position

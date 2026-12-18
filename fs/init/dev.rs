@@ -387,6 +387,9 @@ pub struct Dev {
     #[pin]
     #[init(BucketBitmap::init())]
     pub buckets_nouse: BucketBitmap,
+    /* most a zone append to it may be, in sectors (whole blocks):
+       0 if no sequential zone */
+    pub zone_append_sectors: Volatile<u32>,
 
     #[pin]
     #[init(BucketBitmap::init())]
@@ -1008,7 +1011,7 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
     // read under state_lock, as the block layer is: no filesystem IO waits on it
     {
         let _noio = MemallocFlags::noio();
-        zones_attach(ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
+        zones_attach(fs, ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
     }
 
     buckets::load(&ca, sb.sb())?;

@@ -188,6 +188,11 @@ pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
     zone_sectors_fd(bdev.fd())
 }
 
+/// No zone append in userspace; it writes no sequential zone.
+pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
+    0
+}
+
 /// Each of @fd's zones, in order, to @f: BLKREPORTZONE. It stops at @f's
 /// first error, which it returns; Errno if the report itself fails.
 pub fn report_zones_fd<E>(fd: BorrowedFd<'_>, mut f: impl FnMut(Zone) -> Result<(), E>)

@@ -138,9 +138,10 @@ impl Fs {
 
         let all = devs;
         // Stripe.sectors is 16 bits: we cannot allocate on devices
-        // with >16bit buckets
+        // with >16bit buckets. A stripe's blocks are at fixed offsets, so none
+        // goes in a sequential zone, where an append may land elsewhere
         for ca in self.devs_rcu_in(all.iter_ones(), &rcu)
-            .filter(|ca| ca.mi.durability() == 0 || ca.mi.bucket_size() > u32::from(u16::MAX))
+            .filter(|ca| ca.mi.durability() == 0 || ca.mi.bucket_size() > u32::from(u16::MAX) || ca.is_zoned())
         {
             devs.set(ca.dev_idx.into(), false);
         }

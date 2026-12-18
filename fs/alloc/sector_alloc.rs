@@ -26,7 +26,7 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::disk_groups_format::TargetEncoded;
-use crate::alloc::foreground::{AllocRequest, OpenBuckets, Replica};
+use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets, Replica};
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
@@ -234,7 +234,8 @@ impl<'f> TransAttempt<'_, 'f> {
         let block_sectors = (fs.block_bytes() >> 9) as u32;
         wp.sectors_free = wp.ptrs.iter().map(|i| i.get(fs)).map(|ob| {
             let ca = ob.ca();
-            let free = ob.sectors_free.get();
+            // spent if a write to its zone failed, under the lock here
+            let free = if ob.flags.get(OpenBucketFlag::FAILED) { 0 } else { ob.sectors_free.get() };
             let offset = ca.bucket_to_sector(ob.id().bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(free);
             let align = (offset.next_multiple_of(block_sectors.into()) - offset) as u32;
 
@@ -381,9 +382,18 @@ impl<'f> LockedWritePoint<'f> {
         sectors
     }
 
+    /// The largest bio to its buckets, in sectors, if one is on a
+    /// sequential zone. An append can't be split, so this is the limit.
+    pub fn append_limit(&self) -> Option<u32> {
+        self.guard().ptrs.iter().map(|i| i.get(self.fs)).filter_map(|ob| {
+            let ca = ob.ca();
+            ca.zone_is_seq(ob.id().bucket()).then(|| ca.zone_append_sectors.get())
+        }).min()
+    }
+
     /// Where the next write to each open bucket goes: at the first sector it
-    /// has free. A snapshot: allocations after this call move where the
-    /// following write goes.
+    /// has free, or its zone's start for an append. A snapshot: allocations
+    /// after this call move where the following write goes.
     pub fn dests(&self) -> ArrayVec<Replica, { BKEY_PTRS_MAX as usize }> {
         self.guard().ptrs.iter().map(|i| i.get(self.fs))
             .map(|ob| Replica { dev: ob.id().dev(), dest: ob.dest() }).collect()

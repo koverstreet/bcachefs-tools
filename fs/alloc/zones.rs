@@ -19,7 +19,7 @@
 use cstruct_macros::stable_enum;
 use crate::errcode::{BchError, Errcode};
 use crate::format::SbLayout;
-use crate::fs::Dev;
+use crate::fs::{Dev, Fs};
 use crate::os::blkdev::{self, BlockDevice};
 use crate::sb::members::{DevReadRefKind, MemberCpu};
 use crate::util::Printbuf;
@@ -55,7 +55,7 @@ pub struct Zone {
 /// @ca's zones, read from @bdev's report if it is zoned and has a sequential
 /// one. The report is checked against @mi's bucket size (a zone must be a
 /// bucket) and the superblocks of @layout.
-pub(crate) fn zones_attach(ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout,
+pub(crate) fn zones_attach(fs: &Fs, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout,
                            err: &mut Printbuf) -> Result<(), BchError> {
     ca.zone_seq.free();
     ca.zone_empty.free();
@@ -104,6 +104,17 @@ pub(crate) fn zones_attach(ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu, layout:
             return Err(Errcode::dev_zones_invalid.into());
         }
     }
+    // a write is a whole number of blocks
+    let append = blkdev::max_zone_append_sectors(bdev);
+    let append = append - append % fs.block_sectors();
+    if cfg!(kernel) && append == 0 {
+        prt!(err, "a zoned device's max_zone_append_sectors is 0\n");
+        ca.zone_seq.free();
+        ca.zone_empty.free();
+        return Err(Errcode::dev_zones_invalid.into());
+    }
+    ca.zone_append_sectors.set(append);
+
     Ok(())
 }
 
@@ -168,7 +179,7 @@ impl Dev {
     }
 
     pub fn zones_to_text(&self, out: &mut Printbuf) {
-        prt!(out, "sequential\t{}\nempty\t{}\nnbuckets\t{}\n",
-             self.zone_seq.nr(), self.zone_empty.nr(), self.mi.get().nbuckets);
+        prt!(out, "sequential\t{}\nempty\t{}\nnbuckets\t{}\nappend_sectors\t{}\n",
+             self.zone_seq.nr(), self.zone_empty.nr(), self.mi.get().nbuckets, self.zone_append_sectors.get());
     }
 }

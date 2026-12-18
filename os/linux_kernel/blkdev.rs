@@ -160,6 +160,20 @@ pub fn zone_sectors(_bdev: &BlockDevice) -> Option<u64> {
     None
 }
 
+/// The most a zone append to @bdev may be, in sectors.
+/// bdev_max_zone_append_sectors(): the device's limit, or the
+/// block layer's cap of a zone's size or the largest IO.
+#[cfg(CONFIG_BLK_DEV_ZONED)]
+pub fn max_zone_append_sectors(bdev: &BlockDevice) -> u32 {
+    // SAFETY: an open block device
+    unsafe { c::bdev_max_zone_append_sectors(core::ptr::from_ref(bdev).cast_mut()) }
+}
+
+#[cfg(not(CONFIG_BLK_DEV_ZONED))]
+pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
+    0
+}
+
 /// Each zone of @bdev, in order, to @f: blkdev_report_zones(). It stops at
 /// @f's first error, which it returns; Errno if the report itself fails.
 #[cfg(CONFIG_BLK_DEV_ZONED)]

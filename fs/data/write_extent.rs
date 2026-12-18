@@ -3,9 +3,9 @@
 //! A write's data made into extents at its write point: write_extent(),
 //! with the bios and encoding that takes.
 
-use crate::alloc::foreground::Replica;
+use crate::alloc::foreground::{Dest, Replica};
 use crate::alloc::sector_alloc::LockedWritePoint;
-use crate::util::{alloc::flags, volatile::Out};
+use crate::util::{alloc::{flags, Vec}, volatile::Out};
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::update::DataUpdateIndex;
@@ -50,6 +50,15 @@ fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
     })
 }
 
+/// Record where the data of the key about to be added starts in the bio,
+/// in sectors from the bio's start, if the bio is a zone append.
+fn record_start(fs: &Fs, starts: &mut Option<Vec<u32>>, bytes: u32) -> Result<(), BchError> {
+    match starts {
+        Some(s) => s.push(bytes >> 9).map_err(|_| fs.err(Errcode::ENOMEM_zone_append_starts)),
+        None    => Ok(()),
+    }
+}
+
 #[derive(Default)]
 struct AllocShort {
     /// Of the pages it wanted: what the bounce pool made up is all the
@@ -72,7 +81,8 @@ fn write_buf_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut All
         None    => pages::max_size(c::BIO_MAX_VECS as u16) as u32,
         Some(b) => c::BIO_MAX_VECS * PAGE_SIZE as u32 - (b.as_ptr().addr() & (PAGE_SIZE - 1)) as u32,
     };
-    let output_available = (wp.sectors_free() << 9).min(len).min(max);
+    let append_max = wp.append_limit().map_or(u32::MAX, |sectors| sectors << 9);
+    let output_available = (wp.sectors_free() << 9).min(len).min(max).min(append_max);
 
     let block_size = u32::from(fs.opts().block_size.get());
     assert!(output_available & (block_size - 1) == 0, "an extent's buffer of {output_available} bytes, not whole blocks");
@@ -348,8 +358,11 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
 
 pub(crate) struct Extent<'a> {
     pub data:     ExtentData<'a>,
-    /// Where it goes: each device, and at what sector
+    /// Where it goes: each device, and at what sector, or as an append
     pub dests:    ArrayVec<Replica, { BKEY_PTRS_MAX as usize }>,
+    /// For a zone append: where each of the keys it adds has its data in
+    /// it, in sectors from its start. None, if no replica is an append
+    pub starts:   Option<Vec<u32>>,
     /// The write's last: its data all written - or failed, after it
     pub end:      Option<Result<(), BchError>>,
     /// Its memory is - or may be - a mempool's reserve: the write mustn't
@@ -372,6 +385,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
     let (mut total_output, mut total_input) = (0u32, 0u32);
     let mut short = AllocShort::default();
     let dests = wp.dests();
+    let mut starts = dests.iter().any(|r| matches!(r.dest, Dest::Append(_))).then(Vec::new);
     /* what it has room for still: its own buffer's, or, in place, the data's */
     let room = |out: &Option<BioRange<'_>>, data: &BioRange<'_>| out.map_or(data.len(), |o| o.len());
 
@@ -391,15 +405,19 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 } else {
                     ExtentData::InPlace(all)
                 };
+                record_start(fs, &mut starts, total_output)?;
                 init_append_extent(op, st, keys, wp, op.version, st.crc);
-                return Ok(Extent { data: extent, dests, end: Some(Ok(())), reserved: short.pool });
+                return Ok(Extent { data: extent, dests, starts, end: Some(Ok(())), reserved: short.pool });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
         }
     }
 
+    // the block layer can't split an append as it can a write: the
+    // bio itself is made to fit
     if ec_buf.is_some() ||
+       wp.append_limit().is_some() ||
        op.compression().compresses() ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
@@ -531,6 +549,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 crc.csum_type.set(csum_type);
             }
 
+            record_start(fs, &mut starts, total_output)?;
             init_append_extent(op, st, keys, wp, version, crc);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -572,5 +591,5 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             ExtentData::InPlace(start.take(total_input))
         }
     };
-    Ok(Extent { data: extent, dests, end, reserved: short.pool })
+    Ok(Extent { data: extent, dests, starts, end, reserved: short.pool })
 }

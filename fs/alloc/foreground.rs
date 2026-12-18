@@ -503,17 +503,28 @@ impl OpenBucketRef {
         unsafe { self.fs().devs[usize::from(self.id().dev())].unguarded() }.expect("an open bucket's device")
     }
 
-    /// Where a write to it goes: at the sector where its free space starts.
+    /// Where a write to it goes: at the sector where its free space starts, or,
+    /// in a sequential zone, as an append to the zone, wherever the device
+    /// puts it.
     pub fn dest(&self) -> Dest {
         let id = self.id();
         let ca = self.ca();
+        let start = ca.bucket_to_sector(id.bucket());
 
-        Dest::At(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(self.sectors_free.get()))
+        if ca.zone_is_seq(id.bucket()) {
+            Dest::Append(start)
+        } else {
+            Dest::At(start + u64::from(ca.mi.bucket_size()) - u64::from(self.sectors_free.get()))
+        }
     }
 
-    /// A pointer to where a write to it goes.
+    /// A pointer to where a write to it goes: at its offset, or, for an
+    /// append, at 0 until the write says where the device put it.
     pub fn ptr(&self) -> ExtentPtr {
-        let Dest::At(offset) = self.dest();
+        let offset = match self.dest() {
+            Dest::At(sector) => sector,
+            Dest::Append(_)  => 0,
+        };
 
         ExtentPtr::new().with_generation(self.id().generation()).with_dev(self.id().dev()).with_offset(offset)
     }
@@ -524,6 +535,9 @@ impl OpenBucketRef {
 pub enum Dest {
     /// Written at this sector: its pointer's offset
     At(u64),
+    /// Appended to the sequential zone starting at this sector: the device
+    /// chooses where, and says when it's done
+    Append(u64),
 }
 
 /// One copy of a write: the device it goes to, and where on it.
@@ -626,6 +640,10 @@ pub(crate) type ObGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, (), OpenBucketIden
 pub enum OpenBucketFlag {
     ON_PARTIAL_LIST = 0,
     DO_DISCARDS_FAST = 1,
+    /// A write to its sequential zone failed: the zone takes no more.
+    /// The next write point made from it counts it as spent.
+    /// Set without the write point's lock (sectors_free's lock).
+    FAILED = 2,
 }
 
 impl OpenBucketSlot {
@@ -844,6 +862,9 @@ impl Fs {
         if fast {
             fast_discard_bucket_add(ca, ob.id().bucket());
         }
+        // the bucket the slot gets next has had no failed write: a failed
+        // write holds a pin, so this can't race the flag being set
+        o.flags.set(OpenBucketFlag::FAILED, false);
 
         {
             let a = &self.allocator;
@@ -1450,13 +1471,18 @@ pub fn allocator_foreground_init(fs: &Fs) {
 }
 
 impl Fs {
-    /// The stripes @obs on each device of @failed are blocks of, cancelled
-    /// with its error: the writes to it failed.
+    /// Called on data write errors, from replicas_failed(): the stripes
+    /// @obs on each device of @failed are blocks of, cancelled with its
+    /// error. Its sequential zones are marked FAILED too: the block layer
+    /// won't write to them after a failed write.
     pub fn open_buckets_write_errors(&self, obs: &OpenBuckets, failed: &IoFailures) {
         for f in failed.devs() {
             let err = f.err.unwrap_or(Errcode::data_write_io.into());
-            obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev))
-                .filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
+            let on_dev = || obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev));
+
+            on_dev().filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
+            on_dev().filter(|ob| ob.ca().zone_is_seq(ob.id().bucket()))
+                .for_each(|ob| ob.flags.set(OpenBucketFlag::FAILED, true));
         }
     }
 }

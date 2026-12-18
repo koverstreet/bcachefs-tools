@@ -175,7 +175,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "totalram_pages", "si_mem_available", "set_freezable", "freezing", "try_to_freeze",
     "bio_set_dev",
     // os/linux_kernel/blkdev.rs's zones: static inlines
-    "bdev_is_zoned", "bdev_zone_sectors",
+    "bdev_is_zoned", "bdev_zone_sectors", "bdev_max_zone_append_sectors",
     // os/linux_kernel/bio.rs: a bvec of memory, which a Bio pushes - static
     // inlines, and an export
     "virt_to_folio", "folio_address", "vmalloc_to_page",
