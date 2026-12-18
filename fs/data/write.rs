@@ -1507,6 +1507,15 @@ pub enum WriteData<'a> {
     Update(&'a mut BioVecs<Pages>, u32),
 }
 
+impl WriteData<'_> {
+    fn range(&self) -> BioRange<'_> {
+        match self {
+            WriteData::Vecs(r)          => *r,
+            WriteData::Update(buf, len) => BioRange::all(buf).take(*len).erase(),
+        }
+    }
+}
+
 /**
  * write() - handle a write to a cache device or flash only volume
  *
@@ -1593,12 +1602,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
     assert!(update.is_some() == op.has(w::update), "a write's update and its w::update flag disagree");
     assert!(update.is_some() == matches!(data, WriteData::Update(..)), "a write's update and its data disagree");
 
-    let mut range = match &data {
-        WriteData::Vecs(r)         => *r,
-        WriteData::Update(buf, len) => BioRange::all(buf).take(*len).erase(),
-    };
-
-    let len = range.len();
+    let len = data.range().len();
     let sectors = u64::from(len >> 9);
 
     if update.is_none() {
@@ -1647,13 +1651,15 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
     let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
 
     'write: {
-        if !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&
-           nocow_write(op, res, &mut st, &mut written, &mut range, of, Some(&mut flush)).await {
+        if let WriteData::Vecs(range) = &mut data &&
+           !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&
+           nocow_write(op, res, &mut st, &mut written, range, of, Some(&mut flush)).await {
             break 'write;
         }
 
         let inline = inline.then_some(data_len as u32);
-        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, range, inline, update, at).await
+        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, data.range(), inline, update,
+                                                     at).await
         else {
             break 'write;
         };
