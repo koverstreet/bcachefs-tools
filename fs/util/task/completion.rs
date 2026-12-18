@@ -18,8 +18,8 @@
 //! ```
 //!
 //! An Armable is a Done that may never be owed - a journal flush's wait, if
-//! nothing attaches it: made with the one Unarmed that may arm it, which
-//! arming consumes for the DynDone.
+//! nothing attaches it: owed once it's arm()ed, its completer then its one
+//! complete().
 //!
 //! A DoneWith is a Done and what its completer leaves - a task's result: its
 //! CompletionReturn returns it, and its completer, a Return, leaves it as it
@@ -35,7 +35,7 @@
 //! A task's wake (TaskRef::wake(), task/mod.rs) writes to the task only if
 //! it's parked on this Done.
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::marker::{PhantomData, PhantomPinned};
 use core::pin::Pin;
@@ -317,63 +317,30 @@ impl Drop for DynDone<'_> {
 
 /// Armed, it's waited on to its end before it's dropped. Pinned: once armed,
 /// its completer points into it.
-///
-/// Made chained(), arming's completer completes another first - a Select's
-/// input - then its Done: so its wait is for all of it, the input's touch of
-/// the Select included, as a waitlist with no cancel needs.
-pub struct Armable<'a, W: Waiter = waiter::Async> {
+pub struct Armable<W: Waiter = waiter::Async> {
     done:   Done<W>,
-    waiter: W,
-    /* set by its arming, by its waiter's task: what its Done can't say
-     * once it's completed */
-    armed:  Cell<bool>,
-    /* chained()'s: completed by arming's completer before @done, or dropped
-     * with it, never armed */
-    first:  UnsafeCell<Option<DynDone<'a>>>,
+    /* its waiter, as its Done's word has one, till its arming takes it:
+     * null after, which its Done can't say once it's completed */
+    waiter: AtomicPtr<()>,
     _pin:   PhantomPinned,
 }
 
-/// The right to arm an Armable, once. Dropped, the Armable never is.
-pub struct Unarmed<'a> {
-    a:     NonNull<()>,
-    arm:   unsafe fn(NonNull<()>) -> DynDone<'static>,
-    _slot: PhantomData<&'a mut ()>,
-}
-
-// as a DynDone: armed and completed as a &Done is
-unsafe impl Send for Unarmed<'_> {}
-
-impl<'a, W: Waiter> Armable<'a, W> {
-    /// One, in @slot, for @waiter - what was there dropped, as it waits for
-    /// its Done - and the right to arm it.
-    pub fn new(slot: Pin<&mut Option<Self>>, waiter: W) -> Unarmed<'_> {
-        Self::make(slot, waiter, None)
+impl<W: Waiter> Armable<W> {
+    pub fn new(waiter: W) -> Self {
+        Armable { done: Done::completed(), waiter: AtomicPtr::new(waiter.as_ptr().as_ptr()), _pin: PhantomPinned }
     }
 
-    /// new(), arming's completer completing @first before its Done.
-    pub fn chained<'s>(slot: Pin<&'s mut Option<Self>>, waiter: W, first: DynDone<'a>) -> Unarmed<'s> {
-        Self::make(slot, waiter, Some(first))
+    /// Owed, by its waiter. Panics if it's armed already.
+    pub fn arm(&self) {
+        let w = self.waiter.swap(null_mut(), Ordering::Relaxed);
+        assert!(!w.is_null(), "an Armable armed twice");
+        self.done.word.store(w, Ordering::Relaxed);
     }
 
-    fn make<'s>(mut slot: Pin<&'s mut Option<Self>>, waiter: W, first: Option<DynDone<'a>>) -> Unarmed<'s> {
-        unsafe fn arm<W: Waiter>(p: NonNull<()>) -> DynDone<'static> {
-            let a = unsafe { p.cast::<Armable<'static, W>>().as_ref() };
-            a.done.word.store(a.waiter.as_ptr().as_ptr(), Ordering::Relaxed);
-            a.armed.set(true);
-            match unsafe { (*a.first.get()).is_some() } {
-                false => unsafe { DynDone::of(&a.done) },
-                true  => unsafe { DynDone::from_fn(p, end_chained::<W>) },
-            }
-        }
-        unsafe fn end_chained<W: Waiter>(p: NonNull<()>) {
-            let a = unsafe { p.cast::<Armable<'static, W>>().as_ref() };
-            unsafe { (*a.first.get()).take() }.expect("a chained Armable, completed twice").complete();
-            unsafe { a.done.complete() };
-        }
-        slot.set(Some(Armable { done: Done::completed(), waiter, armed: Cell::new(false),
-                                first: UnsafeCell::new(first), _pin: PhantomPinned }));
-        let a = slot.into_ref().get_ref().as_ref().expect("just set");
-        Unarmed { a: NonNull::from(a).cast(), arm: arm::<W>, _slot: PhantomData }
+    /// # Safety
+    /// It's armed, and this is its one completion.
+    pub unsafe fn complete(&self) {
+        unsafe { self.done.complete() }
     }
 
     /// The wait on it: done at once, if it was never armed.
@@ -382,19 +349,13 @@ impl<'a, W: Waiter> Armable<'a, W> {
     }
 
     pub fn armed(&self) -> bool {
-        self.armed.get()
+        self.waiter.load(Ordering::Relaxed).is_null()
     }
 }
 
-impl<W: Waiter> Drop for Armable<'_, W> {
+impl<W: Waiter> Drop for Armable<W> {
     fn drop(&mut self) {
         self.done.assert_waited();
-    }
-}
-
-impl Unarmed<'_> {
-    pub fn arm(self) -> DynDone<'static> {
-        unsafe { (self.arm)(self.a) }
     }
 }
 

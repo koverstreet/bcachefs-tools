@@ -873,7 +873,7 @@ impl BtreeTrans<'_> {
             }
 
             if let Some(f) = journal.flush.and_then(Option::take) {
-                f.attach(j, res.seq);
+                f.attach(j, res.seq, None);
             }
         } else {
             /* No reservation, so the caller named the seq to pin: */

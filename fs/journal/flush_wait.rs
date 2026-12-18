@@ -12,7 +12,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use crate::journal::journal::{Journal, JournalBuf};
 use crate::util::alloc::{kbox_zeroed_nofail, KBox};
-use crate::util::task::{waiter, Armable, Completion, DynDone, RunqLease, Unarmed, Waiter};
+use crate::util::task::{waiter, Armable, Completion, DynDone, RunqLease, Waiter};
 use pin_init::pin_data;
 
 /*
@@ -47,32 +47,28 @@ pub fn buf_waiters(first: *mut FlushEntry) -> bool {
 }
 
 /// A journal flush's waiter: linked on a buf's word or flush_wait, from the
-/// flush it asks for till that flush is done, when its completion is
-/// completed.
+/// flush it asks for till that flush is done, when @end completes it - the
+/// list's last touch of it, which may free it. What it's in - a FlushWait,
+/// or a box of its own - @end finds from it.
+#[repr(C)]
 pub struct FlushEntry {
     next: AtomicPtr<FlushEntry>,
-    done: UnsafeCell<Option<DynDone<'static>>>,
+    end:  unsafe fn(NonNull<FlushEntry>),
 }
 
-// its Done is set before it's on a list, and taken by the wake of the chain
-// that holds it, which nothing else reaches
-unsafe impl Send for FlushEntry {}
-unsafe impl Sync for FlushEntry {}
-
 impl FlushEntry {
-    fn of(done: Option<DynDone<'static>>) -> Self {
-        FlushEntry { next: AtomicPtr::new(ptr::null_mut()), done: UnsafeCell::new(done) }
+    fn new(end: unsafe fn(NonNull<FlushEntry>)) -> Self {
+        FlushEntry { next: AtomicPtr::new(ptr::null_mut()), end }
     }
 
     /// A flush asked for, waited on by no one: an entry of its own, freed once
     /// it's completed.
     pub fn detached() -> &'static FlushEntry {
-        unsafe fn free(e: NonNull<()>) {
+        unsafe fn free(e: NonNull<FlushEntry>) {
             drop(unsafe { KBox::from_raw(e.cast::<MaybeUninit<FlushEntry>>().as_ptr()) });
         }
         let e = KBox::into_raw(kbox_zeroed_nofail::<MaybeUninit<FlushEntry>>());
-        let done = unsafe { DynDone::from_fn(NonNull::new_unchecked(e).cast(), free) };
-        unsafe { (*e).write(FlushEntry::of(Some(done))) }
+        unsafe { (*e).write(FlushEntry::new(free)) }
     }
 
     /// # Safety
@@ -86,7 +82,8 @@ impl FlushEntry {
     /// # Safety
     /// As next()'s.
     unsafe fn wake(e: NonNull<FlushEntry>) {
-        unsafe { (*e.as_ref().done.get()).take() }.expect("a journal flush waiter completed twice").complete();
+        let end = unsafe { e.as_ref() }.end;
+        unsafe { end(e) }
     }
 
     /// Pushed on @list, a word with no sentinels - flush_wait's.
@@ -106,63 +103,83 @@ impl FlushEntry {
 /// if something does - a write's commit, or a flush_seq(), that attaches it.
 /// Pinned: once attached, its entry's on a list.
 #[pin_data]
-pub struct FlushWait<'a, W: Waiter = waiter::Async> {
-    /* first: dropped, it waits for the flush, if it was attached, while the
-     * entry it's woken through is still there */
-    #[pin]
-    done:  Option<Armable<'a, W>>,
+#[repr(C)]
+pub struct FlushWait<W: Waiter = waiter::Async> {
+    /* first: its end is given the FlushWait */
     entry: FlushEntry,
+    #[pin]
+    done:  Armable<W>,
 }
 
 /// A FlushWait's right to be attached, lent to what may ask for its flush -
 /// a write's commits: the one that does consumes it. Dropped, nothing did,
-/// and the wait's done. With its waiter's CallerQueue, if it runs one while
-/// it waits, lent for the write it'll wait on to run in.
-pub struct Flush<'a> {
-    entry:  &'a FlushEntry,
-    done:   Unarmed<'a>,
-    caller: Option<RunqLease>,
-}
+/// and the wait's done.
+pub struct Flush<'a, W: Waiter = waiter::Async>(&'a FlushWait<W>);
 
-impl<'a, W: Waiter> FlushWait<'a, W> {
+impl<W: Waiter> FlushWait<W> {
     /// One in @slot, for @waiter - what was there dropped, as it waits for
     /// its flush - and its Flush.
-    pub fn new(mut slot: Pin<&mut Option<Self>>, waiter: W) -> Flush<'_> {
-        slot.set(Some(FlushWait { done: None, entry: FlushEntry::of(None) }));
-        let w = slot.as_pin_mut().expect("just set").project();
-        Flush { entry: w.entry, done: Armable::new(w.done, waiter), caller: None }
+    pub fn new(mut slot: Pin<&mut Option<Self>>, waiter: W) -> Flush<'_, W> {
+        unsafe fn end<W: Waiter>(e: NonNull<FlushEntry>) {
+            unsafe { e.cast::<FlushWait<W>>().as_ref().done.complete() }
+        }
+        slot.set(Some(FlushWait { entry: FlushEntry::new(end::<W>), done: Armable::new(waiter) }));
+        Flush(slot.into_ref().get_ref().as_ref().expect("just set"))
     }
 
-    /// new(), its flush completing @first - a Select's input - before its
-    /// own wait, which its drop finishes.
-    pub fn chained<'s>(mut slot: Pin<&'s mut Option<Self>>, waiter: W, first: DynDone<'a>) -> Flush<'s> {
-        slot.set(Some(FlushWait { done: None, entry: FlushEntry::of(None) }));
-        let w = slot.as_pin_mut().expect("just set").project();
-        Flush { entry: w.entry, done: Armable::chained(w.done, waiter, first), caller: None }
-    }
-
-    /// The wait on its flush: done at once, if no commit attached it.
+    /// The wait on its flush: done at once, if nothing attached it.
     pub fn completion(self: Pin<&mut Self>) -> Completion<'_, W> {
-        self.project().done.as_pin_mut().expect("a FlushWait made by new()").completion()
+        self.project().done.completion()
     }
 
-    pub fn armed(self: Pin<&Self>) -> bool {
-        self.get_ref().done.as_ref().is_some_and(Armable::armed)
+    pub fn armed(&self) -> bool {
+        self.done.armed()
     }
 }
 
-impl Flush<'_> {
-    pub fn lend_caller(mut self, lease: RunqLease) -> Self {
-        self.caller = Some(lease);
-        self
+impl<W: Waiter> Flush<'_, W> {
+    /// Attached to @seq's flush, in @j: its wait armed, and its entry on a
+    /// list - the word returned. @caller, its waiter's CallerQueue if it runs
+    /// one while it waits, lent for the write it'll wait on to run in.
+    pub fn attach(self, j: &Journal, seq: u64, caller: Option<RunqLease>) -> &AtomicPtr<FlushEntry> {
+        // on no list yet: owed before anything can complete it
+        self.0.done.arm();
+        j.__flush_seq_async(seq, &self.0.entry, caller)
+    }
+}
+
+/// A FlushWait whose flush completes @first - a Select's input - before its
+/// own wait: so its wait is for all of it, the input's touch of the Select
+/// included, as a waitlist with no cancel needs.
+#[pin_data]
+#[repr(C)]
+pub struct ChainedFlushWait<'a, W: Waiter = waiter::Async> {
+    #[pin]
+    wait:  FlushWait<W>,
+    /* completed by the flush before the wait, or dropped with it, unattached */
+    first: UnsafeCell<Option<DynDone<'a>>>,
+}
+
+impl<'a, W: Waiter> ChainedFlushWait<'a, W> {
+    pub fn new<'s>(mut slot: Pin<&'s mut Option<Self>>, waiter: W, first: DynDone<'a>) -> Flush<'s, W> {
+        unsafe fn end<W: Waiter>(e: NonNull<FlushEntry>) {
+            let c = unsafe { e.cast::<ChainedFlushWait<'static, W>>().as_ref() };
+            unsafe { (*c.first.get()).take() }.expect("a chained flush wait, completed twice").complete();
+            unsafe { c.wait.done.complete() };
+        }
+        slot.set(Some(ChainedFlushWait {
+            wait:  FlushWait { entry: FlushEntry::new(end::<W>), done: Armable::new(waiter) },
+            first: UnsafeCell::new(Some(first)),
+        }));
+        Flush(&slot.into_ref().get_ref().as_ref().expect("just set").wait)
     }
 
-    /// Attached to @seq's flush, in @j: its wait armed, and its entry on a
-    /// list - the word returned.
-    pub fn attach(self, j: &Journal, seq: u64) -> &AtomicPtr<FlushEntry> {
-        // on no list yet: the entry's ours
-        unsafe { *self.entry.done.get() = Some(self.done.arm()) };
-        j.__flush_seq_async(seq, self.entry, self.caller)
+    pub fn completion(self: Pin<&mut Self>) -> Completion<'_, W> {
+        self.project().wait.completion()
+    }
+
+    pub fn armed(&self) -> bool {
+        self.wait.armed()
     }
 }
 

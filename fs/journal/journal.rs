@@ -133,7 +133,7 @@ use crate::fs::{Fs, StateLock};
 use crate::init::recovery::NotRw;
 use crate::journal::buckets::drop_retired;
 use crate::journal::entries::EntryWriter;
-use crate::journal::flush_wait::{BufWait, FlushEntry, FlushWait, JOURNAL_BUF_FLUSH,
+use crate::journal::flush_wait::{BufWait, ChainedFlushWait, FlushEntry, FlushWait, JOURNAL_BUF_FLUSH,
     JOURNAL_BUF_FLUSH_NO_WAIT, JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT, Waiters};
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
 use crate::journal::reclaim::{JournalSpace, JournalSpaceFrom, ReclaimPublished};
@@ -2044,10 +2044,12 @@ impl Journal {
         let mut sel = core::pin::pin!(None);
         let (mut wait, [flushed, timed_out]) = Select::new(sel.as_mut(), waiter::Sync::current());
         let mut slot = core::pin::pin!(None);
-        let flush = FlushWait::chained(slot.as_mut(), waiter::Sync::current(), flushed);
+        let flush = ChainedFlushWait::new(slot.as_mut(), waiter::Sync::current(), flushed);
         #[cfg(kernel)]
-        let flush = flush.lend_caller(runq.lend());
-        let ret = self.flush_seq_async(seq, |j, seq| flush.attach(j, seq));
+        let caller = Some(runq.lend());
+        #[cfg(not(kernel))]
+        let caller = None;
+        let ret = self.flush_seq_async(seq, |j, seq| flush.attach(j, seq, caller));
 
         /*
          * Don't report stuck until we've waited longer than a flush could
@@ -2181,7 +2183,7 @@ impl Journal {
         let mut res = JournalRes::default();
         let u64s = (size_of::<Head<JsetEntry>>() / size_of::<u64>()) as u32;
         self.res_get(&mut res, u64s, Watermark::reclaim, JournalResFlags::empty(), None)?;
-        FlushWait::new(slot.as_mut(), waiter::Sync::current()).attach(self, res.seq);
+        FlushWait::new(slot.as_mut(), waiter::Sync::current()).attach(self, res.seq, None);
         self.res_put(&mut res);
 
         slot.as_mut().as_pin_mut().expect("just made").completion().wait_sync(Sleep::UNINTERRUPTIBLE);

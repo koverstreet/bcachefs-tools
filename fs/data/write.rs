@@ -1076,7 +1076,7 @@ fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, writt
 /// is done already.
 #[args_stored_once]
 async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: u64,
-                    written: &mut Written, flush: Option<Pin<&mut FlushWait<'_>>>) {
+                    written: &mut Written, flush: Option<Pin<&mut FlushWait>>) {
     if let Some(f) = flush {
         f.completion().resume_on(Resume::queue(index_update_wq(fs, op))).await;
     }

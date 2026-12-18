@@ -109,7 +109,7 @@ mod wait_llist;
 mod waitlist;
 
 pub use attachable::Attachable;
-pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWith, DynDone, Return, Unarmed, Waiter};
+pub use completion::{waiter, Armable, Completion, CompletionReturn, Done, DoneWith, DynDone, Return, Waiter};
 pub use list::{TaskList, TASKS};
 pub use queue::{CallerQueue, RunqLease, SingleThreadQueue, TaskQueue};
 pub use select::{Select, SelectWait};
