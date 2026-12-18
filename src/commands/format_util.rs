@@ -176,6 +176,23 @@ pub fn format(
         check_bucket_size(&fs_opts, dev);
     }
 
+    if fs_opts.erasure_code == Some(true) {
+        for dev in dev_slice.iter().filter(|dev| Member::bucket_size_needs_incompat(dev.opts.bucket_size_or_default() >> 9)) {
+            eprintln!("note: erasure coding doesn't use {}: its buckets are 32 MiB or more",
+                      dev.path.to_string_lossy());
+        }
+    }
+
+    // The default version is the running kernel's: die here, not write a
+    // superblock it refuses
+    let large_buckets = dev_slice.iter()
+        .any(|dev| Member::bucket_size_needs_incompat(dev.opts.bucket_size_or_default() >> 9));
+    if large_buckets && opts.version < MetadataVersion::large_buckets {
+        die(&format!("a bucket size of 32 MiB or more needs version {}, and this is formatting version {}\n\
+                      (by default, we format for the running kernel's version, use --version to override)",
+                     MetadataVersion::large_buckets, opts.version));
+    }
+
     // Calculate btree node size
     let btree_node_size = fs_opts.btree_node_size.unwrap_or_else(|| {
         dev_slice.iter()
@@ -203,6 +220,9 @@ pub fn format(
     sb.sb_mut().nr_devices = dev_slice.len() as u8;
 
     sb.sb_mut().set_version_incompat_allowed(opts.version);
+    if large_buckets {
+        sb.sb_mut().update_version_incompat(|v| v.max(MetadataVersion::large_buckets));
+    }
     // These are no longer options, only for compatibility with old versions
     sb.sb_mut().set_meta_replicas_req(1);
     sb.sb_mut().set_data_replicas_req(1);
@@ -539,8 +559,12 @@ pub fn pick_bucket_size(opts: &OptsGiven, devs: &[DevOpts]) -> u64 {
 
     bucket_size
         .next_power_of_two()
-        .min((u32::MAX as u64 >> 1) + 1)
+        .min(AUTO_BUCKET_SIZE_MAX)
 }
+
+/// The largest bucket compatible with every version: a bigger one must be
+/// explicitly asked for.
+const AUTO_BUCKET_SIZE_MAX: u64 = 16 << 20;
 
 /// Validate that a device's bucket size is consistent with filesystem options.
 ///
@@ -560,6 +584,13 @@ pub fn check_bucket_size(opts: &OptsGiven, dev: &DevOpts) {
             bucket_size,
             if opts.btree_node_size.is_some() { "" } else { "the minimum " },
             btree_node_size_min(opts)
+        ));
+    }
+
+    if bucket_size > Member::BUCKET_SIZE_MAX << 9 {
+        die(&format!(
+            "Bucket size ({}) cannot be larger than {}",
+            bucket_size, Member::BUCKET_SIZE_MAX << 9
         ));
     }
 
