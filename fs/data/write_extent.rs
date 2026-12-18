@@ -232,6 +232,9 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
     if st.crc.uncompressed_size == st.crc.live_size &&
        st.crc.uncompressed_size <= fs.opts().encoded_extent_max.get() >> 9 &&
        st.crc.compressed_size <= wp.sectors_free() &&
+       // an append can't be split: the extent must fit the append limit
+       // and one bio
+       wp.append_limit().is_none_or(|l| st.crc.compressed_size <= l.min((pages::max_size(c::BIO_MAX_VECS as u16) >> 9) as u32)) &&
        st.crc.csum_type.get().is_encryption() == op.bits.csum_type().is_encryption() &&
        (st.crc.compression_type == op.compression().to_type(fs) ||
         op.bits.incompressible()) {
@@ -398,10 +401,12 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             Err(e) if e.matches(Errcode::write_encoded_as_is) => {
                 let all = *data;
                 data.advance(all.len());
-                let extent = if ec_buf.is_some() {
-                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf);
-                    stripe.range().copy_from_range(all);
-                    ExtentData::Own(stripe)
+                // an append is bounced: its bio is made to the device's limits, which an
+                // extent's own pages, read by a mover, may not be
+                let extent = if ec_buf.is_some() || wp.append_limit().is_some() {
+                    let bounce = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf);
+                    bounce.range().copy_from_range(all);
+                    ExtentData::Own(bounce)
                 } else {
                     ExtentData::InPlace(all)
                 };
