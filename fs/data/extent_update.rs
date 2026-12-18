@@ -133,7 +133,7 @@ impl<'t> TransAttempt<'_, 't> {
         -> Result<(), BchError>
     {
         let fs = self.fs();
-        let ins = *insert.k();
+        let ins = insert.k();
         let mut n = Count { nr: 0, end: ins.p };
         let mut whiteout_type = None;
 
@@ -150,7 +150,7 @@ impl<'t> TransAttempt<'_, 't> {
         while let Some(k) = copy.peek_max(self, end)? {
             if k.k.key_type().is_extent_whiteout() {
                 let whiteout_type = *whiteout_type.get_or_insert_with(||
-                    extent_whiteout_type(fs, iter.btree(), &ins));
+                    extent_whiteout_type(fs, iter.btree(), ins));
 
                 if k.k.p > ins.p {
                     if k.is::<ExtentWhiteout>() {
