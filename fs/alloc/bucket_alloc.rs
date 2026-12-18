@@ -41,6 +41,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, DataType};
 use crate::fs::{Dev, Fs};
 use crate::init::passes::RecoveryPass;
+use crate::journal::journal::JournalFlag;
 use crate::opts::data_type_str;
 use crate::os::kernel::{unlikely, WRITE};
 use crate::util::{rcu::read_lock, time_stats::TimeStat, Printbuf};
@@ -120,6 +121,16 @@ impl Fs {
             req.counters.skipped_nouse += 1;
             return Ok(None);
         }
+        if ca.zone_is_seq(b) {
+            if req.data_type != DataType::user || req.bits.ec() {
+                req.counters.skipped_zone_data_type += 1;
+                return Ok(None);
+            }
+            if unlikely(!cfg!(kernel) || !self.journal.flags.get(JournalFlag::replay_done)) {
+                req.counters.skipped_zone_not_writable += 1;
+                return Ok(None);
+            }
+        }
 
         // traced here, not under freelist_lock: pushing onto the trace can
         // allocate
@@ -186,6 +197,8 @@ impl Fs {
         write!(out, "need journal commit\t{}\n", req.counters.skipped_need_journal_commit);
         write!(out, "nocow\t{}\n", req.counters.skipped_nocow);
         write!(out, "nouse\t{}\n", req.counters.skipped_nouse);
+        write!(out, "zone not writable\t{}\n", req.counters.skipped_zone_not_writable);
+        write!(out, "zone, not user data\t{}\n", req.counters.skipped_zone_data_type);
         write!(out, "mi_btree_bitmap\t{}\n", req.counters.skipped_mi_btree_bitmap);
 
         match ret {

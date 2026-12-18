@@ -41,7 +41,7 @@
 use crate::c;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::errcode::{BchError, Errcode};
-use crate::format::SbLayout;
+use crate::format::{DataType, DataTypes, SbLayout};
 use crate::fs::{Dev, StateLockWrite};
 use crate::locking::Guard as _;
 use crate::util::alloc::Vec;
@@ -138,8 +138,8 @@ pub fn zones_read(zones: impl Iterator<Item = Result<c::blk_zone, Errno>>, bucke
     Ok(runs)
 }
 
-pub fn zones_check(runs: &[ZoneRun], bucket_sectors: u64, nbuckets: u64, layout: &SbLayout,
-                   err: &mut Printbuf) -> Result<(), BchError> {
+pub fn zones_check(runs: &[ZoneRun], bucket_sectors: u64, nbuckets: u64, data_allowed: DataTypes,
+                   layout: &SbLayout, err: &mut Printbuf) -> Result<(), BchError> {
     if runs.is_empty() {
         return Ok(());
     }
@@ -151,6 +151,10 @@ pub fn zones_check(runs: &[ZoneRun], bucket_sectors: u64, nbuckets: u64, layout:
             prt!(err, "the superblock at sector {offset} is in sequential zone {b}\n");
             return Err(Errcode::dev_zones_invalid.into());
         }
+    }
+    if [DataType::journal, DataType::btree].into_iter().any(|t| data_allowed.contains(t.into())) {
+        prt!(err, "a zoned device holds user data only: its data_allowed has to be user\n");
+        return Err(Errcode::dev_zones_invalid.into());
     }
     Ok(())
 }
@@ -174,7 +178,7 @@ fn zones_attach_read(bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout, err:
     let bucket_sectors = u64::from(mi.bucket_size);
     let nbuckets = blkdev::capacity(bdev) / bucket_sectors;
     let runs = zones_read(Zones::new(0, |s, b| blkdev::report_zones(bdev, s, b)), bucket_sectors, nbuckets, err)?;
-    zones_check(&runs, bucket_sectors, nbuckets, layout, err)?;
+    zones_check(&runs, bucket_sectors, nbuckets, mi.data_allowed, layout, err)?;
     Ok(runs)
 }
 

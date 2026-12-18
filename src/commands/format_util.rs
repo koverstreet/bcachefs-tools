@@ -359,7 +359,8 @@ pub fn format(
             return None;
         }
 
-        zones_check(&zones, bucket_sectors, dev.nbuckets, &sb.sb().layout, &mut err)
+        zones_check(&zones, bucket_sectors, dev.nbuckets, dev.opts.data_allowed_or_default(),
+                    &sb.sb().layout, &mut err)
             .unwrap_or_else(|_| die(&format!("{path}: {}", err.as_str())));
 
         let fd = dev.as_fd();
