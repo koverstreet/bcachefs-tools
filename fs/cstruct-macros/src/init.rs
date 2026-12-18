@@ -47,8 +47,9 @@
 //! And each field is a Field<N>, one without #[init] is zeroed only if no
 //! placed type lives there, and a placed struct's init() takes its At: a
 //! value's place - place.rs. A placed type with #[init_args] is given them
-//! by its field's `#[placed_args(EXPRS)]`. A Placed<C, A> field is made with at(), around
-//! its #[init]: the A it names must be its own place, or it won't compile.
+//! by its field's `#[placed_args(EXPRS)]`. A Placed<C, A> or PlacedSum<P, A>
+//! field is made with at(), around its #[init]: the A it names must be its
+//! own place, or it won't compile.
 //!
 //! A field with `#[init_locked(P, "name")]` is a Locked whose data is placed
 //! in it, `#[placed(Base.field.*)]`: made here, new_lock!(<- the data's
@@ -157,14 +158,14 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
             },));
             continue;
         }
-        if is_placed(ty) {
+        if let Some(placed) = placed_type(ty) {
             let value = init.unwrap_or_else(|| quote!(::pin_init::zeroed()));
             let n = name.to_string();
             inits.push(quote!(#name <- {
                 let value = #value;
                 unsafe {
                     crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(
-                        |at| crate::util::place::Placed::new(at, value))
+                        |at| crate::util::place::#placed::new(at, value))
                 }
             },));
             continue;
@@ -362,6 +363,13 @@ fn init_order(parent: &str, fields: Vec<(&Ident, Option<Ident>, usize)>, inits: 
 /// Whether field type @ty is a Placed<C, A>.
 pub(crate) fn is_placed(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Placed"))
+}
+
+/// Field type @ty's, if it's a Placed<C, A> or a PlacedSum<P, A>: made
+/// with at(), around its #[init].
+fn placed_type(ty: &Type) -> Option<&Ident> {
+    let Type::Path(p) = ty else { return None };
+    p.path.segments.last().map(|s| &s.ident).filter(|i| *i == "Placed" || *i == "PlacedSum")
 }
 
 /// Whether At type @ty is an AtInner: its struct placed in a Wrapper.

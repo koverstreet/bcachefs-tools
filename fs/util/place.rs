@@ -103,6 +103,15 @@
 //! the work_struct of work function F, whose WorkFunc - from the parent's
 //! #[derive(Init)], for the one field of that type - gives it its At, Contained
 //! as any field's type is (os/*/workqueue.rs).
+//!
+//! A PlacedSum is a header placed in each of a closed set of parents - a
+//! Places, declared by places!() - so one pointer type, a &SumHead, reaches
+//! any of them: a table of inodes and of what's left of evicted ones. The
+//! SumHead is a tag and the parents' common head, and typed() reads the tag
+//! and gives back the parent, by that parent's container(). The tag is the
+//! At's - PlaceIn's TAG, set by new() from the At it's given - so it can't
+//! say a parent the head isn't in; and nothing reaches a SumHead's tag but
+//! typed(), so a swap of two moves no tag away from its parent.
 
 use core::convert::Infallible;
 use core::marker::{PhantomData, PhantomPinned};
@@ -497,6 +506,145 @@ impl<C, A> core::ops::Deref for Placed<C, A> {
     fn deref(&self) -> &C {
         &self.value
     }
+}
+
+/// The parents a PlacedSum<Self, _> lives in: places!() declares one.
+pub trait Places: Sized {
+    type Head;
+}
+
+/// # Safety
+/// TAG is this place's alone among P's, and P's typed() gives, for it, the
+/// parent of a PlacedSum<P, Self>.
+pub unsafe trait PlaceIn<P: Places>: Place {
+    const TAG: u8;
+}
+
+#[pin_data]
+#[repr(C)]
+pub struct SumHead<P: Places> {
+    tag:  u8,
+    head: P::Head,
+}
+
+impl<P: Places> SumHead<P> {
+    #[doc(hidden)]
+    pub fn tag(&self) -> u8 {
+        self.tag
+    }
+}
+
+impl<P: Places> core::ops::Deref for SumHead<P> {
+    type Target = P::Head;
+
+    fn deref(&self) -> &P::Head {
+        &self.head
+    }
+}
+
+#[pin_data]
+#[repr(C)]
+#[derive(cstruct_macros::Fields)]
+pub struct PlacedSum<P: Places, A> {
+    sum:        SumHead<P>,
+    _placed_at: A,
+}
+
+impl<P: Places, A: Place<Type = Self, Base: Enclosing>> Contained for PlacedSum<P, A> {
+    type Parent = <A::Base as Enclosing>::Visible;
+    type AtField = crate::field!(_placed_at);
+}
+
+impl<P: Places, A: PlaceIn<P>> PlacedSum<P, A> {
+    #[doc(hidden)]
+    pub fn new<E: From<F>, F>(at: A, head: impl Init<P::Head, F>) -> impl PinInit<Self, E> {
+        pin_init!(Self { sum <- pin_init::init!(SumHead { tag: A::TAG, head <- head }? F), _placed_at: at }? E)
+    }
+}
+
+impl<P: Places, A> PlacedSum<P, A> {
+    pub fn sum(&self) -> &SumHead<P> {
+        &self.sum
+    }
+
+    pub fn head_mut(self: Pin<&mut Self>) -> &mut P::Head {
+        &mut self.project().sum.head
+    }
+}
+
+impl<P: Places, A> core::ops::Deref for PlacedSum<P, A> {
+    type Target = P::Head;
+
+    fn deref(&self) -> &P::Head {
+        &self.sum.head
+    }
+}
+
+impl<P: Places, A> core::ops::DerefMut for PlacedSum<P, A> {
+    fn deref_mut(&mut self) -> &mut P::Head {
+        &mut self.sum.head
+    }
+}
+
+/// # Safety
+/// @h's tag is A's.
+#[doc(hidden)]
+pub unsafe fn sum_container<'a, P: Places, A>(h: &'a SumHead<P>) -> &'a <A::Base as Enclosing>::Visible
+where
+    A: PlaceIn<P, Type = PlacedSum<P, A>, Base: Enclosing> + 'a,
+{
+    debug_assert_eq!(h.tag, A::TAG);
+    // SAFETY: a SumHead is made only in a PlacedSum, at its start
+    unsafe { &*core::ptr::from_ref(h).cast::<PlacedSum<P, A>>() }.container()
+}
+
+/// places!(pub P: Head => Typed { Variant(Parent.field) = TAG, .. }): the
+/// Places P, and SumHead<P>'s typed(), a Typed - a &Parent each. A parent
+/// generic over V, `Variant(Parent<V>.field)`, has the tag in each instance,
+/// and typed() gives the default one.
+#[macro_export]
+macro_rules! places {
+    ($vis:vis $p:ident: $head:ty => $typed:ident {
+        $($variant:ident($parent:ident $(<$($g:ident),*>)? . $field:ident) = $tag:literal),+ $(,)?
+    }) => {
+        $vis struct $p;
+
+        impl $crate::util::place::Places for $p {
+            type Head = $head;
+        }
+
+        $crate::keyed_by!($crate::util::place::SumHead<$p>, |h| &**h => $head);
+
+        $vis enum $typed<'a> {
+            $($variant(&'a $parent)),+
+        }
+
+        impl $crate::util::place::SumHead<$p> {
+            $vis fn typed(&self) -> $typed<'_> {
+                match self.tag() {
+                    $($tag => $typed::$variant(unsafe {
+                        $crate::util::place::sum_container::<$p, $crate::at!($parent.$field)>(self)
+                    }),)+
+                    t => unreachable!("{}: tag {t}, of no place", ::core::stringify!($p)),
+                }
+            }
+        }
+
+        // a tag each, or the discriminants clash
+        const _: () = {
+            #[allow(dead_code)]
+            #[repr(u8)]
+            enum Tags { $($variant = $tag),+ }
+        };
+
+        $(
+            unsafe impl $(<$($g),*>)? $crate::util::place::PlaceIn<$p>
+                for $crate::util::place::At<$parent $(<$($g),*>)?, { $crate::util::place::name(::core::stringify!($field)) }>
+            {
+                const TAG: u8 = $tag;
+            }
+        )+
+    };
 }
 
 /// The At of field @f of @B, as a type: at!(Fs.ro_ref), for a Placed.
