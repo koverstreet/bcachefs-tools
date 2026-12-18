@@ -44,6 +44,10 @@
 //!   preemption off - an IrqGuard, interrupts off, or a LocalLockGuard,
 //!   this CPU's local_lock_t held.
 //!
+//!   Nothing preempts a task here, and an endio runs only in a sleep: a guard
+//!   keeps the rest of this CPU out because its task doesn't sleep while it
+//!   lives - preempt_count, which might_sleep() checks in a debug build.
+//!
 //! What's atomic is C's contract and no more: a this_cpu operation is whole
 //! against this CPU - its interrupts and preemption - not against another CPU
 //! writing the same copy. arm64's happen to be, x86's aren't, so nothing may
@@ -74,6 +78,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::c;
+use super::sched::PreemptOff;
 use crate::locking::{ByteLock, Locked, MemallocFlags};
 use crate::util::rcu::{read_lock, RcuArray};
 use crate::util::alloc::AllocError;
@@ -472,16 +477,15 @@ pub unsafe trait Pinned {}
 /// it's this CPU's.
 pub struct CpuGuard {
     _noreclaim: MemallocFlags,
-    _p:         PhantomData<*const ()>,
+    _preempt:   PreemptOff,
 }
 
-// SAFETY: a thread is its own CPU here
 unsafe impl Pinned for CpuGuard {}
 
 impl CpuGuard {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        CpuGuard { _noreclaim: MemallocFlags::noreclaim(), _p: PhantomData }
+        CpuGuard { _noreclaim: MemallocFlags::noreclaim(), _preempt: PreemptOff::new() }
     }
 }
 
@@ -491,16 +495,15 @@ impl CpuGuard {
 /// interrupts here. Not Send or Sync: it's this CPU's.
 pub struct IrqGuard {
     _noreclaim: MemallocFlags,
-    _p:         PhantomData<*const ()>,
+    _preempt:   PreemptOff,
 }
 
-// SAFETY: a thread is its own CPU here
 unsafe impl Pinned for IrqGuard {}
 
 impl IrqGuard {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        IrqGuard { _noreclaim: MemallocFlags::noreclaim(), _p: PhantomData }
+        IrqGuard { _noreclaim: MemallocFlags::noreclaim(), _preempt: PreemptOff::new() }
     }
 }
 
@@ -511,10 +514,10 @@ impl IrqGuard {
 /// ThisCpu under it is whole only for what the lock guards.
 pub struct LocalLockGuard<'a> {
     _noreclaim: MemallocFlags,
+    _preempt:   PreemptOff,
     _p:         PhantomData<(&'a c::local_lock_t, *const ())>,
 }
 
-// SAFETY: a thread is its own CPU here, and its other takers are this thread
 unsafe impl Pinned for LocalLockGuard<'_> {}
 
 // ── PerCpu, and its copies ───────────────────────────────────────────────
@@ -733,7 +736,7 @@ impl<'a> PerCpuRef<'a, Opaque<c::local_lock_t>> {
 
     /// This CPU's, taken: local_lock_irqsave().
     pub fn lock_irqsave(self) -> LocalLockGuard<'a> {
-        LocalLockGuard { _noreclaim: MemallocFlags::noreclaim(), _p: PhantomData }
+        LocalLockGuard { _noreclaim: MemallocFlags::noreclaim(), _preempt: PreemptOff::new(), _p: PhantomData }
     }
 }
 

@@ -7,6 +7,11 @@
 //! it - and exits when its function returns; its pid, for messages, is above
 //! PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
 //! thread's io_uring, ring.rs.
+//!
+//! Nothing preempts here, but a sleep inside what may not sleep - a spinlock
+//! held, an RCU read section, a CPU pinned - lets another task on the CPU
+//! into it: an executor's next coroutine. So a debug build counts those, as
+//! preempt_count, and might_sleep() and schedule() check it's zero.
 
 mod executor;
 mod waitqueue;
@@ -222,9 +227,33 @@ pub fn set_current_state_running() {
     self::state(current()).store(TASK_RUNNING, Relaxed);
 }
 
-/// Nothing here can't sleep.
+#[cfg(debug_assertions)]
+thread_local! {
+    static PREEMPT_COUNT: Cell<u32> = const { Cell::new(0) };
+}
+
 #[inline(always)]
-pub fn might_sleep() {}
+pub fn preempt_disable() {
+    #[cfg(debug_assertions)]
+    PREEMPT_COUNT.set(PREEMPT_COUNT.get() + 1);
+}
+
+#[inline(always)]
+pub fn preempt_enable() {
+    #[cfg(debug_assertions)]
+    PREEMPT_COUNT.set(PREEMPT_COUNT.get().checked_sub(1).expect("preempt_enable() unbalanced"));
+}
+
+#[cfg(debug_assertions)]
+fn preempt_count() -> u32 {
+    PREEMPT_COUNT.get()
+}
+
+#[inline(always)]
+pub fn might_sleep() {
+    #[cfg(debug_assertions)]
+    assert_eq!(PREEMPT_COUNT.get(), 0, "sleeping in atomic context: a spinlock held, in an RCU read section, or a CPU pinned");
+}
 
 /// # Safety
 /// @task is a task, live.
@@ -313,6 +342,8 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
 }
 
 pub fn schedule() {
+    might_sleep();
+
     let t = get_current();
     if let Some(y) = unsafe { (*t).yielder.get().as_ref() } {
         y.suspend(());

@@ -2,13 +2,14 @@
 
 //! The scheduler is bcachefs-sched's; here is what of it is the shim's: a
 //! thread's registration with RCU and percpu, once however often it's asked -
-//! a thread entering fs code asks first - and ThreadRef. A thread that
-//! registered with RCU is unregistered when it exits, if it didn't say so
-//! first: a thread gone from liburcu's registry with its reader still in it is
-//! what the next grace period reads.
+//! a thread entering fs code asks first - and ThreadRef, and PreemptOff. A
+//! thread that registered with RCU is unregistered when it exits, if it didn't
+//! say so first: a thread gone from liburcu's registry with its reader still
+//! in it is what the next grace period reads.
 
 use crate::c;
 use core::cell::RefCell;
+use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 pub use bcachefs_sched::user::*;
@@ -23,6 +24,22 @@ pub fn memalloc_flags_save(_flags: u32) -> u32 {
 }
 
 pub fn memalloc_flags_restore(_flags: u32, _was: u32) {}
+
+pub struct PreemptOff(PhantomData<*const ()>);
+
+impl PreemptOff {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        preempt_disable();
+        PreemptOff(PhantomData)
+    }
+}
+
+impl Drop for PreemptOff {
+    fn drop(&mut self) {
+        preempt_enable();
+    }
+}
 
 /// A ref on a thread's task_struct: to look at it - its backtrace - from
 /// another thread, after it's exited too.

@@ -9,7 +9,7 @@ pub use common::*;
 
 use crate::c;
 use crate::locking::MemallocFlags;
-use core::marker::PhantomData;
+use super::sched::PreemptOff;
 
 /// An object's head for its free a grace period on: call_rcu()'s, and the
 /// layout its kvfree_rcu() frees by - std's allocator wants it, where the
@@ -38,10 +38,11 @@ impl PackedLayout {
     }
 }
 
-/// Not Send: the section is the thread's. A NORECLAIM scope while it lives.
+/// Not Send: the section is the thread's. A NORECLAIM scope, and preemption off,
+/// while it lives: the kernel's rcu_read_lock() can't sleep.
 pub struct ReadGuard {
     _noreclaim: MemallocFlags,
-    _not_send:  PhantomData<*mut ()>,
+    _preempt:   PreemptOff,
 }
 
 pub fn read_lock() -> ReadGuard {
@@ -49,7 +50,7 @@ pub fn read_lock() -> ReadGuard {
 
     ReadGuard {
         _noreclaim: MemallocFlags::noreclaim(),
-        _not_send:  PhantomData,
+        _preempt:   PreemptOff::new(),
     }
 }
 

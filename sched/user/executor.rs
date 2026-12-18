@@ -164,6 +164,12 @@ impl Executor {
         let coro = unsafe { (*(*t).coro.get()).as_mut() }.expect("a queued kthread's coroutine");
         let ret = catch_unwind(AssertUnwindSafe(|| coro.resume(())));
 
+        #[cfg(debug_assertions)]
+        if super::preempt_count() != 0 {
+            let comm = unsafe { core::ffi::CStr::from_ptr((*t).comm.as_ptr()) };
+            panic!("kthread {comm:?} left its CPU with preemption off: {}", super::preempt_count());
+        }
+
         set_current(self.idle.load(Relaxed));
 
         match ret {

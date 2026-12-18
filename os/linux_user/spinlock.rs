@@ -49,6 +49,7 @@ impl RawLock for RawSpinLock {
                 let _ = futex::wait(s, futex::Flags::PRIVATE, CONTENDED, None);
             }
         }
+        super::sched::preempt_disable();
         MemallocFlags::noreclaim()
     }
 
@@ -57,6 +58,7 @@ impl RawLock for RawSpinLock {
         if s.swap(UNLOCKED, Release) == CONTENDED {
             let _ = futex::wake(s, futex::Flags::PRIVATE, 1);
         }
+        super::sched::preempt_enable();
     }
 
     fn assert_held(&self) {}
