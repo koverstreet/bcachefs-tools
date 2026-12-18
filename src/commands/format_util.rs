@@ -7,7 +7,10 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::io::RawFd;
 
 use bcachefs_kernel::c;
-use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded}};
+use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded},
+    zones::ZoneType};
+use bcachefs_kernel::errcode::{BchError, Errcode};
+use bcachefs_kernel::prt;
 use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
 use bcachefs_kernel::opts::{opt, Opt, OptsGiven};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
@@ -17,7 +20,7 @@ use crate::util::{die, read_exact_at, write_all_at};
 use bcachefs_kernel::format::{MetadataVersion, SbFeatures, EncryptedKey, Key, Sb,
     SbFieldCrypt, SbFieldExt, SbLayout};
 use bcachefs_kernel::sb::{io::{BCHFS_MAGIC, SbResize}, members::SbMembersMut};
-use bcachefs_kernel::util::vstructs::Head;
+use bcachefs_kernel::util::{vstructs::Head, Printbuf};
 use bcachefs_kernel::alloc::disk_groups::SbDiskGroupsMut;
 
 use crate::key::Passphrase;
@@ -166,7 +169,11 @@ pub fn format(
 
     for dev in dev_slice.iter_mut() {
         if dev.opts.bucket_size.is_none() {
-            let clamped = dev_bucket_size_clamp(fs_opts, dev.fs_size, fs_bucket_size);
+            // a zoned device's bucket is a zone: default to its zone size
+            let clamped = match blkdev::zone_sectors_fd(dev.as_fd()) {
+                Some(zs) if zs << 9 <= u32::MAX as u64 => zs << 9,
+                _ => dev_bucket_size_clamp(fs_opts, dev.fs_size, fs_bucket_size),
+            };
             dev.opts.set_bucket_size(clamped as u32);
         }
     }
@@ -352,6 +359,10 @@ pub fn format(
             dev.sb_end = size_sectors;
         }
 
+        // A sequential zone is written only at its write pointer:
+        // no backup superblock at the disk's end, and none in a sequential zone
+        let zones = dev_zones(dev);
+
         if let Err(e) = sb_layout_init(
             &mut sb.sb_mut().layout,
             block_size as u32,
@@ -359,10 +370,20 @@ pub fn format(
             opts.superblock_size,
             dev.sb_offset,
             dev.sb_end,
-            opts.no_sb_at_end,
+            opts.no_sb_at_end || zones.is_some(),
         ) {
             eprintln!("Error: {}", e);
             return None;
+        }
+
+        let bucket_sectors = u64::from(dev.opts.bucket_size_or_default() >> 9);
+        let size = 1u64 << sb.sb().layout.sb_max_size_bits;
+        for offset in sb.sb().layout.sb_offset[..usize::from(sb.sb().layout.nr_superblocks)].iter().map(|o| o.get()) {
+            let (first, last) = (offset / bucket_sectors, (offset + size - 1) / bucket_sectors);
+            if let Some(b) = zones.iter().flatten().find(|&&b| (first..=last).contains(&b)) {
+                die(&format!("{}: the superblock at sector {offset} is in sequential zone {b}",
+                             dev.path.to_string_lossy()));
+            }
         }
 
         let fd = dev.as_fd();
@@ -405,6 +426,40 @@ pub fn trigger_udev_for_paths<P: AsRef<std::path::Path>>(paths: &[P]) {
         .args(["trigger", "--settle"])
         .args(devs)
         .status();
+}
+
+/// The buckets of @dev that are sequential zones, if it's zoned. A bucket is a
+/// zone, so its bucket size must be the zone size.
+fn dev_zones(dev: &DevOpts) -> Option<Vec<u64>> {
+    let zone_sectors = blkdev::zone_sectors_fd(dev.as_fd())?;
+    let bucket_sectors = dev.opts.bucket_size_or_default() >> 9;
+    let path = dev.path.to_string_lossy();
+
+    if zone_sectors != u64::from(bucket_sectors) {
+        die(&format!("{path}: its zones are {} bytes: --bucket_size={}",
+                     zone_sectors << 9, zone_sectors << 9));
+    }
+
+    let mut err = Printbuf::new();
+    let (mut seen, mut seq) = (0u64, Vec::new());
+    let ret = blkdev::report_zones_fd(dev.as_fd(), |z| -> Result<(), BchError> {
+        let b = seen;
+        seen += 1;
+        if z.ty == ZoneType::seq_required && b < dev.nbuckets {
+            if z.capacity != z.len {
+                prt!(&mut err, "zone {b} has a capacity of {} sectors, not its size of {}\n", z.capacity, z.len);
+                return Err(Errcode::dev_zones_invalid.into());
+            }
+            seq.push(b);
+        }
+        Ok(())
+    });
+    match ret {
+        Err(e) => die(&format!("{path}: reading its zones: {e}")),
+        Ok(Err(_)) => die(&format!("{path}: {}", err.as_str())),
+        Ok(Ok(())) => {}
+    }
+    (!seq.is_empty()).then_some(seq)
 }
 
 /// Format a single device for addition to an existing filesystem.
