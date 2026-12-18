@@ -627,9 +627,9 @@ pub fn dev_journal_alloc(ca: &Dev, new_fs: bool) -> Result<(), BchError> {
     /* 1/128th of the device by default: */
     let nr = (ca.mi.nbuckets() >> 7) as u32;
 
-    /* but no more than a quarter of RAM: */
+    /* but no more than a quarter of RAM, and no fewer than the minimum: */
     let ram = (totalram_bytes() as u64 / 4 / ca.bucket_bytes()) as u32;
-    let nr = nr.max(JOURNAL_BUCKETS_MIN).min(ram);
+    let nr = nr.min(ram).max(JOURNAL_BUCKETS_MIN);
 
     ca.log().err_fn(set_nr_loop(fs, ca, nr, new_fs))
 }
