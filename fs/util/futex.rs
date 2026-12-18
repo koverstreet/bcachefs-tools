@@ -13,7 +13,7 @@ use crate::util::timer::Timer;
 use cstruct_macros::args_stored_once;
 use pin_init::{stack_pin_init, Zeroable};
 
-pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
+pub use bcachefs_sched::{futex_wait, futex_wake, FutexWord};
 
 /// wait_event(): for a condition over state that isn't a futex word. Every
 /// change to the state is followed by a wake(), which bumps the count; a

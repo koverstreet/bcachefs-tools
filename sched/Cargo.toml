@@ -1,5 +1,5 @@
 [package]
-name = "bcachefs-futex"
+name = "bcachefs-sched"
 version = "0.1.0"
 authors = [ "Kent Overstreet <kent.overstreet@linux.dev>" ]
 edition = "2024"
@@ -12,10 +12,11 @@ path = "lib.rs"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
 
 # The futex syscall, in userspace: the kernel build's waits are the kernel
-# crate's bindings.
+# crate's bindings. And liburcu's call_rcu(), which frees a task.
 [target.'cfg(not(kernel))'.dependencies]
-libc   = "0.2.69"
-rustix = { version = "1.1.4", features = ["thread", "time"] }
+bcachefs-shim = { path = "../os/linux_user/shim" }
+libc          = "0.2.69"
+rustix        = { version = "1.1.4", features = ["thread", "time"] }
 
 # A sleep's signal, as an errno: the kernel's ERESTARTSYS.
 [target.'cfg(kernel)'.dependencies]

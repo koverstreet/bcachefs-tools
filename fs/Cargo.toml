@@ -26,7 +26,7 @@ std = ["bcachefs-errno/std", "dep:zeroize", "dep:linux-keyutils"]
 # adds its own.
 [dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
-bcachefs-futex = { path = "../futex" }
+bcachefs-sched = { path = "../sched" }
 bcachefs-vstructs = { path = "../vstructs" }
 bcachefs-cstruct-macros = { path = "cstruct-macros" }
 sum-refinements = { path = "../sum_refinements" }

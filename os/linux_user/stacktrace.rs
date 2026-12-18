@@ -96,7 +96,7 @@ fn bt_install_handler() {
 /// @task is live, and @store has room for @size.
 #[inline(never)]
 pub unsafe fn save_tsk(task: *mut c::task_struct, store: *mut c_ulong, size: usize, skipnr: u32) -> usize {
-    let pid = if task.is_null() { 0 } else { unsafe { (*task).pid } };
+    let pid = if task.is_null() { 0 } else { unsafe { super::sched::task_pid(task) } };
     if pid == 0 || size == 0 {
         return 0;
     }

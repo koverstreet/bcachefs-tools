@@ -29,7 +29,6 @@ static inline ret RUST_FN_HELPER_##name params { return name args; }
 RUST_FN_HELPER(void, rcu_init,			(void), ())
 RUST_FN_HELPER(void, rcu_register_thread,	(void), ())
 RUST_FN_HELPER(void, rcu_unregister_thread,	(void), ())
-RUST_FN_HELPER(void, rcu_quiescent_state,	(void), ())
 RUST_FN_HELPER(void, rcu_read_lock,		(void), ())
 RUST_FN_HELPER(void, rcu_read_unlock,		(void), ())
 RUST_FN_HELPER(void, synchronize_rcu,		(void), ())

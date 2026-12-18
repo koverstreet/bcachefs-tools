@@ -93,7 +93,7 @@ pub fn fatal_signal_pending() -> bool {
     unsafe { c::bch2_fatal_signal_pending() }
 }
 
-pub use bcachefs_futex::{jiffies, HZ};
+pub use bcachefs_sched::{jiffies, HZ};
 
 /// The kernel's binding returns its own c_ulong, usize; the same width as
 /// core's.

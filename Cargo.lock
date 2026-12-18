@@ -159,22 +159,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "bcachefs-futex"
-version = "0.1.0"
-dependencies = [
- "bcachefs-errno",
- "libc",
- "rustix 1.1.4",
-]
-
-[[package]]
 name = "bcachefs-kernel"
 version = "0.1.0"
 dependencies = [
  "backtrace",
  "bcachefs-cstruct-macros",
  "bcachefs-errno",
- "bcachefs-futex",
+ "bcachefs-sched",
  "bcachefs-shim",
  "bcachefs-vstructs",
  "bitfield-struct",
@@ -205,6 +196,16 @@ dependencies = [
  "zerocopy",
  "zerocopy-derive",
  "zeroize",
+]
+
+[[package]]
+name = "bcachefs-sched"
+version = "0.1.0"
+dependencies = [
+ "bcachefs-errno",
+ "bcachefs-shim",
+ "libc",
+ "rustix 1.1.4",
 ]
 
 [[package]]

@@ -12,18 +12,16 @@
 //! task_struct, created stopped - in schedule() till woken - to run its
 //! function, then exit, which kthread_stop() joins.
 
-use super::sched::{get_current, get_task_struct, linux_thread_exit, linux_thread_init, put_task_struct, schedule,
-                   task_struct, wake_up_process, ThreadRef, PF_KTHREAD, TASK_UNINTERRUPTIBLE};
+use super::sched::{get_current, get_task_struct, kthread_task_new, linux_thread_exit, linux_thread_init,
+                   put_task_struct, schedule, set_current, task_struct, wake_up_process, ThreadRef};
 use crate::util::alloc::AllocError;
 use crate::util::errno::Errno;
 use crate::util::Printbuf;
-use core::alloc::Layout;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::fmt;
 use core::mem::{align_of, needs_drop, size_of};
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
-use std::thread::JoinHandle;
+use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 #[path = "../kthread.rs"]
 mod common;
@@ -61,7 +59,7 @@ impl KthreadRef {
         write!(name_buf, "{name}");
 
         let task = unsafe {
-            kthread_create_name(Some(run_raw::<F>), data, name_buf.as_c_str().as_ptr().cast())
+            kthread_create_name(run_raw::<F>, data, name_buf.as_c_str().as_ptr().cast())
         }?;
         // so it can be stopped after it's exited
         unsafe { get_task_struct(task.as_ptr()) };
@@ -99,85 +97,43 @@ fn kthread_flags<'a>(p: *mut task_struct) -> &'a AtomicUsize {
     unsafe { &(*p).kthread_flags }
 }
 
-/// A kthread's task_struct, and its thread: joined by kthread_stop(), or
-/// detached when the task's freed.
-#[repr(C)]
-struct KthreadStruct {
-    task:   task_struct,
-    thread: Option<JoinHandle<()>>,
+struct Start {
+    task:      *mut task_struct,
+    thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int,
+    data:      *mut c_void,
 }
 
-fn to_kthread(p: *mut task_struct) -> *mut KthreadStruct {
-    p.cast()
-}
+unsafe impl Send for Start {}
 
-/// @p's last ref is put: a kthread's thread, unless it's been joined, is
-/// detached. The layout @p's allocation is freed by: a kthread's, or a plain
-/// task's.
-pub(super) unsafe fn task_free(p: *mut task_struct) -> Layout {
+fn kthread_start_fn(s: Start) {
     unsafe {
-        if (*p).flags & PF_KTHREAD != 0 {
-            drop((*to_kthread(p)).thread.take());
-            Layout::new::<KthreadStruct>()
-        } else {
-            Layout::new::<task_struct>()
-        }
-    }
-}
-
-struct Task(*mut task_struct);
-
-unsafe impl Send for Task {}
-
-fn kthread_start_fn(p: Task) {
-    let p = p.0;
-    unsafe {
-        super::sched::set_current(p);
+        set_current(s.task);
         linux_thread_init();
         schedule();
-        (*p).thread_fn.expect("a kthread's function")((*p).thread_data);
+        (s.thread_fn)(s.data);
 
-        put_task_struct(p);
+        put_task_struct(s.task);
         linux_thread_exit();
     }
 }
 
 /// kthread_create(), the name formatted: created stopped - wake_up_process()
 /// starts it.
-pub(crate) unsafe fn kthread_create_name(thread_fn: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
-                                             thread_data: *mut c_void,
-                                             name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
-    let k = unsafe { std::alloc::alloc_zeroed(Layout::new::<KthreadStruct>()) }.cast::<KthreadStruct>();
-    let Some(task) = NonNull::new(k).map(NonNull::cast::<task_struct>) else {
-        return Err(AllocError.into());
-    };
+pub(crate) unsafe fn kthread_create_name(thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int,
+                                         thread_data: *mut c_void,
+                                         name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
+    let name = unsafe { CStr::from_ptr(name) };
+    let task = kthread_task_new(name).ok_or(AllocError)?;
     let p = task.as_ptr();
 
-    let name = unsafe { CStr::from_ptr(name) };
-    unsafe {
-        (&raw mut (*k).thread).write(None);
-
-        let comm = &mut (*p).comm;
-        let len = comm.len() - 1;
-        for (d, &s) in comm[..len].iter_mut().zip(name.to_bytes()) {
-            *d = s as c_char;
-        }
-
-        (*p).flags       |= PF_KTHREAD;
-        (*p).thread_fn    = thread_fn;
-        (*p).thread_data  = thread_data;
-        (*p).state        = AtomicU32::new(TASK_UNINTERRUPTIBLE);
-        (*p).usage        = AtomicU32::new(1);
-    }
-
-    let thread = Task(p);
+    let start = Start { task: p, thread_fn, data: thread_data };
     match std::thread::Builder::new()
         .name(name.to_string_lossy().into_owned())
         .stack_size(256 << 10)
-        .spawn(move || kthread_start_fn(thread))
+        .spawn(move || kthread_start_fn(start))
     {
         Ok(handle) => {
-            unsafe { (*k).thread = Some(handle) };
+            unsafe { (*p).thread = Some(handle) };
             Ok(task)
         }
         Err(e) => {
@@ -202,7 +158,7 @@ pub(crate) unsafe fn kthread_stop(p: *mut task_struct) -> i32 {
 
         kthread_flags(p).fetch_or(1 << KTHREAD_SHOULD_STOP, SeqCst);
         wake_up_process(p);
-        if let Some(thread) = (*to_kthread(p)).thread.take() {
+        if let Some(thread) = (*p).thread.take() {
             let _ = thread.join();
         }
 

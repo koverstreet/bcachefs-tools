@@ -15,7 +15,7 @@
 
 use crate::os::sched;
 
-pub use bcachefs_futex::{Sleep, SleepEnd, SleepError};
+pub use bcachefs_sched::{Sleep, SleepEnd, SleepError};
 
 /// Sleep, as @how says, until @cond returns Some - which it may at once.
 pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {

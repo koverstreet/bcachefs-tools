@@ -10,6 +10,9 @@
 //! once the waiter's queued, so a change in between, and the wake that came
 //! with it, isn't lost: it returns at once. A waker writes the word, then
 //! wakes.
+//!
+//! And in userspace, the scheduler, in user: each thread's task_struct,
+//! schedule() and wake_up_process(). The kernel's are the kernel's.
 
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 // The kernel build's cfgs are its .config's, which this crate doesn't declare,
@@ -24,8 +27,10 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 #[path = "kernel.rs"]
 mod port;
 #[cfg(not(kernel))]
-#[path = "user.rs"]
-mod port;
+#[path = "user/mod.rs"]
+pub mod user;
+#[cfg(not(kernel))]
+use user as port;
 
 pub use port::{jiffies, HZ, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};

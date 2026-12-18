@@ -6,7 +6,7 @@
 # their own kernel with bcachefs support have to re-add it by hand. This does
 # that: it puts the module's source in <kernel>/fs/ - what DKMS installs, as
 # dkms/install.rs stages it: fs/ as fs/bcachefs/, the crates beside it that it
-# builds from (errno/, futex/, vstructs/, sum_refinements/, os/), and the
+# builds from (errno/, sched/, vstructs/, sum_refinements/, os/), and the
 # crates.io and git crates it takes from fs/bcachefs/vendor/, from wherever
 # cargo has them - and wires it into the kernel's fs/Kconfig and fs/Makefile.
 #
