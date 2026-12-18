@@ -7,7 +7,8 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::io::RawFd;
 
 use bcachefs_kernel::c;
-use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded}};
+use bcachefs_kernel::alloc::{buckets::Bucket, disk_groups::Target, disk_groups_format::{DiskLabel, TargetEncoded},
+    zones::{zones_check, zones_read, Zones}};
 use bcachefs_kernel::init::dev::{DiskSb, SbHandle};
 use bcachefs_kernel::opts::{opt, Opt, OptsGiven};
 use bcachefs_kernel::sb::members_format::{Member, SbFieldMembersV2};
@@ -17,7 +18,7 @@ use crate::util::{die, read_exact_at, write_all_at};
 use bcachefs_kernel::format::{MetadataVersion, SbFeatures, EncryptedKey, Key, Sb,
     SbFieldCrypt, SbFieldExt, SbLayout};
 use bcachefs_kernel::sb::{io::{BCHFS_MAGIC, SbResize}, members::SbMembersMut};
-use bcachefs_kernel::util::vstructs::Head;
+use bcachefs_kernel::util::{vstructs::Head, Printbuf};
 use bcachefs_kernel::alloc::disk_groups::SbDiskGroupsMut;
 
 use crate::key::Passphrase;
@@ -166,7 +167,10 @@ pub fn format(
 
     for dev in dev_slice.iter_mut() {
         if dev.opts.bucket_size.is_none() {
-            let clamped = dev_bucket_size_clamp(fs_opts, dev.fs_size, fs_bucket_size);
+            let clamped = match blkdev::zone_sectors_fd(dev.as_fd()) {
+                Some(zs) if zs << 9 <= u32::MAX as u64 => zs << 9,
+                _ => dev_bucket_size_clamp(fs_opts, dev.fs_size, fs_bucket_size),
+            };
             dev.opts.set_bucket_size(clamped as u32);
         }
     }
@@ -332,6 +336,16 @@ pub fn format(
             dev.sb_end = size_sectors;
         }
 
+        let bucket_sectors = u64::from(dev.opts.bucket_size_or_default() >> 9);
+        let path = dev.path.to_string_lossy().into_owned();
+        let mut err = Printbuf::new();
+        let zones = match blkdev::zone_sectors_fd(dev.as_fd()) {
+            Some(_) => zones_read(Zones::new(0, |s, b| blkdev::report_zones_fd(dev.as_fd(), s, b)), bucket_sectors,
+                                  dev.nbuckets, &mut err)
+                .unwrap_or_else(|_| die(&format!("{path}: {}", err.as_str()))),
+            None    => Default::default(),
+        };
+
         if let Err(e) = sb_layout_init(
             &mut sb.sb_mut().layout,
             block_size as u32,
@@ -339,11 +353,14 @@ pub fn format(
             opts.superblock_size,
             dev.sb_offset,
             dev.sb_end,
-            opts.no_sb_at_end,
+            opts.no_sb_at_end || !zones.is_empty(),
         ) {
             eprintln!("Error: {}", e);
             return None;
         }
+
+        zones_check(&zones, bucket_sectors, dev.nbuckets, &sb.sb().layout, &mut err)
+            .unwrap_or_else(|_| die(&format!("{path}: {}", err.as_str())));
 
         let fd = dev.as_fd();
 
