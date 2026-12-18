@@ -2,13 +2,13 @@
 
 //! btree_path: the low level path to a btree node, which holds its locks.
 
-use core::cmp::Ordering;
+use core::cmp::Reverse;
 use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut, Index, IndexMut};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, BkeyI, BkeyV};
+use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_le, lex_order, BkeyI, BkeyV};
 use crate::btree::cache::{btree_id_level_to_text, OwnedNode};
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeRef, BtreeTrans};
 use crate::btree::key_cache::{BkeyCached, EntryContents};
@@ -611,19 +611,22 @@ impl Paths<'_> {
 
 // ── Lock order, and the sorted list ─────────────────────────────────────────
 
-impl<T: PathNode> BtreePath<T> {
-    pub(crate) fn cmp_to(&self, btree: Btree, cached: bool, pos: Bpos, level: Option<Level>) -> Ordering {
-        /*
-         * Must match lock ordering as defined by __bch2_btree_node_lock:
-         */
-        self.btree_id().0.cmp(&btree.0)
-            .then(self.cached().cmp(&cached))
-            .then(self.pos.cmp(&pos))
-            .then(level_into_bits(level).cmp(&level_into_bits(self.level())))
-    }
+#[derive(Clone, Copy)]
+struct SortKey {
+    btree:  Btree,
+    cached: bool,
+    pos:    Bpos,
+    level:  Option<Level>,
+}
 
-    pub(crate) fn lock_order(&self, r: &BtreePath<T>) -> Ordering {
-        self.cmp_to(r.btree_id(), r.cached(), r.pos, r.level())
+/*
+ * Must match lock ordering as defined by __bch2_btree_node_lock:
+ */
+lex_order!(SortKey, |k| k.btree.0, k.cached, k.pos, Reverse(level_into_bits(k.level)));
+
+impl<T: PathNode> BtreePath<T> {
+    fn sort_key(&self) -> SortKey {
+        SortKey { btree: self.btree_id(), cached: self.cached(), pos: self.pos, level: self.level() }
     }
 }
 
@@ -839,7 +842,7 @@ impl<'t> Paths<'t> {
     fn sort_swap(&mut self, i: usize) -> bool {
         invariant!(i < self.sorted().len(), i + 1 < self.sorted().len());
         let (a, b) = (self.sorted()[i], self.sorted()[i + 1]);
-        let out_of_order = self[a].lock_order(&self[b]).is_gt();
+        let out_of_order = self[a].sort_key() > self[b].sort_key();
         if out_of_order {
             self.sorted_buf().swap(i, i + 1);
             self[b].sorted_idx = i as PathIdx;
@@ -872,7 +875,7 @@ impl<'t> Paths<'t> {
             return;
         }
 
-        if self.sorted().windows(2).any(|w| self[w[0]].lock_order(&self[w[1]]).is_gt()) {
+        if self.sorted().windows(2).any(|w| self[w[0]].sort_key() > self[w[1]].sort_key()) {
             self.trans.dump_paths_updates_as_is(self);
             panic!("trans paths out of order!");
         }
@@ -942,7 +945,7 @@ impl BtreeTrans<'_> {
             let is_dup = |paths: &Paths<'_>, d: PathIdx| {
                 let (path, d) = (&paths[idx], &paths[d]);
                 if preserve {
-                    d.lock_order(path).is_eq()
+                    d.sort_key() == path.sort_key()
                 } else {
                     d.level() == path.level() && d.node(d.level()) == path.node(path.level())
                 }
@@ -1172,8 +1175,9 @@ impl BtreeTrans<'_> {
         }
         locks_want = locks_want.min(BTREE_MAX_DEPTH);
 
+        let key = SortKey { btree, cached, pos, level };
         let path_pos = paths.sorted().iter().copied()
-            .take_while(|&idx| !paths[idx].cmp_to(btree, cached, pos, level).is_gt())
+            .take_while(|&idx| paths[idx].sort_key() <= key)
             .last().unwrap_or(0);
 
         let reuse = path_pos != 0 && {

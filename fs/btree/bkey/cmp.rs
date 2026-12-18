@@ -89,6 +89,7 @@ macro_rules! lex_order {
         }
     };
 }
+pub(crate) use lex_order;
 
 impl Hash for Bpos {
     fn hash<H: Hasher>(&self, h: &mut H) {
