@@ -256,8 +256,19 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
     let mapping = d.fdm.mapping();
     let inode = mapping.inode();
     let opts = inode.io_opts();
-    // its caller's, not a worker's: every write of the dio to the same one
-    let write_point = WritePointSpecifier::hashed(current_id());
+    let op = &mut WriteArgs {
+        subvol:      inode.inum().subvol,
+        target:      opts.foreground_target,
+        // its caller's, not a worker's: every write of the dio to the same one
+        write_point: WritePointSpecifier::hashed(current_id()),
+        flags:       w::check_enospc,
+        req_flags:   c::REQ_SYNC | c::REQ_IDLE,
+        ..WriteArgs::new(write_ref, opts)
+    };
+    if d.flush {
+        op.set(w::flush);
+    }
+    op.bits.set_inode_update(d.extending);
 
     // if there's more than the first write's pages, an async kiocb's iovec -
     // which may be on its caller's stack - is copied
@@ -266,23 +277,9 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
         dio_write_copy_iov(d)?;
     }
 
-    let mut req_flags = c::REQ_SYNC | c::REQ_IDLE;
     loop {
-        let op = &mut WriteArgs {
-            subvol: inode.inum().subvol,
-            pos:    pos(inode.inum().inum, d.pos >> 9),
-            target: opts.foreground_target,
-            write_point,
-            flags:  w::check_enospc,
-            req_flags,
-            ..WriteArgs::new(write_ref, opts)
-        };
-        op.bits.set_nr_replicas(opts.data_replicas);
-
-        if d.flush {
-            op.set(w::flush);
-        }
-        op.bits.set_inode_update(d.extending);
+        op.pos = pos(inode.inum().inum, d.pos >> 9);
+        op.bits.set_nr_replicas(op.opts.data_replicas);
 
         let sectors = d.sectors();
         inode.quota_reservation_add(&mut d.quota_res, sectors, true)?;
@@ -312,7 +309,7 @@ async fn dio_write_loop<P: UserPage>(d: &mut Dio<P>, write_ref: &WriteRef, end: 
             return Ok(());
         }
 
-        req_flags = match d.sync {
+        op.req_flags = match d.sync {
             true  => c::REQ_SYNC | c::REQ_IDLE,
             false => 0,
         };
