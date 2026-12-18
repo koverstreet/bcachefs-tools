@@ -685,10 +685,13 @@ impl TaskRef {
         debug_assert!(header.waiting.load(Ordering::Relaxed).is_null() && !header.finished.load(Ordering::Relaxed));
         let never_moves = header.thread.is_some();
         let mut polled = Polled { task: self, parks_on: None };
-        let mut cx = ContextBuilder::from_waker(Waker::noop()).ext(&mut polled).build();
 
         loop {
-            if unsafe { (header.vtable.poll)(self.0, &mut cx) }.is_ready() {
+            let ready = {
+                let mut cx = ContextBuilder::from_waker(Waker::noop()).ext(&mut polled).build();
+                unsafe { (header.vtable.poll)(self.0, &mut cx) }.is_ready()
+            };
+            if ready {
                 let finish = header.vtable.finish;
                 // given back after the done function, which may free the task:
                 // the caller then waits for nothing more of ours
@@ -699,7 +702,7 @@ impl TaskRef {
                 return true;
             }
 
-            let parked_on = polled_of(&mut cx).parks_on.take()
+            let parked_on = polled.parks_on.take()
                 .expect("a task pending on nothing: nothing will run it again");
             if !unsafe { parked_on.as_ref() }.done() {
                 let _rcu = rcu::read_lock();
