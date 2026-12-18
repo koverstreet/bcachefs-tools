@@ -50,6 +50,10 @@ pub struct FoundBtreeNode {
 }
 
 impl FoundBtreeNode {
+    pub fn ptrs(&self) -> &[ExtentPtr] {
+        &self.ptrs
+    }
+
     fn node_id(&self) -> (Btree, u8, u64) {
         (self.btree, self.level, self.cookie)
     }
@@ -164,15 +168,19 @@ impl Drop for NodeBuf<'_> {
     }
 }
 
+/// Where read_btree_nodes() puts each copy of a node it finds
+pub type Found<'f> = &'f (dyn Fn(FoundBtreeNode) -> Result<(), BchError> + Sync);
+
 struct DevScan<'f> {
-    fs:  &'f Fs,
-    ca:  &'f DevIoRef<DevReadRefKind>,
-    buf: NodeBuf<'f>,
-    bio: BioBox<Bio>,
+    fs:    &'f Fs,
+    ca:    &'f DevIoRef<DevReadRefKind>,
+    buf:   NodeBuf<'f>,
+    bio:   BioBox<Bio>,
+    found: Found<'f>,
 }
 
 impl<'f> DevScan<'f> {
-    fn new(fs: &'f Fs, ca: &'f DevIoRef<DevReadRefKind>) -> Result<Self, BchError> {
+    fn new(fs: &'f Fs, ca: &'f DevIoRef<DevReadRefKind>, found: Found<'f>) -> Result<Self, BchError> {
         let Some(buf) = NodeBuf::alloc(fs) else {
             fs.log().err(message!("read_btree_nodes_worker: error allocating buf"));
             return fs.throw(Errcode::ENOMEM_node_scan_buf);
@@ -187,7 +195,7 @@ impl<'f> DevScan<'f> {
             return fs.throw(Errcode::ENOMEM_node_scan_bio);
         };
 
-        Ok(DevScan { fs, ca, buf, bio })
+        Ok(DevScan { fs, ca, buf, bio, found })
     }
 
     fn read(&mut self, offset: u64, bytes: usize) -> Result<(), BchError> {
@@ -278,13 +286,11 @@ impl<'f> DevScan<'f> {
         n.journal_seq     = bn.keys.journal_seq.get();
         n.sectors_written = b.written.get();
 
-        let mut nodes = fs.btree.node_scan.lock();
         if bn.keys.big_endian() != cfg!(target_endian = "big") {
             fs.log().err(message!("try_read_btree_node() can't handle endian conversion"));
             return fs.throw(Errcode::EINVAL_node_scan_endian);
         }
-        nodes.push(n)?;
-        Ok(())
+        (self.found)(n)
     }
 
     fn run(&mut self) -> Result<(), BchError> {
@@ -318,7 +324,10 @@ impl<'f> DevScan<'f> {
     }
 }
 
-fn read_btree_nodes(fs: &Fs) -> Result<(), BchError> {
+/// Every copy of every btree node on the devices that may hold them, each to
+/// @found as it's read - before the scan pass merges replicas, drops stale
+/// versions and trims overlaps.
+pub fn read_btree_nodes(fs: &Fs, found: Found<'_>) -> Result<(), BchError> {
     par::scope(Backend::Kthreads, fs.tasks(), |sc| {
         let mut msg = fs.log().msg().notice();
         prt!(&mut msg, "scanning for btree nodes on");
@@ -327,7 +336,7 @@ fn read_btree_nodes(fs: &Fs) -> Result<(), BchError> {
             let name = ca.name();
             let job_ca = ca.clone();
 
-            sc.spawn(format_args!("read_btree_nodes/{name}"), move || DevScan::new(fs, &job_ca)?.run())
+            sc.spawn(format_args!("read_btree_nodes/{name}"), move || DevScan::new(fs, &job_ca, found)?.run())
                 .inspect_err(|e| fs.log().err(message!("starting kthread: {e}")))?;
             prt!(&mut msg, " {name}");
         }
@@ -368,7 +377,7 @@ fn scan_for_btree_nodes(fs: &Fs) -> Result<(), BchError> {
         return Ok(());
     }
 
-    read_btree_nodes(fs)?;
+    read_btree_nodes(fs, &|n| Ok(scan.lock().push(n)?))?;
 
     let mut nodes = scan.lock();
 

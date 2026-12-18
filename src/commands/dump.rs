@@ -81,6 +81,13 @@ pub struct DumpCli {
     #[arg(long)]
     single_replica: bool,
 
+    /// Also dump every btree node a scan of the devices finds - each copy,
+    /// stale versions too - not only those reachable from the btree roots:
+    /// for a filesystem whose roots or journal don't lead to its nodes. Reads
+    /// every device that may hold btree nodes.
+    #[arg(long)]
+    scan: bool,
+
     /// Open devices without O_EXCL
     #[arg(long)]
     noexcl: bool,
@@ -465,6 +472,21 @@ fn dump_node(fs: &Fs, devs: &mut [DumpDev], k: btree::BkeySC<'_>, btree_node_siz
     }
 }
 
+fn dump_scanned_nodes(fs: &Fs, devs: &mut [DumpDev], btree_node_size: u64) -> Result<()> {
+    let found = std::sync::Mutex::new(Vec::new());
+    btree::node_scan::read_btree_nodes(fs, &|n| {
+        found.lock().unwrap().extend_from_slice(n.ptrs());
+        Ok(())
+    }).map_err(|e| anyhow!("error scanning for btree nodes: {e}"))?;
+
+    let found = found.into_inner().unwrap();
+    println!("btree node scan found {} nodes", found.len());
+    for ptr in found {
+        range_add(&mut devs[ptr.dev() as usize].btree, ptr.offset() << 9, btree_node_size);
+    }
+    Ok(())
+}
+
 fn get_sb_journal(fs: &Fs, ca: &Dev, entire_journal: bool, d: &mut DumpDev) {
     let bucket_bytes = (ca.mi.get().bucket_size as u64) << 9;
 
@@ -624,13 +646,25 @@ fn dump_fs(fs: &Fs, cli: &DumpCli, sanitize: bool, sanitize_filenames: bool) -> 
                 btree::BtreeIterFlags::PREFETCH,
             );
 
-            node_iter.for_each(&trans, |b| {
+            let walked = node_iter.for_each(&trans, |b| {
                 dump_node(fs, &mut devs, btree::BkeySC::from(b.key()), btree_node_size,
                           cli.single_replica);
                 Ok(())
             }).map_err(|e| anyhow!("error walking btree {}: {}",
-                btree::btree_id_str(id), e))?;
+                btree::btree_id_str(id), e));
+            // a scan finds what a broken btree's walk can't reach
+            match walked {
+                Err(e) if cli.scan => {
+                    eprintln!("{e}, continuing with the scan");
+                    break;
+                }
+                walked => walked?,
+            }
         }
+    }
+
+    if cli.scan {
+        dump_scanned_nodes(fs, &mut devs, btree_node_size)?;
     }
 
     // Write qcow2 image(s)
