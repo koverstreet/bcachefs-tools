@@ -8,9 +8,11 @@ use crate::c;
 use crate::os::kernel::dev_from_kernel;
 use crate::posix::dev::dev_t;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result, ret_to_result_void};
+use crate::os::bio::{Bio, BioBox, BioSubmit, BlkStatus};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
 use core::ffi::{c_void, CStr};
+use core::num::NonZeroU8;
 use core::ptr::NonNull;
 
 pub type BlockDevice = c::block_device;
@@ -172,6 +174,14 @@ pub fn max_zone_append_sectors(bdev: &BlockDevice) -> u32 {
 #[cfg(not(CONFIG_BLK_DEV_ZONED))]
 pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
     0
+}
+
+/// Reset the zone at @sector, and wait. Its write pointer returns to
+/// the zone's start: the only way to empty a sequential zone.
+pub fn zone_reset(bdev: &BlockDevice, sector: u64) -> Result<(), BlkStatus> {
+    let mut bio = BioBox::<Bio>::new::<Errno, _>(0, c::req_op_REQ_OP_ZONE_RESET | c::REQ_SYNC, |b| b.init())
+        .map_err(|_| BlkStatus(NonZeroU8::new(c::BLK_STS_RESOURCE).expect("an error status")))?;
+    bio.submit_wait(bdev, sector)
 }
 
 /// Each zone of @bdev, in order, to @f: blkdev_report_zones(). It stops at

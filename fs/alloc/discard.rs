@@ -87,7 +87,7 @@ use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::{HumanReadable, Printbuf, ToText};
-use crate::{fsck_err, has_bio, message, new_lock, prt};
+use crate::{fsck_err, has_bio, message, new_lock, prt, ratelimit};
 use cstruct_macros::{placed, Init, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, pin_init, stack_pin_init};
 
@@ -169,6 +169,8 @@ pub(crate) struct DiscardRelease {
 pub struct Discard {
     ca:         DevIoRef<DevWriteRefKind>,
     dev_bucket: u64,
+    /* bucket already free: only its zone was reset, nothing to mark free */
+    zone_only:  bool,
 }
 
 /// A worker's discards: those in flight, and those done, to reap.
@@ -368,7 +370,7 @@ impl Dev {
 impl Discard {
     /// @bucket claimed for a discard by @ca, and a slot on it - unless one's
     /// in flight for it, or @ca has as many as it may.
-    fn claim(ca: DevIoRef<DevWriteRefKind>, bucket: Bpos, fastpath: bool) -> Result<Self, NotAdded> {
+    fn claim(ca: DevIoRef<DevWriteRefKind>, bucket: Bpos, fastpath: bool, zone_only: bool) -> Result<Self, NotAdded> {
         let fs = ca.fs();
         let dev_bucket = bucket_to_u64(bucket);
         let mut claimed = fs.discards.in_flight.lock();
@@ -384,8 +386,31 @@ impl Discard {
             return Err(NotAdded::Full(fs.err(Errcode::ENOMEM_discard_claim)));
         }
         drop(claimed);
-        Ok(Discard { ca, dev_bucket })
+        Ok(Discard { ca, dev_bucket, zone_only })
     }
+}
+
+impl Discard {
+    /// Reset the zone, and wait for it.
+    /// Success sets the empty bit. Failure logs and leaves it clear.
+    /// Either way the bucket is released, and the allocator queues it again.
+    fn reset_zone(&self) {
+        let bucket = u64_to_bucket(self.dev_bucket).offset;
+        // noio: what this waits on mustn't be our own IO
+        let _noio = MemallocFlags::noio();
+        match blkdev::zone_reset(self.ca.bdev(), self.ca.bucket_to_sector(bucket)) {
+            Ok(()) => self.ca.zone_set_empty(bucket, true),
+            Err(e) => ratelimit!(self.ca.log()).err(message!("resetting the zone of bucket {bucket}: {}", BchError::from(e))),
+        }
+        self.ca.discard_slot_put();
+    }
+}
+
+/// Whether @bucket's zone is sequential and not empty.
+fn zone_not_empty(fs: &Fs, bucket: Bpos) -> bool {
+    let rcu = read_lock();
+    fs.dev_rcu(bucket.inode as u32, &rcu)
+        .is_some_and(|ca| ca.zone_is_seq(bucket.offset) && !ca.zone_is_empty(bucket.offset))
 }
 
 impl Drop for Discard {
@@ -463,9 +488,21 @@ impl<'a> Worker<'a> {
         let a = t.alloc_to_v4_mut(k)?;
         let (seq_empty, data_type) = (a.v().journal_seq_empty, a.v().data_type());
         let (flushed, rewind_ondisk) = (fs.journal.lock.flushed_seq_ondisk.get(), fs.journal.lock.rewind_seq_ondisk.get());
+        // free, but its zone is not empty: written, nothing in it indexed (a
+        // crash, a failed write, a device used before). Only a reset is needed
+        let free_zone = data_type == DataType::free && zone_not_empty(fs, bucket);
 
         // Why not yet, if not: the count it goes in
-        let skip = if self.fastpath && seq_empty != 0 {
+        let skip = if free_zone {
+            // not yet: recovery may still index data in this zone
+            if !fs.flags.get(FsFlag::started) || fs.flags.get(FsFlag::in_fsck) {
+                Some(DiscardCount::not_rw)
+            } else if fs.bucket_is_open_safe(bucket.inode as u32, bucket.offset) {
+                Some(DiscardCount::open)
+            } else {
+                None
+            }
+        } else if self.fastpath && seq_empty != 0 {
             // Queued to the fast path, but emptied again since by a transaction
             // whose journal entry needs a flush
             Some(DiscardCount::need_journal_commit)
@@ -492,6 +529,15 @@ impl<'a> Worker<'a> {
             return Ok(());
         };
 
+        // a sequential zone empties only by a reset, whatever the discard option
+        // says; with no reset to do (nochanges, userspace) it is released free anyway
+        if cfg!(kernel) && !fs.opts.nochanges.get() && ca.zone_is_seq(bucket.offset) {
+            return self.reset_zone(t, ca, bucket, bucket_size, free_zone);
+        }
+        if free_zone {
+            return Ok(());
+        }
+
         if !discard_opt_enabled(fs, &ca) ||
            blkdev::max_discard_sectors(ca.bdev()) == 0 ||
            fs.opts.nochanges.get() {
@@ -499,13 +545,33 @@ impl<'a> Worker<'a> {
         }
 
         let issued = match self.g.try_get() {
-            Ok(r) => Discard::claim(ca, bucket, self.fastpath).map(|d| (r, d)),
+            Ok(r) => Discard::claim(ca, bucket, self.fastpath, false).map(|d| (r, d)),
             Err(_) => Err(NotAdded::Full(fs.err(Errcode::ENOMEM_discard_scope))),
         };
         match issued {
             Ok((r, d)) => {
                 t.unlock();
                 d.submit(fs, r);
+                self.count(DiscardCount::discarded, bucket_size);
+                Ok(())
+            }
+            Err(n) => self.refused(n, bucket_size),
+        }
+    }
+
+    /// Reset @bucket's zone, waiting with the transaction's locks dropped.
+    /// Reaped like any discard: marked free, unless it was free already.
+    fn reset_zone(&self, t: &TransAttempt<'_, '_>, ca: DevIoRef<DevWriteRefKind>, bucket: Bpos, bucket_size: u64,
+                  zone_only: bool) -> Result<(), BchError> {
+        let issued = match self.g.try_get() {
+            Ok(r) => Discard::claim(ca, bucket, self.fastpath, zone_only).map(|d| (r, d)),
+            Err(_) => Err(NotAdded::Full(t.fs().err(Errcode::ENOMEM_discard_scope))),
+        };
+        match issued {
+            Ok((r, d)) => {
+                t.unlock();
+                d.reset_zone();
+                r.put(d);
                 self.count(DiscardCount::discarded, bucket_size);
                 Ok(())
             }
@@ -556,6 +622,10 @@ impl<'a> Worker<'a> {
     fn mark_free(&self, trans: &BtreeTrans<'_>, done: impl IntoIterator<Item = Discard>) -> Result<(), BchError> {
         let mut ret = Ok(());
         for d in done {
+            // free already: only its zone needed a reset
+            if d.zone_only {
+                continue;
+            }
             let bucket = u64_to_bucket(d.dev_bucket);
             ret = trans.lockrestart_do(|t| {
                 let mut iter = BtreeIter::new(t, Btree::alloc, bucket,
@@ -848,6 +918,21 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
 pub(crate) fn fast_discard_bucket_add(ca: &Dev, bucket: u64) {
     if ca.discard_fast.lock().push(bucket).is_err() {
         return;
+    }
+    if dev_is_rw(ca) {
+        ca.discard_fast_work.queue(ca.fs().write_ref_wq());
+    }
+}
+
+/// Queue @bucket of @ca for its zone's reset on the fast discard work.
+/// The bucket is free on a zone that is not empty, so the allocator
+/// passes it over. A few at a time, and not twice.
+pub(crate) fn zone_reset_bucket_add(ca: &Dev, bucket: u64) {
+    {
+        let mut queued = ca.discard_fast.lock();
+        if queued.len() >= 64 || queued.contains(&bucket) || queued.push(bucket).is_err() {
+            return;
+        }
     }
     if dev_is_rw(ca) {
         ca.discard_fast_work.queue(ca.fs().write_ref_wq());

@@ -7,10 +7,11 @@
 use crate::alloc::zones::{Zone, ZoneCond, ZoneType};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::os::{kobject::Kobject, bio::Bio};
+use crate::os::{kobject::Kobject, bio::{Bio, BlkStatus}};
 use crate::posix::dev::dev_t;
 use crate::util::{futex::EventCount, sleep::Sleep, Printbuf};
 use core::ffi::{c_void, CStr};
+use core::num::NonZeroU8;
 use io_uring::{opcode, squeue, types, IoUring};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -191,6 +192,11 @@ pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
 /// No zone append in userspace; it writes no sequential zone.
 pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
     0
+}
+
+/// Userspace has no zone reset, like no zone append.
+pub fn zone_reset(_bdev: &BlockDevice, _sector: u64) -> Result<(), BlkStatus> {
+    Err(BlkStatus(NonZeroU8::new(c::BLK_STS_NOTSUPP).expect("an error status")))
 }
 
 /// Each of @fd's zones, in order, to @f: BLKREPORTZONE. It stops at @f's

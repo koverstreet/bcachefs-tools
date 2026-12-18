@@ -131,6 +131,10 @@ impl Fs {
             // an empty zone is opened.
             if unlikely(!ca.zone_is_empty(b)) {
                 req.counters.skipped_zone_not_empty += 1;
+                // free, but its zone is not empty: it needs a reset, and userspace has none
+                if cfg!(kernel) {
+                    crate::alloc::discard::zone_reset_bucket_add(ca, b);
+                }
                 return Ok(None);
             }
         }
