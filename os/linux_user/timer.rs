@@ -60,6 +60,8 @@ fn lock() -> MutexGuard<'static, State> {
 }
 
 fn timer_thread() {
+    super::sched::linux_thread_init();
+
     let mut st = lock();
     loop {
         let now = jiffies();
