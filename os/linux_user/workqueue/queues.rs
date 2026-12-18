@@ -22,21 +22,24 @@
 //! processes it twice. One worker per queue supplied that exclusion for free;
 //! find_runnable_work() is what supplies it now.
 //!
-//! Delayed work waits in WQ_LOCK's own list, for the thread that queues it
-//! when it's due: under the same lock as the queues, so a cancel finds it in
-//! one or the other - never between the two, as with a timer that's firing.
+//! Delayed work waits in WQ_LOCK's own list, for DELAYED_TIMER - one timer,
+//! armed for the earliest, overdue first - to queue it when it's due: under
+//! the same lock as the queues, so a cancel finds it in one or the other -
+//! never between the two, as with a timer per work that's firing.
 
 use crate::c;
 use crate::os::kthread::{kthread_create_name, kthread_should_stop, kthread_stop};
-use crate::os::kernel::{jiffies, jiffies_to_msecs, time_after_eq};
+use crate::os::kernel::{jiffies, time_after_eq};
+use crate::os::timer::TimerList;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use crate::util::ffi::c_ulong;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::collections::VecDeque;
 use std::ffi::CString;
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use crate::locking::{Locked, SpinLock};
+use crate::util::futex::EventCount;
+use crate::util::sleep::Sleep;
 
 /* What the kernel uses when a caller passes 0. */
 const WQ_DFL_ACTIVE: usize = 256;
@@ -105,19 +108,17 @@ struct State {
     /// Every queue but the system queues, which are always there
     queues:        Vec<*mut Workqueue>,
     delayed:       Vec<Delayed>,
-    delayed_thread: bool,
 }
 
 // SAFETY: what it points to is WQ_LOCK's
 unsafe impl Send for State {}
 
-static WQ_LOCK: Mutex<State> = Mutex::new(State {
+static WQ_LOCK: Locked<SpinLock, State> = Locked::new_const(State {
     queues:         Vec::new(),
     delayed:        Vec::new(),
-    delayed_thread: false,
-});
-static WORK_FINISHED: Condvar = Condvar::new();
-static DELAYED_ADDED: Condvar = Condvar::new();
+}, ());
+static WORK_FINISHED: EventCount = EventCount::new();
+static DELAYED_TIMER: TimerList = TimerList::new_static(delayed_work_timer_fn);
 
 /// INIT_WORK(): not pending, and to run @func.
 ///
@@ -125,10 +126,6 @@ static DELAYED_ADDED: Condvar = Condvar::new();
 /// @work is a work_struct's place, not queued.
 pub(super) unsafe fn init_work(work: *mut work_struct, func: super::WorkFn) {
     unsafe { work.write(work_struct { data: AtomicUsize::new(0), func: Some(func) }) }
-}
-
-fn lock() -> MutexGuard<'static, State> {
-    WQ_LOCK.lock().expect("workqueue lock poisoned")
 }
 
 /* The system queues: WQ_LOCK's, as every queue's insides are */
@@ -221,7 +218,7 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
     let worker = arg.cast::<Worker>();
     let wq = unsafe { (*worker).wq };
 
-    let mut st = lock();
+    let mut st = WQ_LOCK.lock();
     loop {
         crate::os::sched::set_current_state(c::TASK_INTERRUPTIBLE);
 
@@ -233,7 +230,7 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
         let Some(i) = find_runnable_work(&st, wq) else {
             drop(st);
             crate::os::sched::schedule();
-            st = lock();
+            st = WQ_LOCK.lock();
             continue;
         };
         crate::os::sched::set_current_state_running();
@@ -245,7 +242,7 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
 
         drop(st);
         unsafe { (*work).func.expect("a work item's function")(work) };
-        st = lock();
+        st = WQ_LOCK.lock();
 
         /*
          * Before the broadcast, not after the next loop iteration
@@ -254,7 +251,7 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
          * never be signalled - the clear did not broadcast.
          */
         unsafe { (*worker).current_work = null_mut() };
-        WORK_FINISHED.notify_all();
+        WORK_FINISHED.wake();
 
         /*
          * Anything still queued may have been passed over by a worker
@@ -331,7 +328,7 @@ fn __queue_work(st: &mut State, wq: *mut Workqueue, work: *mut work_struct) {
 /// @wq is a queue, there until @work's run, and @work an initialized
 /// work_struct's place.
 pub(super) unsafe fn queue_work(wq: *mut Workqueue, work: *mut work_struct) -> bool {
-    let mut st = lock();
+    let mut st = WQ_LOCK.lock();
     let ret = set_work_pending(work);
     if ret {
         __queue_work(&mut st, wq, work);
@@ -339,27 +336,27 @@ pub(super) unsafe fn queue_work(wq: *mut Workqueue, work: *mut work_struct) -> b
     ret
 }
 
-fn delayed_work_thread() {
-    let mut st = lock();
-    loop {
-        let now = jiffies();
-
-        let mut i = 0;
-        while i < st.delayed.len() {
-            if time_after_eq(now, st.delayed[i].at) {
-                let d = st.delayed.swap_remove(i);
-                __queue_work(&mut st, d.wq, unsafe { &raw mut (*d.dwork).work });
-            } else {
-                i += 1;
-            }
-        }
-
-        st = match st.delayed.iter().map(|d| d.at.wrapping_sub(now)).min() {
-            None    => DELAYED_ADDED.wait(st).expect("workqueue lock poisoned"),
-            Some(j) => DELAYED_ADDED.wait_timeout(st, Duration::from_millis(jiffies_to_msecs(j).into()))
-                .expect("workqueue lock poisoned").0,
-        };
+fn arm_delayed_timer(st: &State) {
+    let now = jiffies();
+    if let Some(d) = st.delayed.iter().min_by_key(|d| d.at.wrapping_sub(now) as isize) {
+        DELAYED_TIMER.modify(d.at);
     }
+}
+
+unsafe fn delayed_work_timer_fn(_timer: *mut TimerList) {
+    let mut st = WQ_LOCK.lock();
+    let now = jiffies();
+
+    let mut i = 0;
+    while i < st.delayed.len() {
+        if time_after_eq(now, st.delayed[i].at) {
+            let d = st.delayed.swap_remove(i);
+            __queue_work(&mut st, d.wq, unsafe { &raw mut (*d.dwork).work });
+        } else {
+            i += 1;
+        }
+    }
+    arm_delayed_timer(&st);
 }
 
 fn __queue_delayed_work(st: &mut State, wq: *mut Workqueue, dwork: *mut delayed_work, delay: c_ulong) {
@@ -369,19 +366,12 @@ fn __queue_delayed_work(st: &mut State, wq: *mut Workqueue, dwork: *mut delayed_
     }
 
     st.delayed.push(Delayed { at: jiffies().wrapping_add(delay), dwork, wq });
-    if !st.delayed_thread {
-        std::thread::Builder::new()
-            .name("delayed_work".into())
-            .spawn(delayed_work_thread)
-            .expect("error creating the delayed work thread");
-        st.delayed_thread = true;
-    }
-    DELAYED_ADDED.notify_one();
+    arm_delayed_timer(st);
 }
 
 pub unsafe fn queue_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work,
                                  delay: c_ulong) -> bool {
-    let mut st = lock();
+    let mut st = WQ_LOCK.lock();
     let ret = set_work_pending(unsafe { &raw mut (*dwork).work });
     if ret {
         __queue_delayed_work(&mut st, wq, dwork, delay);
@@ -419,34 +409,31 @@ fn grab_pending(st: &mut State, work: *mut work_struct, is_dwork: bool) -> bool 
 
 pub unsafe fn flush_work(work: *mut work_struct) -> bool {
     let mut ret = false;
-
-    let mut st = lock();
-    while work_pending(work) || work_running(&st, work) {
-        st = WORK_FINISHED.wait(st).expect("workqueue lock poisoned");
-        ret = true;
-    }
+    let Ok(()) = WORK_FINISHED.wait_until(Sleep::UNINTERRUPTIBLE, || {
+        let st = WQ_LOCK.lock();
+        let busy = work_pending(work) || work_running(&st, work);
+        ret |= busy;
+        (!busy).then_some(())
+    });
     ret
 }
 
-fn __flush_work(mut st: MutexGuard<'static, State>, work: *mut work_struct) -> MutexGuard<'static, State> {
-    while work_running(&st, work) {
-        st = WORK_FINISHED.wait(st).expect("workqueue lock poisoned");
-    }
-    st
+fn clear_pending_after_run(work: *mut work_struct) {
+    let Ok(()) = WORK_FINISHED.wait_until(Sleep::UNINTERRUPTIBLE, || {
+        let st = WQ_LOCK.lock();
+        (!work_running(&st, work)).then(|| clear_work_pending(work))
+    });
 }
 
 pub unsafe fn cancel_work_sync(work: *mut work_struct) -> bool {
-    let mut st = lock();
-    let ret = grab_pending(&mut st, work, false);
-
-    let _st = __flush_work(st, work);
-    clear_work_pending(work);
+    let ret = grab_pending(&mut WQ_LOCK.lock(), work, false);
+    clear_pending_after_run(work);
     ret
 }
 
 pub unsafe fn mod_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work,
                                delay: c_ulong) -> bool {
-    let mut st = lock();
+    let mut st = WQ_LOCK.lock();
     let ret = grab_pending(&mut st, unsafe { &raw mut (*dwork).work }, true);
 
     __queue_delayed_work(&mut st, wq, dwork, delay);
@@ -456,7 +443,7 @@ pub unsafe fn mod_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work,
 pub unsafe fn cancel_delayed_work(dwork: *mut delayed_work) -> bool {
     let work = unsafe { &raw mut (*dwork).work };
 
-    let mut st = lock();
+    let mut st = WQ_LOCK.lock();
     let ret = grab_pending(&mut st, work, true);
 
     clear_work_pending(work);
@@ -466,19 +453,16 @@ pub unsafe fn cancel_delayed_work(dwork: *mut delayed_work) -> bool {
 pub unsafe fn cancel_delayed_work_sync(dwork: *mut delayed_work) -> bool {
     let work = unsafe { &raw mut (*dwork).work };
 
-    let mut st = lock();
-    let ret = grab_pending(&mut st, work, true);
-
-    let _st = __flush_work(st, work);
-    clear_work_pending(work);
+    let ret = grab_pending(&mut WQ_LOCK.lock(), work, true);
+    clear_pending_after_run(work);
     ret
 }
 
 pub unsafe fn drain_workqueue(wq: *mut Workqueue) {
-    let mut st = lock();
-    while unsafe { !(*wq).pending_work.is_empty() } || wq_busy(wq) {
-        st = WORK_FINISHED.wait(st).expect("workqueue lock poisoned");
-    }
+    let Ok(()) = WORK_FINISHED.wait_until(Sleep::UNINTERRUPTIBLE, || {
+        let _st = WQ_LOCK.lock();
+        (unsafe { (*wq).pending_work.is_empty() } && !wq_busy(wq)).then_some(())
+    });
 }
 
 pub unsafe fn destroy_workqueue(wq: *mut Workqueue) {
@@ -490,14 +474,14 @@ pub unsafe fn destroy_workqueue(wq: *mut Workqueue) {
      * the list and unreachable.
      */
     let tasks: Vec<_> = {
-        let _st = lock();
+        let _st = WQ_LOCK.lock();
         unsafe { (*wq).workers.iter().map(|&w| (*w).task).collect() }
     };
     for task in tasks {
         unsafe { kthread_stop(task) };
     }
 
-    lock().queues.retain(|&q| q != wq);
+    WQ_LOCK.lock().queues.retain(|&q| q != wq);
 
     let wq = unsafe { Box::from_raw(wq) };
     for &w in &wq.workers {
@@ -523,6 +507,6 @@ pub unsafe fn alloc_workqueue_name(name: *const c_char, _flags: u32,
      */
     let wq = Box::into_raw(Box::new(Workqueue::new(name.to_bytes(), max_active)));
 
-    lock().queues.push(wq);
+    WQ_LOCK.lock().queues.push(wq);
     wq
 }

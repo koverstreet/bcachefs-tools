@@ -16,7 +16,7 @@ use core::ffi::{c_int, c_void, CStr};
 use core::marker::PhantomData;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
-use std::sync::{Mutex, MutexGuard};
+use crate::locking::{Locked, Mutex};
 
 use super::kthread::{kthread_create_name, kthread_should_stop};
 use super::sched::{linux_thread_init, schedule_timeout, wake_up_process};
@@ -49,11 +49,7 @@ struct Shrinkers(Vec<*mut Registered>);
 // SAFETY: what it points to is SHRINKERS's
 unsafe impl Send for Shrinkers {}
 
-static SHRINKERS: Mutex<Shrinkers> = Mutex::new(Shrinkers(Vec::new()));
-
-fn lock() -> MutexGuard<'static, Shrinkers> {
-    SHRINKERS.lock().expect("shrinker lock poisoned")
-}
+static SHRINKERS: Locked<Mutex, Shrinkers> = Locked::new_const(Shrinkers(Vec::new()), ());
 
 /// Null until register(), and after unregister().
 #[repr(transparent)]
@@ -81,7 +77,7 @@ impl<T: Shrink> Shrinker<T> {
             drop(unsafe { Box::from_raw(s) });
             panic!("shrinker {name:?} registered twice");
         }
-        lock().0.push(s);
+        SHRINKERS.lock().0.push(s);
         Ok(())
     }
 
@@ -96,7 +92,7 @@ impl<T: Shrink> Shrinker<T> {
     pub unsafe fn unregister(&self) {
         let s = self.raw.swap(null_mut(), Acquire);
         if !s.is_null() {
-            lock().0.retain(|&i| i != s);
+            SHRINKERS.lock().0.retain(|&i| i != s);
             drop(unsafe { Box::from_raw(s) });
         }
     }
@@ -119,7 +115,7 @@ unsafe fn scan<T: Shrink>(owner: *const (), nr: usize) -> Option<usize> {
 // ── Reclaim ────────────────────────────────────────────────────────────────
 
 fn run_shrinkers_allocation_failed() {
-    for &s in &lock().0 {
+    for &s in &SHRINKERS.lock().0 {
         unsafe {
             let have = ((*s).count)((*s).owner);
             ((*s).scan)((*s).owner, have / 8);
@@ -133,7 +129,7 @@ pub fn run_shrinkers(gfp: Flags, allocation_failed: bool) {
     }
 
     /* Fast out if there are no shrinkers to run. */
-    if lock().0.is_empty() {
+    if SHRINKERS.lock().0.is_empty() {
         return;
     }
 
@@ -151,7 +147,7 @@ pub fn run_shrinkers(gfp: Flags, allocation_failed: bool) {
         return;
     }
 
-    for &s in &lock().0 {
+    for &s in &SHRINKERS.lock().0 {
         unsafe { ((*s).scan)((*s).owner, want_shrink as usize / PAGE_SIZE) };
     }
 }

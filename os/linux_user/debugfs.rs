@@ -11,7 +11,8 @@ use core::ffi::CStr;
 use core::ptr::{self, NonNull};
 use std::ffi::CString;
 use std::io::Write;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use crate::locking::{Locked, Mutex};
+use std::sync::OnceLock;
 
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::KBox;
@@ -91,11 +92,7 @@ struct Tree(Vec<Box<Dentry>>);
 // SAFETY: what it points to is TREE's
 unsafe impl Send for Tree {}
 
-static TREE: Mutex<Tree> = Mutex::new(Tree(Vec::new()));
-
-fn lock() -> MutexGuard<'static, Tree> {
-    TREE.lock().expect("debugfs lock poisoned")
-}
+static TREE: Locked<Mutex, Tree> = Locked::new_const(Tree(Vec::new()), ());
 
 impl Tree {
     fn children(&self, dir: *const Dentry) -> impl Iterator<Item = &Dentry> {
@@ -124,7 +121,7 @@ fn create(name: &CStr, parent: Option<NonNull<Dentry>>, file: Option<Reader>) ->
         file,
     });
     let p = NonNull::from(&*d);
-    lock().0.push(d);
+    TREE.lock().0.push(d);
     p
 }
 
@@ -140,7 +137,7 @@ unsafe fn create_file<F: DebugFile>(name: &CStr, parent: NonNull<Dentry>, obj: &
 }
 
 fn remove_recursive(dir: NonNull<Dentry>) {
-    let mut tree = lock();
+    let mut tree = TREE.lock();
     let mut gone = vec![dir.as_ptr().cast_const()];
     while let Some(d) = gone.pop() {
         gone.extend(tree.children(d).map(ptr::from_ref));
@@ -151,7 +148,7 @@ fn remove_recursive(dir: NonNull<Dentry>) {
 /// The file at @path under debugfs, read as a reader would, or its directory
 /// listed as HTML, into @out.
 pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), Errno> {
-    let tree = lock();
+    let tree = TREE.lock();
 
     let mut dir: *const Dentry = ptr::null();
     for name in path.split('/').filter(|n| !n.is_empty()) {

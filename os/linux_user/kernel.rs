@@ -53,7 +53,11 @@ pub fn mem_alloc_profiling_enabled() -> bool {
 pub fn account_reclaimed(_bytes: usize) {}
 
 pub fn msleep(ms: u32) {
-    std::thread::sleep(core::time::Duration::from_millis(ms.into()))
+    let mut timeout = (crate::os::kernel::msecs_to_jiffies(ms) + 1) as crate::util::ffi::c_long;
+    while timeout != 0 {
+        super::sched::set_current_state(super::sched::TASK_UNINTERRUPTIBLE);
+        timeout = super::sched::schedule_timeout(timeout);
+    }
 }
 
 pub fn dump_stack() {

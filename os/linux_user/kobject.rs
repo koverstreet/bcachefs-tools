@@ -13,7 +13,7 @@ use core::ptr::{self, null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::{AcqRel, Acquire, Relaxed, Release}};
 use std::ffi::CString;
 use std::io::Write;
-use std::sync::{Mutex, MutexGuard};
+use crate::locking::{Locked, Mutex};
 
 use crate::util::errno::Errno;
 use crate::os::kernel::PAGE_SIZE;
@@ -213,11 +213,7 @@ struct Tree(Vec<*const Kobject>);
 // SAFETY: what it points to is TREE's
 unsafe impl Send for Tree {}
 
-static TREE: Mutex<Tree> = Mutex::new(Tree(Vec::new()));
-
-fn lock() -> MutexGuard<'static, Tree> {
-    TREE.lock().expect("sysfs lock poisoned")
-}
+static TREE: Locked<Mutex, Tree> = Locked::new_const(Tree(Vec::new()), ());
 
 impl Tree {
     fn root(&self) -> Option<&Kobject> {
@@ -280,7 +276,7 @@ impl Kobject {
     pub fn add(&self, parent: Option<&Kobject>, name: &CStr) -> Result<(), Errno> {
         self.name.store(CString::from(name).into_raw(), Relaxed);
 
-        let mut tree = lock();
+        let mut tree = TREE.lock();
         match parent {
             Some(parent) => {
                 parent.get();
@@ -314,7 +310,7 @@ impl Kobject {
         }
 
         {
-            let mut tree = lock();
+            let mut tree = TREE.lock();
             match tree.0.iter().position(|&k| ptr::eq(k, self)) {
                 Some(i) => { tree.0.remove(i); }
                 None    => eprintln!("kobject {:?} not found in sysfs when deleting it", self.name()),
@@ -462,7 +458,7 @@ fn readable(attr: &Attribute) -> Result<(), Errno> {
 /// @data, written whole to the file at @path in sysfs: a store, or a bin
 /// file's writes.
 pub fn write_file(path: &str, data: &[u8]) -> Result<(), Errno> {
-    let tree = lock();
+    let tree = TREE.lock();
 
     match lookup(&tree, path)? {
         Entry::File(k, a) => {
@@ -488,7 +484,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), Errno> {
 /// The file at @path in sysfs, read whole - or the directory there, listed
 /// as HTML - into @out.
 pub fn read_or_html_dirlist(path: &str, out: &mut Vec<u8>) -> Result<(), Errno> {
-    let tree = lock();
+    let tree = TREE.lock();
 
     match lookup(&tree, path)? {
         Entry::Bin(k, b) => {

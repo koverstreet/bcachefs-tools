@@ -5,12 +5,13 @@
 //! one it's running, for a delete to wait out. Nothing in C has one: the
 //! struct is Rust's.
 
-use crate::os::kernel::{jiffies, jiffies_to_msecs, time_after_eq};
+use crate::locking::{Locked, SpinLock};
+use crate::os::kernel::{jiffies, time_after_eq};
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use crate::util::futex::EventCount;
+use crate::util::sleep::Sleep;
 
 /// Deleted as it drops, a run under way waited out: the list has it by
 /// address only while it's pending.
@@ -51,36 +52,34 @@ struct State {
 // what it points to is pending, and deleted before it's freed
 unsafe impl Send for State {}
 
-static LOCK: Mutex<State> = Mutex::new(State { pending: Vec::new(), running: None, thread: false });
-static ADDED: Condvar = Condvar::new();
-static RAN: Condvar = Condvar::new();
-
-fn lock() -> MutexGuard<'static, State> {
-    LOCK.lock().expect("timer lock poisoned")
-}
+static LOCK: Locked<SpinLock, State> =
+    Locked::new_const(State { pending: Vec::new(), running: None, thread: false }, ());
+static ADDED: EventCount = EventCount::new();
+static RAN: EventCount = EventCount::new();
 
 fn timer_thread() {
     super::sched::linux_thread_init();
 
-    let mut st = lock();
     loop {
+        let seen = ADDED.snapshot();
+        let mut st = LOCK.lock();
         let now = jiffies();
         if let Some(i) = st.pending.iter().position(|p| time_after_eq(now, p.at)) {
             let t = st.pending.swap_remove(i).timer;
             st.running = Some(t);
             drop(st);
             unsafe { (t.as_ref().func)(t.as_ptr()) };
-            st = lock();
-            st.running = None;
-            RAN.notify_all();
+            LOCK.lock().running = None;
+            RAN.wake();
             continue;
         }
 
-        st = match st.pending.iter().map(|p| p.at.wrapping_sub(now)).min() {
-            None    => ADDED.wait(st).expect("timer lock poisoned"),
-            Some(j) => ADDED.wait_timeout(st, Duration::from_millis(jiffies_to_msecs(j).into()))
-                .expect("timer lock poisoned").0,
-        };
+        let next = st.pending.iter().map(|p| p.at.wrapping_sub(now)).min();
+        drop(st);
+        match next {
+            None    => { let Ok(()) = ADDED.wait(seen, Sleep::IDLE); }
+            Some(j) => { let _ = ADDED.wait(seen, Sleep::IDLE.timeout(j)); }
+        }
     }
 }
 
@@ -95,6 +94,10 @@ impl TimerList {
         }
     }
 
+    pub(super) const fn new_static(func: TimerFn) -> Self {
+        Self { func, _pin: PhantomPinned }
+    }
+
     fn remove(&self, st: &mut State) -> bool {
         let me = NonNull::from(self);
         st.pending.iter().position(|p| p.timer == me)
@@ -105,7 +108,7 @@ impl TimerList {
     /// Run at @expires, in jiffies - moved there if it was pending:
     /// mod_timer(). Whether it was.
     pub fn modify(&self, expires: c_ulong) -> bool {
-        let mut st = lock();
+        let mut st = LOCK.lock();
         let was = self.remove(&mut st);
         st.pending.push(Pending { at: expires, timer: NonNull::from(self) });
         if !st.thread {
@@ -115,18 +118,20 @@ impl TimerList {
                 .expect("error creating the timer thread");
             st.thread = true;
         }
-        ADDED.notify_one();
+        drop(st);
+        ADDED.wake();
         was
     }
 
     /// Not pending any more, and not running - waiting out a run that is:
     /// timer_delete_sync(). Whether it was pending.
     pub fn delete_sync(&self) -> bool {
-        let mut st = lock();
-        while st.running == Some(NonNull::from(self)) {
-            st = RAN.wait(st).expect("timer lock poisoned");
-        }
-        self.remove(&mut st)
+        let me = NonNull::from(self);
+        let Ok(was) = RAN.wait_until(Sleep::UNINTERRUPTIBLE, || {
+            let mut st = LOCK.lock();
+            (st.running != Some(me)).then(|| self.remove(&mut st))
+        });
+        was
     }
 }
 
