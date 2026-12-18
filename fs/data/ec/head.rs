@@ -137,7 +137,11 @@ impl Fs {
         let rcu = read_lock();
 
         let all = devs;
-        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| ca.mi.durability() == 0) {
+        // Stripe.sectors is 16 bits: we cannot allocate on devices
+        // with >16bit buckets
+        for ca in self.devs_rcu_in(all.iter_ones(), &rcu)
+            .filter(|ca| ca.mi.durability() == 0 || ca.mi.bucket_size() > u32::from(u16::MAX))
+        {
             devs.set(ca.dev_idx.into(), false);
         }
 
