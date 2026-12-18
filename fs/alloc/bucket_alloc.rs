@@ -120,12 +120,30 @@ impl Fs {
             req.counters.skipped_nouse += 1;
             return Ok(None);
         }
+        // A sequential zone supports appends only: it cannot support btree,
+        // journal or stripe blocks, which are written at the offset they name.
+        if ca.zone_is_seq(b) {
+            if req.data_type != DataType::user || req.bits.ec() {
+                req.counters.skipped_zone_data_type += 1;
+                return Ok(None);
+            }
+            // A sequential zone is written only at its write pointer, so only
+            // an empty zone is opened.
+            if unlikely(!ca.zone_is_empty(b)) {
+                req.counters.skipped_zone_not_empty += 1;
+                return Ok(None);
+            }
+        }
 
         // traced here, not under freelist_lock: pushing onto the trace can
         // allocate
-        self.try_alloc_bucket_locked(ca, req, b, generation).inspect_err(|&e| {
+        let ob = self.try_alloc_bucket_locked(ca, req, b, generation).inspect_err(|&e| {
             req.trace_add(None, Some(e), 0, 0, false);
-        })
+        })?;
+        if ob.is_some() && ca.zone_is_seq(b) {
+            ca.zone_set_empty(b, false);
+        }
+        Ok(ob)
     }
 
     /// Whether the rw devices @req may write to can't hold its copies,
@@ -186,6 +204,8 @@ impl Fs {
         write!(out, "need journal commit\t{}\n", req.counters.skipped_need_journal_commit);
         write!(out, "nocow\t{}\n", req.counters.skipped_nocow);
         write!(out, "nouse\t{}\n", req.counters.skipped_nouse);
+        write!(out, "zone not empty\t{}\n", req.counters.skipped_zone_not_empty);
+        write!(out, "zone, not user data\t{}\n", req.counters.skipped_zone_data_type);
         write!(out, "mi_btree_bitmap\t{}\n", req.counters.skipped_mi_btree_bitmap);
 
         match ret {

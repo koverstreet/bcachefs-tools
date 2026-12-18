@@ -465,6 +465,8 @@ nest! {
             pub need_journal_commit: u64,
             pub skipped_nocow: u64,
             pub skipped_nouse: u64,
+            pub skipped_zone_not_empty: u64,
+            pub skipped_zone_data_type: u64,
             pub skipped_mi_btree_bitmap: u64,
         },
 
