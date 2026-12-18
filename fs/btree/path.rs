@@ -795,6 +795,7 @@ impl<'t> Paths<'t> {
         }
     }
 
+    #[inline(never)]
     fn sort_now(&mut self) {
         self.verify_sorted_refs();
 
