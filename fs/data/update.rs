@@ -545,7 +545,7 @@ impl DataUpdate {
                 let nr = op.bits.nr_replicas().into();
                 let mut req = t.alloc_request(op.target, false, Some(&op.devs_have), nr, nr,
                                               op.bits.watermark(),
-                                              op.flags, AllocWait::Sync(None))?;
+                                              op.flags | WriteFlags::no_zoned_devs, AllocWait::Sync(None))?;
                 match t.alloc_sectors(&mut req, op.write_point) {
                     Err(e) if e.matches(Errcode::operation_blocked) => {
                         t.wait_on_allocator(&mut req, e)?;

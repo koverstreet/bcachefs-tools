@@ -15,11 +15,12 @@
 //! append: the device puts the data there and says where. So it holds user
 //! data only - btree nodes, journal entries, stripe blocks and superblocks are
 //! written at offsets they name - and nothing on it is written in place: no
-//! nocow, no unwritten extents (fallocate reserves instead). Userspace writes
-//! none. An append can't be split, so an extent written to one is cut to what
-//! one append takes of its bvecs - AppendLimit, the device's limits on its
-//! bytes and segments - in whole blocks; a moved extent that doesn't fit is
-//! rewritten.
+//! nocow, no unwritten extents: they're allocated off zoned devices
+//! (no_zoned_devs), and fallocate to a target with sequential zones reserves
+//! instead. Userspace writes none. An append can't be split, so an extent
+//! written to one is cut to what one append takes of its bvecs - AppendLimit,
+//! the device's limits on its bytes and segments - in whole blocks; a moved
+//! extent that doesn't fit is rewritten.
 //!
 //! Which zones are empty isn't kept: a free bucket's zone usually is, reset as
 //! the bucket was discarded (alloc/discard.rs, whatever the discard option
@@ -39,6 +40,7 @@
 //! None of it is stored on disk: the device owns it, and a stored copy could
 //! go stale.
 
+use crate::alloc::disk_groups::Target;
 use crate::c;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::errcode::{BchError, Errcode};
@@ -262,5 +264,12 @@ impl Dev {
         }
         prt!(out, "append_sectors\t{}\nappend_segments\t{}\n",
              self.zone_append_sectors.get(), self.zone_append_segments.get());
+    }
+}
+
+impl Fs {
+    pub fn target_has_sequential_zones(&self, target: Target) -> bool {
+        let devs = self.target_rw_devs(DataType::user, target);
+        self.devs_rcu_in(devs.iter_ones(), &read_lock()).any(Dev::is_zoned)
     }
 }

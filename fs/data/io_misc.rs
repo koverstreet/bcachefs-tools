@@ -24,6 +24,7 @@ use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::alloc::capacity::ReservationFlags;
+use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::WritePointSpecifier;
 use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Reservation};
@@ -47,13 +48,16 @@ use crate::format::{Bpos, Btree, MetadataVersion, SbFeature, Deleted};
 /// From @iter's position, zeroes over up to @sectors - of one key, the slot
 /// there cut to @sectors - as a reservation, or unwritten extents of space
 /// allocated now; @i_sectors_delta has what it added, @iter's past it after.
-/// Space short of a block per replica is ENOSPC.
+/// Space short of a block per replica is ENOSPC. Unwritten extents can't go on
+/// a zoned device, so where they'd wait for space that only a zoned device
+/// has, it's a reservation.
 pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut BtreeIter<'t>,
                             sectors: u64, opts: &IoOpts, i_sectors_delta: &mut i64,
                             write_point: WritePointSpecifier) -> Result<(), BchError> {
     let fs = t.fs();
     let unwritten = opts.nocow &&
-        fs.version() >= MetadataVersion::unwritten_extents;
+        fs.version() >= MetadataVersion::unwritten_extents &&
+        !fs.target_has_sequential_zones(opts.foreground_target.into());
 
     // the slot, trimmed whatever @iter's flags
     let (mut sectors, nr_overwritable) = {
@@ -87,25 +91,31 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
     let mut sectors_allocated = 0;
 
     let ret = (|| {
-        if !unwritten {
+        let mut e = t.bkey_alloc(BKEY_EXTENT_U64s_MAX as u32)?;
+        let devs_have = DevsList::default();
+        let wp = match unwritten {
+            false => None,
+            true => {
+                let mut req = t.alloc_request(opts.foreground_target, false, Some(&devs_have),
+                                              nr_replicas, nr_replicas, Watermark::normal,
+                                              WriteFlags::no_zoned_devs, AllocWait::Sync(None))?;
+                match t.alloc_sectors(&mut req, write_point) {
+                    Ok(wp) => Some(wp),
+                    Err(e) if e.matches(Errcode::operation_blocked) &&
+                              fs.target_has_sequential_zones(Target::Null) => None,
+                    Err(e) if e.matches(Errcode::operation_blocked) => {
+                        t.wait_on_allocator(&mut req, e)?;
+                        return Err(t.restart(Errcode::transaction_restart_nested));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        let Some(wp) = wp else {
             let mut r = t.bkey_alloc_init::<Reservation>(1, iter.pos())?;
             r.k_mut().resize(sectors as u32);
             r.v_mut().nr_replicas = nr_replicas as u8;
             return t.extent_update(iter, &mut r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
-        }
-
-        let mut e = t.bkey_alloc(BKEY_EXTENT_U64s_MAX as u32)?;
-        let devs_have = DevsList::default();
-        let mut req = t.alloc_request(opts.foreground_target, false, Some(&devs_have),
-                                      nr_replicas, nr_replicas, Watermark::normal,
-                                      WriteFlags::empty(), AllocWait::Sync(None))?;
-        let wp = match t.alloc_sectors(&mut req, write_point) {
-            Ok(wp) => wp,
-            Err(e) if e.matches(Errcode::operation_blocked) => {
-                t.wait_on_allocator(&mut req, e)?;
-                return Err(t.restart(Errcode::transaction_restart_nested));
-            }
-            Err(e) => return Err(e),
         };
         let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
         sectors_allocated = got.into();

@@ -42,6 +42,7 @@ use crate::locking::MemallocFlags;
 use crate::opts::data_type_str;
 use crate::os::kernel::unlikely;
 use crate::sb::errors::SbErrorId;
+use crate::util::rcu::read_lock;
 use crate::{message, ratelimit};
 
 impl AllocRequest<'_, '_> {
@@ -120,6 +121,10 @@ impl<'f> TransAttempt<'f> {
             if req.flags.contains(WriteFlags::cached) {
                 let cached = fs.target_rw_devs(DataType::cached, req.target.into());
                 req.devs_may_alloc |= cached;
+            }
+            if req.flags.contains(WriteFlags::no_zoned_devs) {
+                fs.rw_devs_rcu(&read_lock()).filter(|ca| ca.is_zoned())
+                    .for_each(|ca| req.devs_may_alloc.set(ca.dev_idx.into(), false));
             }
 
             // not the devices it has copies on, and away from their failure
@@ -397,6 +402,8 @@ impl<'f> LockedWritePoint<'f> {
     /// its size.
     pub fn unwritten_extent(mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
                             ptrs: &mut OpenBuckets) -> u32 {
+        assert!(self.append_limit().is_none(), "an unwritten extent allocated without no_zoned_devs");
+
         let sectors = sectors.min(self.sectors_free());
         k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), ..Bkey::new() };
         k.k.resize(sectors);

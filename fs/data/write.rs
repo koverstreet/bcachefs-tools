@@ -778,6 +778,7 @@ pub enum WriteFlagBit {
     flush,
     update,
     replicas_best_effort,
+    no_zoned_devs,
 }
 
 nest! {
