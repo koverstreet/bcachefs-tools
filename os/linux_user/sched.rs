@@ -80,7 +80,10 @@ thread_local! {
 }
 
 pub fn linux_thread_init() {
-    UP.with_borrow_mut(|up| {
+    // from another thread-local's drop, at exit, UP may be gone: so is the
+    // thread, near enough, and its registration with it
+    let _ = UP.try_with(|up| {
+        let mut up = up.borrow_mut();
         if up.is_none() {
             get_current();
             unsafe {
