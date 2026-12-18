@@ -25,29 +25,6 @@ use crate::util::projections::VolatileWriter;
 use crate::util::time_stats::TimeStat;
 use crate::{btree_trans, fs_fatal_error, prt};
 
-/*
- * The refs sort as one 192 bit integer, hi:mi:lo - pos, then idx: a sub/sbb
- * chain, with no branches.
- */
-fn wb_key_ref_lt(l: &WbKeyRef, r: &WbKeyRef) -> bool {
-    let ((l_hi, l_mi, l_lo), (r_hi, r_mi, r_lo)) = (l.words(), r.words());
-    let (_, lo_borrow) = l_lo.overflowing_sub(r_lo);
-    let (mi, b1) = l_mi.overflowing_sub(r_mi);
-    let (_, b2) = mi.overflowing_sub(lo_borrow as u64);
-    let (hi, b3) = l_hi.overflowing_sub(r_hi);
-    let (_, b4) = hi.overflowing_sub((b1 | b2) as u64);
-    b3 | b4
-}
-
-/* Compare excluding idx, the low 32 bits: */
-fn wb_key_eq(l: &WbKeyRef, r: &WbKeyRef) -> bool {
-    let (l, r) = (l.words(), r.words());
-
-    ((l.0 ^ r.0) |
-     (l.1 ^ r.1) |
-     ((l.2 >> 32) ^ (r.2 >> 32))) == 0
-}
-
 #[derive(Clone, Copy, Default)]
 struct FlushCounters {
     fast:     usize,
@@ -462,7 +439,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
      * If that happens, simply skip the key so we can optimistically insert
      * as many keys as possible in the fast path.
      */
-    heapsort_by_lt(sorted, wb_key_ref_lt);
+    heapsort_by_lt(sorted, |l, r| l < r);
 
     /*
      * Pre-flush dedup: collapse adjacent same-pos entries.
@@ -490,7 +467,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
      * don't need to depend on sort-order semantics.
      */
     sorted.dedup_by(|newer, older| {
-        if !wb_key_eq(newer, older) {
+        if !newer.same_pos(older) {
             return false;
         }
         let (k, n) = unsafe { keys.pair_mut(older.idx(), newer.idx()) };

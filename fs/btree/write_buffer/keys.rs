@@ -4,12 +4,11 @@ use core::marker::PhantomData;
 use core::ops::Range;
 use core::ptr::NonNull;
 use crate::btree::bkey::{BKEY_U64S, BkeyI};
-use crate::btree::write_buffer::{BtreeWriteBufferedKey, REF_HI_MI_LO, REF_IDX, REF_POS, SEQ_U64S,
-    WbKeyRef};
-use crate::format::{Bkey, Bpos};
+use crate::btree::write_buffer::{BtreeWriteBufferedKey, SEQ_U64S, WbKeyRef};
+use crate::format::Bkey;
 use crate::os::kernel::prefetch;
 use crate::util::alloc::{AllocError, Flags, Vec};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, EntryWalk, Exact, List, SelfSized, Validated};
+use crate::util::vstructs::{EntryWalk, Exact, List, SelfSized, Validated};
 use cstruct_macros::Publish;
 
 /// Its size in the write buffer: the key, and its journal seq.
@@ -216,25 +215,5 @@ impl<'a> Shard<'a> {
         let u64s = size_of_val(k) / size_of::<u64>();
         assert!(idx + u64s <= self.len, "write buffer key at {idx} of {} u64s overruns the {}", u64s, self.len);
         k
-    }
-}
-
-impl WbKeyRef {
-    /// The ref of the key at @idx, at @pos.
-    pub(super) fn new(idx: usize, pos: Bpos) -> Self {
-        let mut r = WbKeyRef { words: [0; 3] };
-        let b = plain_bytes_mut(&mut r.words[..]);
-        b[REF_IDX].copy_from_slice(&u32::try_from(idx).expect("a write buffer key's index, in 32 bits").to_ne_bytes());
-        b[REF_POS].copy_from_slice(plain_bytes(&pos));
-        r
-    }
-
-    pub(super) fn idx(&self) -> usize {
-        u32::from_ne_bytes(plain_bytes(&self.words[..])[REF_IDX].try_into().expect("4 bytes")) as usize
-    }
-
-    pub(super) fn words(&self) -> (u64, u64, u64) {
-        let [hi, mi, lo] = REF_HI_MI_LO.map(|i| self.words[i]);
-        (hi, mi, lo)
     }
 }

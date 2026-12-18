@@ -17,7 +17,7 @@ pub use intake::Intake;
 pub(in crate::btree) use flush::FlushKey;
 
 use core::sync::atomic::fence;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{lex_order, BKEY_U64S, BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
@@ -38,7 +38,7 @@ use crate::util::place::{Contained, FieldPath};
 use crate::util::projections::{Volatile, VolatilePeek};
 use crate::util::refcount::TryRefcount;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::DstHead;
+use crate::util::vstructs::{cast_plain, plain_bytes, DstHead};
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, prt};
 use cstruct_macros::{stable_enum, placed, Init, MaybeZeroable, Publish, Plain, SelfSized, TypeInfo};
@@ -82,32 +82,56 @@ pub const BTREE_WRITE_BUFERED_VAL_U64s_MAX: u32 = 4;
  * Each FsBtreeWriteBuffer is per-btree, so individual key entries don't
  * need to carry a btree id — it's implicit in the containing buffer.
  */
-/// A key's ref in a flush's sort: its pos's bytes and its index, laid over
-/// three words that compare as one 192 bit integer, hi:mi:lo - so by pos,
-/// then index, the index the low 32 bits of lo.
-#[derive(Clone, Copy, MaybeZeroable)]
-#[repr(C)]
+/// A key's ref in a flush's sort: its index and pos, laid out so its Words -
+/// the same 24 bytes, as hi:mi:lo - are inode, offset, then the snapshot above
+/// the index: compared a word at a time, by pos, then index.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, MaybeZeroable, Plain)]
 pub struct WbKeyRef {
-    words: [u64; 3],
+    #[cfg(target_endian = "little")]
+    idx: u32,
+    pos: Bpos,
+    #[cfg(target_endian = "big")]
+    idx: u32,
 }
 
-/* Where the index and the pos are in a ref's bytes, and which word is which */
+#[repr(C)]
+#[derive(Plain)]
 #[cfg(target_endian = "little")]
-const REF_IDX: core::ops::Range<usize> = 0..4;
-#[cfg(target_endian = "little")]
-const REF_POS: core::ops::Range<usize> = 4..4 + size_of::<Bpos>();
-#[cfg(target_endian = "little")]
-const REF_HI_MI_LO: [usize; 3] = [2, 1, 0];
+struct Words {
+    lo: u64,
+    mi: u64,
+    hi: u64,
+}
 
+#[repr(C)]
+#[derive(Plain)]
 #[cfg(target_endian = "big")]
-const REF_POS: core::ops::Range<usize> = 0..size_of::<Bpos>();
-#[cfg(target_endian = "big")]
-const REF_IDX: core::ops::Range<usize> = size_of::<Bpos>()..size_of::<Bpos>() + 4;
-#[cfg(target_endian = "big")]
-const REF_HI_MI_LO: [usize; 3] = [0, 1, 2];
+struct Words {
+    hi: u64,
+    mi: u64,
+    lo: u64,
+}
 
-const _: () = assert!(REF_IDX.end - REF_IDX.start == size_of::<u32>() &&
-                      REF_IDX.end - REF_IDX.start + REF_POS.end - REF_POS.start == size_of::<WbKeyRef>());
+impl WbKeyRef {
+    pub(super) fn new(idx: usize, pos: Bpos) -> Self {
+        WbKeyRef { idx: u32::try_from(idx).expect("a write buffer key's index, in 32 bits"), pos }
+    }
+
+    pub(super) fn idx(&self) -> usize {
+        self.idx as usize
+    }
+
+    pub(super) fn same_pos(&self, o: &Self) -> bool {
+        self.pos == o.pos
+    }
+
+    fn words(&self) -> &Words {
+        cast_plain(plain_bytes(self)).expect("a ref is its words")
+    }
+}
+
+lex_order!(WbKeyRef, |r| r.words().hi, r.words().mi, r.words().lo);
 
 #[repr(C)]
 #[derive(SelfSized)]
