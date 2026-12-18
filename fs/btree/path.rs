@@ -751,30 +751,31 @@ impl<'t> Paths<'t> {
         self.arrays_mut().allocated.set(idx as usize, allocated);
     }
 
-    fn sorted_renumber(&mut self, from: usize) {
-        for i in from..self.sorted().len() {
-            let idx = self.sorted()[i];
-            self[idx].sorted_idx = i as PathIdx;
-        }
+    fn sorted_set(&mut self, at: usize, idx: PathIdx) {
+        self.sorted_buf()[at] = idx;
+        self[idx].sorted_idx = at as PathIdx;
     }
 
     fn list_remove(&mut self, idx: PathIdx) {
         let (i, nr) = (self.sorted_idx(idx), self.sorted().len());
 
-        self.sorted_buf().copy_within(i + 1..nr, i);
+        for at in i..nr - 1 {
+            let next = self.sorted()[at + 1];
+            self.sorted_set(at, next);
+        }
         self.trans.nr_sorted.set(nr as PathIdx - 1);
-        self.sorted_renumber(i);
     }
 
     fn list_add(&mut self, pos: PathIdx, idx: PathIdx) {
         let nr = self.sorted().len();
         let i = if pos != 0 { self.sorted_idx(pos) + 1 } else { nr };
 
-        let sorted = self.sorted_buf();
-        sorted.copy_within(i..nr, i + 1);
-        sorted[i] = idx;
+        for at in (i..nr).rev() {
+            let moved = self.sorted()[at];
+            self.sorted_set(at + 1, moved);
+        }
+        self.sorted_set(i, idx);
         self.trans.nr_sorted.set(nr as PathIdx + 1);
-        self.sorted_renumber(i);
 
         self.verify_sorted_refs();
     }
