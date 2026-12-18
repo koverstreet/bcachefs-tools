@@ -11,6 +11,7 @@ use crate::os::kernel::jiffies;
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
 use crate::util::timer::Timer;
+use cstruct_macros::args_stored_once;
 use pin_init::{stack_pin_init, Zeroable};
 
 pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
@@ -88,6 +89,7 @@ impl EventCount {
     }
 
     /// wait(), for a task: parked until a wake() after @seen, resumed @at.
+    #[args_stored_once]
     pub async fn wait_async(&self, seen: u32, at: Resume<'_>) {
         let mut slot = pin!(None);
         let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Async::current().await,
@@ -99,6 +101,7 @@ impl EventCount {
     /// A Select of the wait's input and a Timer: a wake that took the wait
     /// before its cancel is waited for, to the Select's bit for it - the
     /// wake's last touch of the wait.
+    #[args_stored_once]
     pub async fn wait_async_timeout(&self, seen: u32, timeout: usize, at: Resume<'_>)
         -> Result<(), SleepError>
     {

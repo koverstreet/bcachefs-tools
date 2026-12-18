@@ -90,8 +90,8 @@ use crate::util::task::Resume;
 use crate::util::time_stats::TimeStat;
 use crate::util::{Printbuf, ToText};
 use crate::{new_lock, percpu_field};
-use cstruct_macros::{stable_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, Publish, NonZeroPlain,
-    NonZeroWord, TypeInfo};
+use cstruct_macros::{args_stored_once, stable_enum, bitfield, placed, BitfieldMembers, Init, MaybeZeroable, Publish,
+    NonZeroPlain, NonZeroWord, TypeInfo};
 use nestify::nest;
 use pin_init::{init, pin_data};
 
@@ -380,6 +380,7 @@ impl Blocked {
     /// allocator_stuck_timeout, for the retry to report as stuck if it
     /// blocks again: the request is its. Or an error, if the filesystem's
     /// gone emergency read-only and won't allocate again.
+    #[args_stored_once]
     pub async fn wait_async(self, fs: &Fs, seen: u32, at: Resume<'_>) -> Result<bool, BchError> {
         let timeout = usize::from(fs.opts.allocator_stuck_timeout.get()) * HZ;
         let stuck = match timeout {
