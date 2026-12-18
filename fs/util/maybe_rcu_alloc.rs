@@ -309,7 +309,7 @@ fn head_before(head: Layout, value: Layout) -> Result<(Layout, usize), AllocErro
 /// The start of the allocation @p is in, and its layout.
 fn allocation<T: ?Sized + RcuHeadAt<H>, H: HeadKind>(p: NonNull<T>) -> (NonNull<u8>, Layout) {
     // dropped, but its size is its pointer's metadata: nothing's read
-    let (layout, offset) = T::layout_of(Layout::for_value(unsafe { p.as_ref() })).expect("its own allocation's layout");
+    let (layout, offset) = T::layout_of(unsafe { Layout::for_value_raw(p.as_ptr()) }).expect("its own allocation's layout");
     (unsafe { p.cast::<u8>().byte_sub(offset) }, layout)
 }
 
