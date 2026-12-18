@@ -122,7 +122,7 @@ pub struct MemberCpu {
     pub nbuckets: u64, /* device size */
     pub nbuckets_minus_first: u64,
     pub first_bucket: u16, /* index of first bucket used */
-    pub bucket_size: u16, /* sectors */
+    pub bucket_size: u32, /* sectors */
     pub failure_domain: u16,
     pub data_allowed: DataTypes,
     pub state: MemberState,
@@ -353,11 +353,18 @@ fn validate_member(err: &mut Printbuf, m: &Member, sb: &Sb<Unvalidated>, i: u32)
     sb_err_on!(err, usable < Member::MIN_NBUCKETS.into(), invalid_sb_members,
                "device {i}: not enough buckets (got {usable}, min {})", Member::MIN_NBUCKETS)?;
 
-    let (bucket_size, block_size) = (m.bucket_size.get(), sb.block_size.get());
+    let (bucket_size, block_size) = (m.bucket_size(), u32::from(sb.block_size.get()));
     sb_err_on!(err, bucket_size < block_size, invalid_sb_members,
                "device {i}: bucket size {bucket_size} smaller than block size {block_size}")?;
 
-    sb_err_on!(err, bucket_size < sb.btree_node_size(), invalid_sb_members,
+    sb_err_on!(err, bucket_size > Member::BUCKET_SIZE_MAX, invalid_sb_members,
+               "device {i}: bucket size {bucket_size} larger than the max {}", Member::BUCKET_SIZE_MAX)?;
+    sb_err_on!(err, Member::bucket_size_needs_incompat(bucket_size) &&
+                    sb.version_incompat() < MetadataVersion::large_buckets, invalid_sb_members,
+               "device {i}: bucket size {bucket_size} needs version_incompat {}, have {}",
+               MetadataVersion::large_buckets, sb.version_incompat())?;
+
+    sb_err_on!(err, bucket_size < u32::from(sb.btree_node_size()), invalid_sb_members,
                "device {i}: bucket size {bucket_size} smaller than btree node size {}",
                sb.btree_node_size())?;
 
@@ -493,7 +500,7 @@ fn has_data_to_text<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, idx: u32) {
 }
 
 pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, idx: u32) {
-    let bucket_size = u64::from(m.bucket_size.get());
+    let bucket_size = u64::from(m.bucket_size());
 
     label_to_text(out, m, sb);
     failure_domain_to_text(out, m);
@@ -597,7 +604,7 @@ impl Member {
             nbuckets,
             nbuckets_minus_first:   nbuckets.wrapping_sub(first_bucket.into()),
             first_bucket,
-            bucket_size:            self.bucket_size.get(),
+            bucket_size:            self.bucket_size(),
             failure_domain:         0,
             state:                  self.state(),
             discard:                self.discard(),
@@ -1417,6 +1424,7 @@ display_via_to_text!(Dev);
 mod tests {
     use super::*;
     use crate::init::dev::SbHandle;
+    use crate::types::Le16;
     use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
 
     fn new_sb(nr: u8) -> SbHandle {
@@ -1516,6 +1524,34 @@ mod tests {
         sb.sb_mut().set_version_incompat(MetadataVersion(MetadataVersion::extent_flags.0 + 1));
         sb.mirror_members_v1().unwrap();
         assert!(sb.field::<SbFieldMembersV1>().is_none());
+    }
+
+    /// A bucket size over 16 bits of sectors needs large_buckets in
+    /// version_incompat, and none may be over the max.
+    #[test]
+    fn bucket_size_validate() {
+        use crate::sb::io::sb_copy;
+
+        let check = |sectors: u32, incompat: MetadataVersion| -> Result<(), BchError> {
+            let mut sb = new_sb(1);
+            sb.sb_mut().set_version_incompat(incompat);
+            let s = sb_copy(&sb);
+
+            let mut m = member(0);
+            m.nbuckets = 4096u64.into();
+            // the size under test, set directly: past the other checks
+            m.bucket_size_lo = Le16::new(sectors as u16);
+            m.bucket_size_hi = Le16::new((sectors >> 16) as u16);
+            validate_member(&mut Printbuf::new(), &m, &s, 0)
+        };
+        let (none, large) = (MetadataVersion::inline_data_csum, MetadataVersion::large_buckets);
+
+        assert!(check(65535, none).is_ok());
+        assert!(check(65536, large).is_ok());
+        assert!(check(Member::BUCKET_SIZE_MAX, large).is_ok());
+        assert!(check(65536, none).is_err());
+        assert!(check(Member::BUCKET_SIZE_MAX + 1, large).is_err());
+        assert!(check(u32::MAX, large).is_err());
     }
 
     /// A range's bits, then coarsened, are the bits it has at the coarser

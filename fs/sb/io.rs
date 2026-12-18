@@ -525,7 +525,7 @@ pub fn normalize<S: SbState>(sb: &mut Sb<S>) {
         // the members, as C reads them - not yet validated
         let fs_size = (0..sb.number_of_devices()).map(|i| {
             let m = members::sb_member(sb, i).unwrap_or_else(zeroed);
-            m.nbuckets.get() * u64::from(m.bucket_size.get())
+            m.nbuckets.get() * u64::from(m.bucket_size())
         }).sum::<u64>();
         let bits = crate::posix::inode::shard_bits_default(
             crate::os::kernel::num_online_cpus(), fs_size << 9, btree_node_bytes);

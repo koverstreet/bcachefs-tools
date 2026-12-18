@@ -41,7 +41,7 @@ pub struct Member {
     pub uuid: __uuid_t,
     pub nbuckets: Le64, /* device size */
     pub first_bucket: Le16, /* index of first bucket used */
-    pub bucket_size: Le16, /* sectors */
+    pub bucket_size_lo: Le16, /* sectors, low half: see bucket_size() */
     pub btree_bitmap_shift: u8,
     pub pad: [u8; 3],
     pub last_mount: Le64, /* time_t */
@@ -75,6 +75,9 @@ pub struct Member {
      * the allocation path.
      */
     pub failure_domain: FailureDomain,
+    /* Nonzero only with large_buckets in version_incompat; older members read it as zero */
+    pub bucket_size_hi: Le16,
+    pub pad2: [u8; 6],
 }
 
 /// A failure domain's name: NUL padded, so equal names compare equal - and
@@ -105,6 +108,28 @@ impl TryFrom<&[u8]> for FailureDomain {
         let mut d = Self::NONE;
         d.name.get_mut(..name.len()).ok_or(())?.copy_from_slice(name);
         Ok(d)
+    }
+}
+
+impl Member {
+    /// 2 GiB: the largest power of two bytes that fits in a u32
+    pub const BUCKET_SIZE_MAX: u32 = 1 << 22;
+
+    pub fn bucket_size(&self) -> u32 {
+        u32::from(self.bucket_size_hi.get()) << 16 | u32::from(self.bucket_size_lo.get())
+    }
+
+    pub fn set_bucket_size_checked(&mut self, sectors: u32) -> Result<(), ()> {
+        if sectors > Self::BUCKET_SIZE_MAX {
+            return Err(());
+        }
+        self.bucket_size_lo = Le16::new(sectors as u16);
+        self.bucket_size_hi = Le16::new((sectors >> 16) as u16);
+        Ok(())
+    }
+
+    pub fn bucket_size_needs_incompat(sectors: u32) -> bool {
+        sectors > u32::from(u16::MAX)
     }
 }
 
