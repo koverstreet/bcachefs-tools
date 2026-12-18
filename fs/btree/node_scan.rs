@@ -16,7 +16,7 @@ use crate::data_structures::eytzinger::Eytzinger0;
 use crate::data_structures::heap::{MinHeap, PeekMut};
 use crate::data_structures::sort::dedup_by;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType,
+use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType, Level,
     MetadataVersion, REPLICAS_MAX};
 use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
@@ -272,6 +272,7 @@ impl<'f> DevScan<'f> {
         }
 
         let b = self.buf.node();
+        b.set_id(n.btree, Level::new(n.level).expect("a level checked against BTREE_MAX_DEPTH"));
         b.locked().set_key(&*n.to_key());
 
         let mut err = Printbuf::new();
