@@ -15,7 +15,6 @@ use core::sync::atomic::Ordering;
 
 use crate::alloc::{capacity::{DiskReservation, ReservationFlags}, write_point::WritePointSpecifier};
 use crate::btree::bkey::pos;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt};
 use crate::c;
 use crate::data::{extents::ReadFlags, io_misc, read::{self, Rbio}};
 use crate::data::write::{self, WriteArgs, WriteData, WriteFlags as w, WriteFor, Written};
@@ -25,14 +24,14 @@ use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{BioBox, BioSubmit, Buffer, IoBuf, MapBuf, MappedBuf};
 use crate::os::kernel::current_id;
 use crate::os::workqueue::Queue;
-use crate::posix::{inode, inode::InodeUnpacked, inode_opts};
+use crate::posix::{inode::InodeUnpacked, inode_opts};
 use crate::posix::inode_info::{InodeInfo, InodeInfoFlag, InodeQuota, QuotaRes, Vfs};
 use crate::posix::quota::{self, QuotaAcctMode, QuotaWarnings};
 use crate::snapshots::subvolume::SubvolInum;
 use crate::util::refcount::TryRefcount;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Join, Resume, WaitSync};
-use crate::{fsck_err_on, prt};
+use crate::prt;
 
 /// i_blocks gone below 0 - @blocks, less @sectors - and clamped there.
 #[must_use = "an underflow is logged, once ei_quota is unlocked"]
@@ -210,8 +209,6 @@ impl Drop for QuotaReservation<'_> {
 }
 
 impl InodeInfo {
-    // The insert trigger stamps the btree inode after the VFS copy
-    // was taken. Plain overwrites record their sequence in memory only.
     pub fn flush_journal(&self, flushed_seq: &mut u64) -> Result<bool, BchError> {
         let fs = self.fs();
         *flushed_seq = 0;
@@ -224,12 +221,7 @@ impl InodeInfo {
             return fs.throw(Errcode::erofs_no_writes_inode_flush);
         };
 
-        fs.trans_commit_do(None, CommitFlags::empty(), |t| {
-            *flushed_seq = inode_journal_seq(t, self.inum())?;
-            Ok(())
-        })?;
-
-        *flushed_seq = (*flushed_seq).max(self.ei_journal_seq.load(Ordering::Relaxed));
+        *flushed_seq = self.ei_journal_seq.load(Ordering::Relaxed);
         fs.journal.flush_seq(*flushed_seq)?;
         Ok(true)
     }
@@ -308,21 +300,4 @@ pub fn read_and_wait(fs: &Fs, inum: SubvolInum, offset: u64, inode: &InodeUnpack
     let wait = join.spawn(Queue::system_dfl(), fs.tasks(), move || async move { read::read(fs, b.erased(), inum, flags).await },
                           waiter::Sync::current())?;
     wait.wait_sync(Sleep::UNINTERRUPTIBLE).expect("a read's task, ended with what it read")
-}
-
-fn inode_journal_seq(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u64, BchError> {
-    let fs = t.fs();
-    let mut iter = BtreeIter::uninit(t.trans());
-    let mut u = inode::peek_warn(t, &mut iter, inum, BtreeIterFlags::empty(),
-                                Some(crate::here!()))?;
-
-    let cur_seq = fs.journal_cur_seq();
-    let seq = cur_seq.min(u.bi_journal_seq);
-
-    if fsck_err_on!(t, u.bi_journal_seq > cur_seq, inode_journal_seq_in_future,
-                    "inode journal seq in future (currently at {cur_seq})\n{u}")? {
-        u.bi_journal_seq = cur_seq;
-        inode::write(t, &mut iter, &mut u)?;
-    }
-    Ok(seq)
 }

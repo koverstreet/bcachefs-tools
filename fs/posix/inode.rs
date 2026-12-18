@@ -488,10 +488,6 @@ pub trait InodeVal<'a> {
 pub trait InodeValMut<'a> {
     /// As bkey_inode_flags_set().
     fn set_flags(self, f: InodeFlags);
-
-    /// Stamp it with the journal sequence number it's committed in - an inode
-    /// v1 has nowhere to: as bkey_inode_journal_seq_set().
-    fn set_journal_seq(self, seq: u64);
 }
 
 impl<'a, S: InPlace> InodeVal<'a> for &'a Inode<S> {
@@ -511,17 +507,14 @@ impl<'a, S: InPlace> InodeVal<'a> for &'a InodeV3<S> {
 
 impl<'a, S: InPlace> InodeValMut<'a> for &'a mut Inode<S> {
     fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
-    fn set_journal_seq(self, _seq: u64) {}
 }
 
 impl<'a, S: InPlace> InodeValMut<'a> for &'a mut InodeV2<S> {
     fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
-    fn set_journal_seq(self, seq: u64) { self.bi_journal_seq = seq.into() }
 }
 
 impl<'a, S: InPlace> InodeValMut<'a> for &'a mut InodeV3<S> {
     fn set_flags(self, f: InodeFlags) { self.bi_flags.set_flags(f) }
-    fn set_journal_seq(self, seq: u64) { self.bi_journal_seq = seq.into() }
 }
 
 // ── Lookups and writes ───────────────────────────────────────────────────
@@ -1205,8 +1198,8 @@ fn update_parent_has_children(t: &TransAttempt<'_, '_>, p: Bpos, have_child: boo
 
 /// The inode keys' trigger.
 ///
-///  - Atomic, on insert: the key going in is stamped with the journal
-///    sequence number it's committed in.
+///  - Atomic, on insert: the inode's journal seq, for fsync, raised to the
+///    one it's committed in.
 ///  - Transactional or gc: the inode count goes up or down.
 ///  - Transactional, in this order:
 ///    1. a version first written in this snapshot gets its own
@@ -1223,7 +1216,8 @@ pub fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(
        op.flags.contains(UpdateTriggerFlags::INSERT) {
         let seq = t.journal_res_seq();
         assert!(seq != 0, "atomic trigger without a journal reservation");
-        op.new.as_s().arm::<Inodes>().expect("inserting an inode").set_journal_seq(seq);
+        let p = op.new.k().p;
+        fs.inode_cache.journal_seq_update(fs, p.offset, p.snapshot, seq);
     }
 
     let nr = op.new.is::<Inodes>() as i64 - op.old.is::<Inodes>() as i64;

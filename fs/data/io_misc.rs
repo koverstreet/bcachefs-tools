@@ -521,7 +521,7 @@ fn __resume_finsert(
 
         /*
          * A collapse's i_size comes down last; an insert's went up first, but
-         * we need an inode update to update bi_journal_seq for fsync:
+         * we need an inode update for its journal seq, for fsync:
          */
         let (offset, len) = if insert { (0, 0) } else { (src_offset, shift) };
         trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {

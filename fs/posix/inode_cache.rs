@@ -13,11 +13,12 @@
 //! inode the VFS is freeing - evict's to remove, which the VFS calls with
 //! I_FREEING set - waits for it to go.
 //!
-//! fsync flushes the journal to an inode's ei_journal_seq, which an inode
-//! leaving the cache would lose: one evicted with it unflushed leaves an
-//! Evicted in its place, holding it, which the inode made next for it starts
-//! from. The table's entries are the SumHead both have - places!() - and a
-//! lookup sees no inode at an Evicted. The table owns its Evicted:
+//! fsync flushes the journal to an inode's ei_journal_seq - raised by the
+//! inode trigger, and by an extent update that leaves the inode alone - which
+//! an inode leaving the cache would lose: one evicted with it unflushed
+//! leaves an Evicted in its place, holding it, which the inode made next for
+//! it starts from. The table's entries are the SumHead both have - places!()
+//! - and a lookup sees no inode at an Evicted. The table owns its Evicted:
 //! whoever takes one out frees it. Each is recorded in a fifo as it's made,
 //! so the fifo's in roughly seq order: an eviction frees the Evicted whose
 //! records the journal has flushed past, from the oldest, and if there are
@@ -214,6 +215,16 @@ impl InodeCache {
             self.evicted_free(e);
         }
         replaced
+    }
+
+    /// The journal seq of inode @inum in snapshot @snapshot raised to @seq, for
+    /// its fsync, if it's cached: an update to one that isn't - fsck's - isn't
+    /// a VFS op's, which fsync covers.
+    pub fn journal_seq_update(&self, fs: &Fs, inum: u64, snapshot: u32, seq: u64) {
+        let inum = SubvolInum { subvol: fs.snapshots.subvol(snapshot), inum };
+        if let Some(CachedTyped::Inode(i)) = self.get(&inum, &read_lock()) {
+            i.journal_seq_update(seq);
+        }
     }
 
     /// @f of @inum's inode, if it's in - one being freed too: no reference

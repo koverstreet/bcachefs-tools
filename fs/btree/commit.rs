@@ -625,9 +625,8 @@ impl BtreeTrans<'_> {
 
         /*
          * We can't drop noop inode updates because fsync relies
-         * on grabbing the journal_seq of the latest update from
-         * the inode - and the journal_seq isn't updated until
-         * the atomic trigger:
+         * on the journal_seq of the latest update to the inode -
+         * which the atomic trigger records:
          */
         likely(!flags.flags.contains(CommitFlags::NO_SKIP_NOOPS) &&
                u32::from(i.bkey_type) != BtreeNodeType::of(0, Btree::inodes).0 &&

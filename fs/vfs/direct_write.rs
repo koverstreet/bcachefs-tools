@@ -176,8 +176,6 @@ fn dio_write_end<P: UserPage>(dio: &mut Dio<P>, written: &Written) {
     dio.pos += u64::from(written.sectors) << 9;
     dio.written += u64::from(written.sectors);
 
-    inode.journal_seq_update(written.journal_seq);
-
     if dio.extending {
         inode.v.size_extend(dio.pos);
     }

@@ -164,10 +164,7 @@ pub struct InodeInfo<V = ThisVfs> {
      */
     pub ei_devs_need_flush: AtomicDevsMask,
 
-    /*
-     * Plain overwrites leave bi_journal_seq unchanged. For fsync, keep
-     * the greatest sequence from cache insertion and completed writes.
-     */
+    /* fsync's: the latest journal seq of an update to it (inode_cache.rs) */
     pub ei_journal_seq: AtomicU64,
 
     /*

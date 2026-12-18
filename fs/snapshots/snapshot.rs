@@ -647,6 +647,10 @@ impl FsSnapshots {
         self.with_table(|t| t.tree(id))
     }
 
+    pub fn subvol(&self, id: u32) -> u32 {
+        self.with_table(|t| t.entry(id).map_or(0, |s| s.subvol()))
+    }
+
     pub fn same_tree(&self, id1: u32, id2: u32) -> bool {
         id1 == id2 || self.with_table(|t| match (t.entry(id1), t.entry(id2)) {
             (Some(s1), Some(s2)) => s1.tree() == s2.tree(),

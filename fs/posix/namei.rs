@@ -1293,6 +1293,8 @@ impl InodeInfo {
         drop(dir_lock);
 
         ThisVfs::init(&mut inode, &trans, inum, &inode_u, &subvol);
+        // its create's trigger found no inode in the cache to raise
+        inode.journal_seq_update(trans.journal_res_seq());
 
         // Before it's in the cache, where a set_acl() could get to it first
         for (ty, acl) in cached_acls.into_iter().flatten() {

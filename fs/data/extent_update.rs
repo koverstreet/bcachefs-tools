@@ -19,9 +19,9 @@
 //! only go up (btree/update.rs's extent_whiteout_type()).
 //!
 //! Plain overwrites leave i_size and i_sectors unchanged. Updating the
-//! inode just to stamp bi_journal_seq for fsync would serialize writers
-//! on the inode's key cache entry. A caller that tracks the commit sequence
-//! for fsync can instead read the inode under a shared lock.
+//! inode anyway would serialize writers on the inode's key cache entry, so
+//! the inode is read under a shared lock instead, and the commit's journal
+//! seq goes to the inode cache, for fsync, as the inode trigger's would.
 //!
 //! Dropping the iterator keeps its path marked should_be_locked. Commit
 //! must hold the read lock or reacquire it at the same sequence, so a
@@ -206,14 +206,14 @@ pub struct SectorOverwrites {
     pub new_nr_replicas:    u32,
 }
 
-/// Supplying @journal_seq allows a plain overwrite to skip the inode
-/// update. The caller must then cover that sequence at fsync.
+/// @inode_update: the caller knows the inode needs updating - no shared
+/// lookup first, to upgrade from.
 pub struct ExtentUpdateOpts<'a, 'j> {
     pub new_i_size:    u64,
     pub check_enospc:  bool,
     pub change_cookie: u32,
     pub flush:         Option<&'a mut Option<Flush<'j>>>,
-    pub journal_seq:   Option<&'a mut u64>,
+    pub inode_update:  bool,
 }
 
 impl ExtentUpdateOpts<'_, '_> {
@@ -224,7 +224,7 @@ impl ExtentUpdateOpts<'_, '_> {
             check_enospc: true,
             change_cookie: 0,
             flush: None,
-            journal_seq: None,
+            inode_update: false,
         }
     }
 
@@ -319,10 +319,10 @@ impl<'t> TransAttempt<'_, 't> {
     }
 
     /// Get the inode's I/O options and update the inode unless a shared
-    /// lookup proves that the caller can skip it.
+    /// lookup proves it can be skipped: whether it was.
     fn extent_update_inode(&self, extent_iter: &BtreeIter<'t>, new_i_size: u64,
-                           i_sectors_delta: i64, may_skip: bool) -> Result<IoOpts, BchError> {
-        if may_skip && i_sectors_delta == 0 {
+                           i_sectors_delta: i64, inode_update: bool) -> Result<(IoOpts, bool), BchError> {
+        if !inode_update && i_sectors_delta == 0 {
             let fs = self.fs();
             let snapshot = extent_iter.snapshot();
             let mut iter = BtreeIter::new(self, Btree::inodes, spos(0, extent_iter.pos().inode, snapshot),
@@ -335,18 +335,18 @@ impl<'t> TransAttempt<'_, 't> {
                 && let inode::InodesTyped::inode_v3(inode) = k.typed()
                 && new_i_size <= inode.v().bi_size.get()
             {
-                return Ok(if likely(!inode.v().flags().contains(InodeFlags::has_inode_opts)) {
+                return Ok((if likely(!inode.v().flags().contains(InodeFlags::has_inode_opts)) {
                     inode_opts::get_fs(fs, false)
                 } else {
                     inode_opts::get_inode_key(fs, k)
-                });
+                }, true));
             }
         }
 
         // Re-read under intent. Upgrading the shared lock can restart the transaction.
         let mut opts = IoOpts::default();
         self.extent_update_i_size_sectors(extent_iter, new_i_size, i_sectors_delta, &mut opts)?;
-        Ok(opts)
+        Ok((opts, false))
     }
 
     /// The update of the inode @extent_iter's extents are in: i_size raised
@@ -390,7 +390,7 @@ impl<'t> TransAttempt<'_, 't> {
                 inode_opts::get_inode_key(fs, k)
             };
 
-            // Keep NOJOURNAL when only bi_journal_seq changes. fsync
+            // Keep NOJOURNAL when only the journal seq changes. fsync
             // needs the sequence, but recovery can discard it.
             if new_i_size > inode.v().bi_size.get() {
                 inode.v_mut().bi_size = new_i_size.into();
@@ -428,14 +428,13 @@ impl<'t> TransAttempt<'_, 't> {
     /// @k may grow into its spare room for a reconcile entry.
     ///
     /// Top up @disk_res according to @opts.check_enospc. Only the last
-    /// commit takes @opts.flush if the key is split. Each commit returns
-    /// its sequence through @opts.journal_seq when supplied.
+    /// commit takes @opts.flush if the key is split.
     pub fn extent_update<V: ?Sized + ValidatedVal>(&self, iter: &mut BtreeIter<'t>,
                                     k: &mut TransBkey<'_, 't, V>, disk_res: &DiskReserved,
                                     i_sectors_delta_total: Option<&mut i64>,
                                     opts: ExtentUpdateOpts<'_, '_>) -> Result<(), BchError>
     {
-        let ExtentUpdateOpts { new_i_size, check_enospc, change_cookie, mut flush, journal_seq } = opts;
+        let ExtentUpdateOpts { new_i_size, check_enospc, change_cookie, mut flush, inode_update } = opts;
         let mut k: TransBkey<'_, 't> = k.reborrow().into_any();
 
         /*
@@ -468,8 +467,8 @@ impl<'t> TransAttempt<'_, 't> {
                                   })?;
         }
 
-        let opts = self.extent_update_inode(iter, (k.k().p.offset << 9).min(new_i_size),
-                                            s.i_sectors_delta, journal_seq.is_some())?;
+        let (opts, inode_skipped) = self.extent_update_inode(iter, (k.k().p.offset << 9).min(new_i_size),
+                                                             s.i_sectors_delta, inode_update)?;
 
         k.set_needs_reconcile(self, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_foreground,
                               change_cookie)?;
@@ -478,8 +477,9 @@ impl<'t> TransAttempt<'_, 't> {
         self.commit_journal(Some(disk_res), CommitJournal { flush, pin: None },
                             CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC)?;
 
-        if let Some(seq) = journal_seq {
-            *seq = self.journal_res_seq();
+        if inode_skipped {
+            let fs = self.fs();
+            fs.inode_cache.journal_seq_update(fs, iter.pos().inode, iter.snapshot(), self.journal_res_seq());
         }
         if let Some(total) = i_sectors_delta_total {
             *total += s.i_sectors_delta;
