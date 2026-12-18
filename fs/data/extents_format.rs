@@ -5,7 +5,7 @@ use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::InPlace;
 use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
-use crate::format::{Bpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
+use crate::format::{DiskBpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
     CsumType};
 
 /* DOC_LATEX(extent-checksums)
@@ -311,7 +311,7 @@ pub struct BtreePtrV2 {
     pub sectors_written: Le16,
     #[members]
     pub flags: BtreePtrV2Flags,
-    pub min_key: Bpos,
+    pub min_key: DiskBpos,
 }
 
 #[bitfield(Le16)]

@@ -119,7 +119,7 @@ pub struct BkeyFormat {
 #[cfg(target_endian = "little")]
 #[repr(C, packed(4))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct Bpos {
+pub struct DiskBpos {
     pub snapshot: u32,
     pub offset: u64,
     pub inode: u64,
@@ -128,14 +128,16 @@ pub struct Bpos {
 #[cfg(target_endian = "big")]
 #[repr(C, packed)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct Bpos {
+pub struct DiskBpos {
     pub inode: u64,
     pub offset: u64, /* Points to end of extent - sectors */
     pub snapshot: u32,
 }
 
+pub type Bpos = DiskBpos;
+
 // Torn, a mix of two positions: read racily only to be shown
-impl crate::util::projections::TearSafe for Bpos {}
+impl crate::util::projections::TearSafe for DiskBpos {}
 
 /* Empty placeholder struct, for container_of() */
 #[repr(C)]
@@ -226,7 +228,7 @@ pub struct Bkey {
 
     pub bversion: Bversion,
     pub size: u32, /* extent size, in sectors */
-    pub p: Bpos,
+    pub p: DiskBpos,
 }
 
 #[cfg(target_endian = "big")]
@@ -243,7 +245,7 @@ pub struct Bkey {
     /* Type of the value */
     pub type_: u8,
 
-    pub p: Bpos,
+    pub p: DiskBpos,
     pub size: u32, /* extent size, in sectors */
     pub bversion: Bversion,
 
@@ -548,7 +550,7 @@ pub struct Backpointer {
     #[members]
     pub flags: BackpointerFlags,
     pub bucket_len: u32,
-    pub pos: Bpos,
+    pub pos: DiskBpos,
 }
 
 #[bitfield(u32)]
@@ -2148,8 +2150,8 @@ pub struct BtreeNodeFirstEntry {
     pub flags: BtreeNodeFirstEntryFlags,
 
     /* Closed interval: */
-    pub min_key: Bpos,
-    pub max_key: Bpos,
+    pub min_key: DiskBpos,
+    pub max_key: DiskBpos,
     pub _ptr: ExtentPtr, /* not used anymore */
     pub format: BkeyFormat,
 

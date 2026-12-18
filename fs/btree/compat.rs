@@ -13,11 +13,11 @@
 
 use crate::btree::bkey::{prelude::BkeyVMut, AnyKey, AnyKeyS, AnyVal_match, BKEY_FORMAT_CURRENT, BkeyOps, BkeyP};
 use crate::btree::node::NodeMeta;
-use crate::format::{Bkey, BkeyFormat, Bpos, Btree, MetadataVersion};
+use crate::format::{Bkey, BkeyFormat, Btree, DiskBpos, MetadataVersion};
 use crate::fs::Fs;
 use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
 
-impl Bpos {
+impl DiskBpos {
     /// Byte-swapped, as written by a machine of the other endianness: every
     /// byte reversed - a bpos's fields are in reverse order on big endian, so
     /// that's each field swapped and the order flipped.

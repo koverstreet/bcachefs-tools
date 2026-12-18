@@ -8,7 +8,7 @@ use bitvec::{order::Lsb0, view::BitView};
 use crate::util::{ffi::c_char, vstructs::{plain_bytes, read_plain, Head}};
 use cstruct_macros::{stable_enum, ioctl, counted, unsized_vstruct, MaybeZeroable, Plain, TypeInfo};
 use nestify::nest;
-use crate::format::{Bpos, __uuid_t, REPLICAS_MAX};
+use crate::format::{DiskBpos, __uuid_t, REPLICAS_MAX};
 
 /// What an operation on a device may leave degraded, or lose.
 #[stable_enum(closed)]
@@ -379,8 +379,8 @@ nest! {
         pub end_btree: u8,
         pub flags: u32,
 
-        pub start_pos: Bpos,
-        pub end_pos: Bpos,
+        pub start_pos: DiskBpos,
+        pub end_pos: DiskBpos,
 
         #>[repr(C)]
         pub args: pub union IoctlDataArgs {
@@ -438,7 +438,7 @@ pub struct IoctlDataProgress {
     pub data_type: u8,
     pub btree_id: u8,
     pub pad: [u8; 2],
-    pub pos: Bpos,
+    pub pos: DiskBpos,
 
     pub sectors_done: u64,
     pub sectors_total: u64,
@@ -1131,8 +1131,8 @@ pub struct IoctlQueryBtreeKeys {
     pub level: u32,
     pub flags: QueryBtreeKeysFlags,
     pub done: u32,
-    pub start: Bpos,
-    pub end: Bpos,
+    pub start: DiskBpos,
+    pub end: DiskBpos,
     pub buf: u64,
     pub buf_size: u32,
     pub used: u32,

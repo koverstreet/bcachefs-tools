@@ -72,7 +72,7 @@ use crate::util::{rcu, Join, Printbuf};
 use crate::{bkey_fsck_err, bkey_fsck_err_on, btree_trans, message, percpu_field};
 
 /// Size of a bpos in bytes — maximum size of any accounting key payload.
-const BPOS_SIZE: usize = size_of::<Bpos>();
+const BPOS_SIZE: usize = size_of::<format::DiskBpos>();
 
 /// A bpos is one integer, and a disk_accounting_pos the same integer
 /// big-endian: inode, offset, snapshot - so its first byte, the inode's top
