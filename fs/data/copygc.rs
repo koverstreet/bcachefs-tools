@@ -29,8 +29,9 @@
 //!
 //! A pass: the devices over their fragmentation allowance (dev_list(),
 //! neediest first); a batch of buckets off their fragmentation lrus, one per
-//! device round robin (get_buckets()) - or off the stripe lru, when stripes
-//! are emptier than any bucket we'd take (should_do_ec()); each bucket
+//! device round robin (get_buckets()) - or off the stripe lru, when a stripe
+//! with a block on one of those devices is emptier than any bucket we'd take
+//! (stripe_cleanup()): a stripe elsewhere frees none of their space; each bucket
 //! evacuated, its live data moved off through its backpointers by move.c.
 //! Then a sleep on the write io clock, until the nearest device will need us,
 //! or a kick: the allocator's, when it's blocked on space we can free.
@@ -69,7 +70,7 @@ use crate::btree::iter::CommitOpts;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsMask;
 use crate::errcode::{Errcode, BchError};
-use crate::data::ec::stripe::STRIPE_LRU_POS_EMPTY;
+use crate::data::ec::stripe::{StripeK, STRIPE_LRU_POS_EMPTY};
 use crate::data::moving::{BucketMoves, MoveStats, MovingCtxt, MoveBucketKey};
 use crate::util::gather::Gather;
 use crate::debug::trace::events;
@@ -534,9 +535,10 @@ impl<'f, 'w> Copygc<'f, 'w> {
     }
 
     /// The stripe at @lru_k's lru entry, if it's still there and its entry's
-    /// current - the lru is updated through the write buffer.
-    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>, lru_k: Bpos)
-        -> Result<Option<crate::data::ec::stripe::StripeK<'k>>, BchError>
+    /// current - the lru is updated through the write buffer - and it has a
+    /// block, data or parity, on a device of @on: evacuating it frees them all.
+    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>, lru_k: Bpos, on: &DevsMask)
+        -> Result<Option<StripeK<'k>>, BchError>
     {
         let lru = LruPos::from_bpos(lru_k);
         iter.set_pos(pos(0, lru.target));
@@ -544,17 +546,18 @@ impl<'f, 'w> Copygc<'f, 'w> {
         let Some(s) = s_k.arm::<Stripe>() else { return Ok(None) };
 
         /* write buffer race? */
-        Ok((s.v().fragmentation_lru_pos() == lru.time).then_some(s))
+        Ok((s.v().fragmentation_lru_pos() == lru.time &&
+            s.v().block_ptrs().iter().any(|p| on[usize::from(p.dev())])).then_some(s))
     }
 
-    fn get_stripe_buckets(&self, batch: &mut Batch<'f>) -> Result<(), BchError> {
+    fn get_stripe_buckets(&self, batch: &mut Batch<'f>, on: &DevsMask) -> Result<(), BchError> {
         let trans = self.trans();
         let lru = stripe_lru();
         let mut iter = BtreeIter::new(trans, Btree::lru, lru.start().to_bpos(), BtreeIterFlags::empty());
 
         iter.for_each_max(trans, lru.end().to_bpos(), |t, _, lru_k| {
             let mut s_iter = BtreeIter::new(t, Btree::stripes, Bpos::default(), BtreeIterFlags::empty());
-            let Some(s) = Self::lru_stripe(t, &mut s_iter, lru_k.k.p)? else { return Ok(LoopFlow::Continue) };
+            let Some(s) = Self::lru_stripe(t, &mut s_iter, lru_k.k.p, on)? else { return Ok(LoopFlow::Continue) };
 
             for b in s.data_blocks().filter(|b| b.sectors() != 0) {
                 let ptr = b.ptr();
@@ -570,16 +573,31 @@ impl<'f, 'w> Copygc<'f, 'w> {
         })
     }
 
-    /// Whether this pass should take the stripe lru's buckets: whether the
-    /// most fragmented stripe is under half as full as the best bucket we'd
-    /// take otherwise.
+    /// Whether this pass should take the stripe lru's buckets - whether the
+    /// most fragmented stripe on @devs is under half as full as the best
+    /// bucket we'd take otherwise - and if so, those of @devs with stripe
+    /// buckets.
     ///
     /// Errors from either walk are dropped, and the answer's no: a btree
     /// error here is the filesystem going read-only, which the pass will
     /// find - or a repair underway in the background, which a later pass
     /// sees past. Neither is a reason to stop copygc, and taking ordinary
     /// buckets is always right.
-    fn should_do_ec(&self, devs: &Vec<CopygcDev>) -> bool {
+    fn stripe_cleanup(&self, devs: &Vec<CopygcDev>) -> Option<DevsMask> {
+        let mut on = DevsMask::default();
+        {
+            let rcu = read_lock();
+            for d in devs {
+                if let Some(ca) = self.fs.dev_rcu(d.dev, &rcu) {
+                    let u = ca.usage_read_fast();
+                    on.set(d.dev as usize, u.buckets[DataType::stripe] + u.buckets[DataType::parity] != 0);
+                }
+            }
+        }
+        if on.not_any() {
+            return None;
+        }
+
         let trans = self.trans();
         let lru = stripe_lru();
         let mut iter = BtreeIter::new(trans, Btree::lru, lru.start().to_bpos(), BtreeIterFlags::empty());
@@ -588,7 +606,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         // lrus' scale: Stripe::fragmentation_lru_pos()
         let stripe_frag_ratio = iter.for_each_max(trans, lru.end().to_bpos(), |t, _, lru_k| {
             let mut s_iter = BtreeIter::new(t, Btree::stripes, Bpos::default(), BtreeIterFlags::empty());
-            Ok(match Self::lru_stripe(t, &mut s_iter, lru_k.k.p)? {
+            Ok(match Self::lru_stripe(t, &mut s_iter, lru_k.k.p, &on)? {
                 Some(_) => LoopFlow::Break(LruPos::from_bpos(lru_k.k.p).time),
                 None    => LoopFlow::Continue,
             })
@@ -609,7 +627,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         }).min().unwrap_or(0);
 
         /* Prefer normal bucket copygc */
-        stripe_frag_ratio != 0 && stripe_frag_ratio * 2 < bucket_frag_ratio
+        (stripe_frag_ratio != 0 && stripe_frag_ratio * 2 < bucket_frag_ratio).then_some(on)
     }
 
     // ── A pass ───────────────────────────────────────────────────────────
@@ -644,10 +662,9 @@ impl<'f, 'w> Copygc<'f, 'w> {
             Ok(()) => {}
         }
 
-        if self.should_do_ec(devs) {
-            self.get_stripe_buckets(batch)
-        } else {
-            self.get_buckets(batch, devs)
+        match self.stripe_cleanup(devs) {
+            Some(on) => self.get_stripe_buckets(batch, &on),
+            None     => self.get_buckets(batch, devs),
         }
     }
 
