@@ -8,13 +8,15 @@ use crate::c;
 use crate::util::errno::Errno;
 use crate::os::{kobject::Kobject, bio::Bio};
 use crate::posix::dev::dev_t;
-use crate::util::{futex::EventCount, sleep::Sleep, Printbuf};
+use crate::util::Printbuf;
+use bcachefs_sched::user::{ring_submit, ring_supported, RingIo};
 use core::ffi::{c_void, CStr};
-use io_uring::{opcode, squeue, types, IoUring};
+use core::mem::offset_of;
+use core::ptr::NonNull;
+use io_uring::{opcode, squeue, types};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{FileType, Mode, OFlags};
 use std::ffi::CString;
-use std::sync::{Mutex, OnceLock};
 
 /// The kernel's: what a block device's holder is called back with. Userspace
 /// has no holders to call.
@@ -199,79 +201,8 @@ pub unsafe fn bio_bdev<'a>(bio: &c::bio) -> Option<&'a BlockDevice> {
 
 // ── IO ───────────────────────────────────────────────────────────────────
 
-/// The io_uring IO goes through, from init() - till then, and where there's
-/// no io_uring, it's synchronous, by syscall.
-static RING: OnceLock<Option<Ring>> = OnceLock::new();
-
-struct Ring {
-    ring:    IoUring,
-    /* submitters, one at a time on the submission queue */
-    sq_lock: Mutex<()>,
-    /* bumped as completions are reaped, for a submitter the queue's full for */
-    reaped:  EventCount,
-}
-
 /// A completion of no bio's: a preflush, linked ahead of its bio's IO.
 const NO_BIO: u64 = 0;
-
-/// Userspace's IO set up: an io_uring and the thread completing its bios, or
-/// - the kernel has no io_uring, or it's turned off - synchronous IO.
-pub fn init() {
-    let mut made = false;
-    RING.get_or_init(|| {
-        made = true;
-        let ring = match IoUring::new(256) {
-            Ok(ring) => ring,
-            Err(e) => {
-                eprintln!("bcachefs: no io_uring ({e}): IO will be synchronous");
-                return None;
-            }
-        };
-        /*
-         * A bio's iovecs are on its submitter's stack, gone once the
-         * submission's been made: the kernel has to have read them by then.
-         */
-        if !ring.params().is_feature_submit_stable() {
-            eprintln!("bcachefs: io_uring without IORING_FEAT_SUBMIT_STABLE: IO will be synchronous");
-            return None;
-        }
-        Some(Ring { ring, sq_lock: Mutex::new(()), reaped: EventCount::new() })
-    });
-
-    if made && RING.get().is_some_and(Option::is_some) {
-        std::thread::Builder::new()
-            .name("io_uring_completion".into())
-            .spawn(completion_thread)
-            .expect("spawning the io_uring completion thread");
-    }
-}
-
-fn completion_thread() {
-    let r = RING.get().and_then(Option::as_ref).expect("an io_uring, if there's a thread for it");
-
-    loop {
-        if let Err(e) = r.ring.submit_and_wait(1) {
-            /* interrupted, or completions to reap before it takes more: */
-            if !retryable(&e) {
-                panic!("io_uring_enter() error: {e}");
-            }
-        }
-
-        for cqe in unsafe { r.ring.completion_shared() } {
-            let bio = cqe.user_data() as *mut c::bio;
-            if bio.is_null() {
-                continue;
-            }
-            unsafe { complete(bio, cqe.result()) };
-        }
-        r.reaped.wake();
-    }
-}
-
-fn retryable(e: &std::io::Error) -> bool {
-    use rustix::io::Errno;
-    [Errno::INTR, Errno::AGAIN, Errno::BUSY].iter().any(|&r| e.raw_os_error() == Some(r.raw_os_error()))
-}
 
 /// @bio's IO done, its result @ret - bytes, or -errno - into its status.
 unsafe fn complete(bio: *mut c::bio, ret: i32) {
@@ -295,19 +226,24 @@ fn iovecs(bio: &c::bio) -> Vec<libc::iovec> {
     iov
 }
 
-/// submit_bio(): its bi_end_io is called when it's done - from the
-/// completion thread, or before this returns if the IO's synchronous.
+/// submit_bio(): its bi_end_io is called when it's done - from this thread's
+/// schedule(), its ring's, or before this returns if the IO's synchronous.
 ///
 /// # Safety
 /// @bio is ours, ready, and nothing touches it till its endio.
 pub unsafe fn submit_bio(bio: *mut c::bio) {
-    match RING.get().and_then(Option::as_ref) {
-        Some(r) => unsafe { submit_ring(r, bio) },
-        None    => unsafe { submit_sync(bio) },
+    match ring_supported() {
+        true  => unsafe { submit_ring(bio) },
+        false => unsafe { submit_sync(bio) },
     }
 }
 
-unsafe fn submit_ring(r: &Ring, bio: *mut c::bio) {
+unsafe fn ring_done(io: NonNull<RingIo>, ret: i32) {
+    let bio = unsafe { io.byte_sub(offset_of!(c::bio, bi_ring)) }.cast::<c::bio>();
+    unsafe { complete(bio.as_ptr(), ret) };
+}
+
+unsafe fn submit_ring(bio: *mut c::bio) {
     let b = unsafe { &mut *bio };
     let fd = types::Fd(unsafe { bio_bdev(b) }.expect("a bio submitted with no device").fd().as_raw_fd());
     let op = b.bi_opf & ((1 << c::REQ_OP_BITS) - 1);
@@ -329,7 +265,9 @@ unsafe fn submit_ring(r: &Ring, bio: *mut c::bio) {
                 .mode((rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE).bits() as i32)
                 .build(),
         _ => panic!("submit_bio(): a bio of op {op}"),
-    }.user_data(bio as u64);
+    };
+    b.bi_ring = RingIo::new(ring_done);
+    let io = io.user_data((&raw mut b.bi_ring).addr() as u64);
 
     /* A preflush syncs what's written before the IO starts: */
     let preflush = (b.bi_opf & c::REQ_PREFLUSH != 0).then(|| {
@@ -340,41 +278,9 @@ unsafe fn submit_ring(r: &Ring, bio: *mut c::bio) {
             .user_data(NO_BIO)
     });
 
-    loop {
-        let seen = r.reaped.snapshot();
-        {
-            let _g = r.sq_lock.lock().expect("io_uring submission lock poisoned");
-            let mut sq = unsafe { r.ring.submission_shared() };
-            let need = 1 + usize::from(preflush.is_some());
-            if sq.capacity() - sq.len() >= need {
-                unsafe {
-                    if let Some(p) = &preflush {
-                        sq.push(p).expect("room for a preflush, checked");
-                    }
-                    sq.push(&io).expect("room for an IO, checked");
-                }
-                sq.sync();
-
-                /*
-                 * Till the kernel's taken it: the iovecs go when this
-                 * returns. Still under the lock, so it's the last entry.
-                 */
-                loop {
-                    if let Err(e) = r.ring.submit() {
-                        if !retryable(&e) {
-                            panic!("io_uring_enter() submitting: {e}");
-                        }
-                    }
-                    sq.sync();
-                    if sq.is_empty() {
-                        return;
-                    }
-                    std::thread::yield_now();
-                }
-            }
-        }
-        /* The queue's full: wait for the completion thread to reap */
-        let _ = r.reaped.wait(seen, Sleep::UNINTERRUPTIBLE.io());
+    match preflush {
+        Some(p) => unsafe { ring_submit(&[p, io]) },
+        None    => unsafe { ring_submit(&[io]) },
     }
 }
 

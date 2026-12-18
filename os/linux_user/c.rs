@@ -188,6 +188,7 @@ pub struct bio {
 
     pub bi_end_io:      Option<bio_end_io_t>,
     pub bi_private:     *mut c_void,
+    pub bi_ring:        bcachefs_sched::user::RingIo,
 
     pub bi_vcnt:        u16,
 

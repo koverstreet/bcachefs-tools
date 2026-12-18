@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Userspace's: the scheduler - each thread's task_struct, current, and
-//! sleeping and waking on its state, a futex word - with the futex,
-//! waitqueue.rs.
+//! sleeping and waking on its state, a futex word - with the futex, waitqueue.rs,
+//! and each thread's io_uring, ring.rs.
 
 mod waitqueue;
+mod ring;
 
 pub(crate) use waitqueue::{wait, wake};
+pub use ring::{ring_drain, ring_submit, ring_supported, RingIo};
+use ring::ring_sleep;
 
 use bcachefs_shim::c;
 use bcachefs_shim::ffi::{c_long, c_ulong};
@@ -238,7 +241,9 @@ pub fn schedule() {
         if v == TASK_RUNNING {
             break;
         }
-        let _ = futex::wait(s, futex::Flags::PRIVATE, v, None);
+        if !ring_sleep(s, v, None) {
+            let _ = futex::wait(s, futex::Flags::PRIVATE, v, None);
+        }
     }
 }
 
@@ -289,8 +294,10 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
             break;
         }
 
-        let to = futex::Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-        let _ = futex::wait(s, futex::Flags::PRIVATE, v, Some(&to));
+        if !ring_sleep(s, v, Some(left)) {
+            let to = futex::Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
+            let _ = futex::wait(s, futex::Flags::PRIVATE, v, Some(&to));
+        }
     }
 
     (expire.wrapping_sub(jiffies()) as c_long).max(0)

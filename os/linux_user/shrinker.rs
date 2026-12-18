@@ -169,8 +169,6 @@ pub fn linux_shrinkers_init() {
     unsafe { c::rcu_init() };
     linux_thread_init();
 
-    super::blkdev::init();
-
     let task = unsafe { kthread_create_name(shrinker_thread, null_mut(), c"shrinkers".as_ptr()) }
         .unwrap_or_else(|e| panic!("error creating the shrinkers thread: {e}"));
     unsafe { wake_up_process(task.as_ptr()) };

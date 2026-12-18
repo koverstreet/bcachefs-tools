@@ -59,5 +59,6 @@ pub fn linux_thread_init() {
 }
 
 pub fn linux_thread_exit() {
+    ring_drain();
     unsafe { c::rcu_unregister_thread() };
 }

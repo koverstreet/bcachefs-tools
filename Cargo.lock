@@ -204,6 +204,7 @@ version = "0.1.0"
 dependencies = [
  "bcachefs-errno",
  "bcachefs-shim",
+ "io-uring",
  "libc",
  "rustix 1.1.4",
 ]

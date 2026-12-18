@@ -12,9 +12,11 @@ path = "lib.rs"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
 
 # The futex syscall, in userspace: the kernel build's waits are the kernel
-# crate's bindings. And liburcu's call_rcu(), which frees a task.
+# crate's bindings. And liburcu's call_rcu(), which frees a task, and each
+# thread's io_uring, which it sleeps on.
 [target.'cfg(not(kernel))'.dependencies]
 bcachefs-shim = { path = "../os/linux_user/shim" }
+io-uring      = "0.7"
 libc          = "0.2.69"
 rustix        = { version = "1.1.4", features = ["thread", "time"] }
 
