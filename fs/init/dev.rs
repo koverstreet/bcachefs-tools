@@ -823,7 +823,7 @@ fn dev_alloc(fs: &Fs, member: &Member) -> Option<NewDev> {
         let mut this = ca.as_pin_mut().project();
         *this.uuid = member.uuid;
         *this.nr_btree_reserve =
-            BTREE_NODE_RESERVE.div_ceil(u32::from(this.mi.bucket_size()) / fs.btree_sectors());
+            BTREE_NODE_RESERVE.div_ceil(this.mi.bucket_size() / fs.btree_sectors());
         this.sb_read_scratch.set(Some(Pin::into_inner(kbox_pin_init(SbReadScratch::new()).ok()?)));
     }
     ca.as_pin_mut().buckets_alloc().ok()?;

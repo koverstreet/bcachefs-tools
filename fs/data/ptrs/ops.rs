@@ -40,7 +40,7 @@ fn extent_ptr_validate(v: &BkeyValidate<'_, '_, Ptrs<Unvalidated>>, ptr: &Extent
     bkey_fsck_err_on!(v, bucket < u64::from(first_bucket), ptr_before_first_bucket,
                       "pointer before first bucket ({} < {})", bucket, first_bucket)?;
     // u32, wrapping, as C's unsigned arithmetic
-    bkey_fsck_err_on!(v, bucket_offset.wrapping_add(size_ondisk) > u32::from(bucket_size),
+    bkey_fsck_err_on!(v, bucket_offset.wrapping_add(size_ondisk) > bucket_size,
                       ptr_spans_multiple_buckets,
                       "pointer spans multiple buckets ({} + {} > {})", bucket_offset, size_ondisk, bucket_size)
 }
