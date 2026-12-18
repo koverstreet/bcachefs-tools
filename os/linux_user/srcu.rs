@@ -22,7 +22,7 @@ use super::rcu::{self, GraceDomain, GpCookie, SrcuReadGuard};
 use super::workqueue::{Queue, RawWork};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::locking::{Locked, Mutex};
+use crate::locking::{Locked, SpinLock};
 use crate::new_lock;
 use crate::os::lockdep::LockClass;
 use crate::util::{alloc::init_at, futex::EventCount, projections::Volatile, sleep::Sleep};
@@ -59,7 +59,7 @@ pub struct Srcu {
     /// unsigned long, as srcu_ctr's: a word, which another slot's sum reads
     /// whole
     counts: PerCpu<[Volatile<usize>; 4]>,
-    cbs:    Locked<Mutex, Callbacks>,
+    cbs:    Locked<SpinLock, Callbacks>,
     /// Callbacks run, for barrier()
     done:   AtomicU64,
     /// done or gp_seq moved
