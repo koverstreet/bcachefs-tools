@@ -613,7 +613,7 @@ fn may_add(fs: &Fs, sb: &Sb) -> Result<(), BchError> {
         return fs.throw(Errcode::mismatched_block_size);
     }
 
-    if m.bucket_size.get() < fs.sb_lock().sb().btree_node_size() {
+    if m.bucket_size() < u32::from(fs.sb_lock().sb().btree_node_size()) {
         return fs.throw(Errcode::bucket_size_too_small);
     }
 

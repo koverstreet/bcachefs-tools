@@ -914,7 +914,8 @@ impl<S: InPlace> AllocV4<S> {
     /// if it's empty but not free - the sectors taken as an int.
     fn sectors_fragmented(&self, ca: &Dev) -> i64 {
         let d = self.sectors() as i32;
-        let bucket_size = i32::from(ca.mi.bucket_size());
+        // at most BUCKET_SIZE_MAX, so the cast to i32 can't overflow
+        let bucket_size = ca.mi.bucket_size() as i32;
 
         i64::from(if d != 0 {
             (bucket_size - d).max(0)
