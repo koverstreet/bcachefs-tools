@@ -18,6 +18,8 @@ fn http_thread(server: tiny_http::Server) {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
 
+    bcachefs_kernel::os::sched::linux_thread_init();
+
     for mut request in server.incoming_requests() {
         let path = request.url().split_once('/').unwrap().1.to_owned();
 

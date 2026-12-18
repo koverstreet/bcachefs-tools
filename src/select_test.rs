@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 /// @f as a task on the system queue, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(f: F) {
+    bcachefs_kernel::os::sched::linux_thread_init();
     task::spawn((), |_| (Queue::system_dfl(), &TASKS), async move |_: &()| f.await).unwrap();
 }
 

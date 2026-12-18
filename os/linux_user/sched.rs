@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! The scheduler is bcachefs-sched's; here is what of it is the shim's: a
-//! thread's registration with RCU and percpu, and ThreadRef.
+//! thread's registration with RCU and percpu, once however often it's asked -
+//! a thread entering fs code asks first - and ThreadRef. A thread that
+//! registered with RCU is unregistered when it exits, if it didn't say so
+//! first: a thread gone from liburcu's registry with its reader still in it is
+//! what the next grace period reads.
 
 use crate::c;
+use core::cell::RefCell;
 use core::ptr::NonNull;
 
 pub use bcachefs_sched::user::*;
@@ -45,20 +50,33 @@ impl Drop for ThreadRef {
     }
 }
 
-/*
- * A thread - a kthread, fuser's workers, a test harness's - registers with
- * RCU and percpu here.
- */
-pub fn linux_thread_init() {
-    get_current();
+struct Up;
 
-    unsafe {
-        c::rcu_register_thread();
-        super::percpu::thread_init();
+impl Drop for Up {
+    fn drop(&mut self) {
+        unsafe { c::rcu_unregister_thread() };
     }
+}
+
+thread_local! {
+    static UP: RefCell<Option<Up>> = const { RefCell::new(None) };
+}
+
+pub fn linux_thread_init() {
+    UP.with_borrow_mut(|up| {
+        if up.is_none() {
+            get_current();
+            unsafe {
+                c::rcu_register_thread();
+                super::percpu::thread_init();
+            }
+            *up = Some(Up);
+        }
+    });
 }
 
 pub fn linux_thread_exit() {
     ring_drain();
-    unsafe { c::rcu_unregister_thread() };
+    // from another thread-local's drop, UP may be gone already
+    let _ = UP.try_with(|up| up.borrow_mut().take());
 }

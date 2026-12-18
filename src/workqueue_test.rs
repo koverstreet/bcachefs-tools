@@ -34,6 +34,7 @@ use std::time::Duration;
 
 /// @f as a task on @q, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(q: &'static Queue, f: F) {
+    bcachefs_kernel::os::sched::linux_thread_init();
     task::spawn((), |_| (q, &TASKS), async move |_: &()| f.await).unwrap();
 }
 
