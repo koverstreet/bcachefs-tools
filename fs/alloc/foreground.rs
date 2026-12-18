@@ -785,7 +785,7 @@ impl Fs {
         ob.data_type.set(0);
         {
             let mut l = ob.lock.lock();
-            ob.sectors_free.set(ca.mi.bucket_size().into());
+            ob.sectors_free.set(ca.mi.bucket_size());
             ob.counted.set(DataType::free);
             ca.nr_open[DataType::free].fetch_add(1, Relaxed);
             l.published().id.set(OpenBucketId::new()
@@ -1397,7 +1397,7 @@ impl Fs {
 
 impl ToText for OpenBucketRef {
     fn to_text(&self, out: &mut Printbuf) {
-        let bucket_size = u32::from(self.ca().mi.bucket_size());
+        let bucket_size = self.ca().mi.bucket_size();
         write!(out, "{} ref {} ", self.idx().get(), self.pin.load(Relaxed));
         DataType(self.data_type.get().into()).to_text(out);
         let id = self.id();

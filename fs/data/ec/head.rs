@@ -121,7 +121,7 @@ fn disk_label_target(disk_label: u32) -> Target {
 impl Fs {
     /// The most common bucket size among @devs; on a tie, the smaller.
     fn ec_pick_blocksize(&self, devs: &DevsMask, rcu: &ReadGuard) -> u32 {
-        let sizes = || self.devs_rcu_in(devs.iter_ones(), rcu).map(|ca| u32::from(ca.mi.bucket_size()));
+        let sizes = || self.devs_rcu_in(devs.iter_ones(), rcu).map(|ca| ca.mi.bucket_size());
 
         sizes()
             .map(|size| (sizes().filter(|&s| s == size).count(), size))
@@ -144,7 +144,7 @@ impl Fs {
         let blocksize = if blocksize != 0 { blocksize } else { self.ec_pick_blocksize(&devs, &rcu) };
 
         let all = devs;
-        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| u32::from(ca.mi.bucket_size()) != blocksize) {
+        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| ca.mi.bucket_size() != blocksize) {
             devs.set(ca.dev_idx.into(), false);
         }
         (devs, blocksize)
@@ -215,7 +215,7 @@ impl Fs {
             if mi.state == MemberState::rw &&
                mi.durability != 0 &&
                mi.data_allowed.contains(DataType::user.into()) &&
-               u32::from(mi.bucket_size) == blocksize
+               mi.bucket_size == blocksize
             {
                 devs.set(ca.dev_idx.into(), true);
             }

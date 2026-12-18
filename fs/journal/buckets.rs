@@ -531,7 +531,7 @@ fn set_nr_iter(fs: &Fs, ca: &Dev, nr: u32, watermark: Watermark)
 
             let b = ob.id().bucket();
             let marked = trans_mark_metadata_bucket(&trans, ca, b, DataType::journal,
-                                                    ca.mi.bucket_size().into(), UpdateTriggerFlags::TRANSACTIONAL);
+                                                    ca.mi.bucket_size(), UpdateTriggerFlags::TRANSACTIONAL);
             fs.log().err_msg(marked, message!("marking new journal buckets"))?;
 
             let Ok(()) = obs.push_within_capacity(ob) else { unreachable!() };

@@ -53,7 +53,7 @@ impl AllocRequest<'_, '_> {
     fn btree_bitmap_mismatch(&self, ca: &Dev, b: u64) -> bool {
         self.btree_bitmap != AllocBtreeBitmap::any &&
             (self.btree_bitmap == AllocBtreeBitmap::yes) !=
-            ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.bucket_size().into(), false)
+            ca.btree_bitmap_marked_sectors(ca.bucket_to_sector(b), ca.mi.bucket_size(), false)
     }
 
     /// The bucket the next btree bitmap granule past bucket @b starts in -
