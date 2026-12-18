@@ -1,3 +1,8 @@
+//! A bare `reconcile wait` waits on the work that drains on its own: not
+//! pending's, parked till what it waits on changes, nor erasure_code's -
+//! extents waiting for their stripe to fill, which on an idle filesystem it
+//! never does.
+
 use std::io::{IsTerminal, Write as IoWrite};
 use std::time::Duration;
 use std::thread;
@@ -22,8 +27,8 @@ fn all() -> Vec<ReconcileType> {
     ReconcileType::VALUES.to_vec()
 }
 
-fn all_except_pending() -> Vec<ReconcileType> {
-    all().into_iter().filter(|t| *t != ReconcileType::pending).collect()
+fn work_that_drains() -> Vec<ReconcileType> {
+    all().into_iter().filter(|t| ![ReconcileType::pending, ReconcileType::erasure_code].contains(t)).collect()
 }
 
 /// Show status of background reconciliation
@@ -132,7 +137,7 @@ fn cmd_reconcile_status(cli: StatusCli) -> Result<()> {
 fn cmd_reconcile_wait(cli: WaitCli) -> Result<()> {
 
     let (display_types, wait_types) = if cli.types.is_empty() {
-        (all(), all_except_pending())
+        (all(), work_that_drains())
     } else {
         (cli.types.clone(), cli.types)
     };
