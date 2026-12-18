@@ -48,7 +48,7 @@ impl VfsCache for UserVfs {
 
     fn init(new: &mut Self::New, trans: &BtreeTrans<'_>, inum: SubvolInum, bi: &InodeUnpacked,
             subvol: &Subvolume) {
-        *new.as_pin_mut().project().ei_inum = inum;
+        *new.as_pin_mut().project().ei_inum.head_mut() = inum;
         new.init_from(trans, bi, subvol);
     }
 

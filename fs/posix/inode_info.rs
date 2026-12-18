@@ -55,7 +55,7 @@ use crate::data_structures::{array_vec::ArrayVec, enum_set::EnumSet};
 use core::ffi::CStr;
 use core::ops::Deref;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU64, AtomicUsize};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::btree::bkey::pos;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, TransAttempt};
@@ -68,12 +68,13 @@ use crate::posix::quota_format::{QuotaType, QuotaTypes};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::posix::{inode, quota};
+use crate::posix::{inode, inode_cache::Cached, quota};
 use crate::posix::inode_opts::{self, InodeOpt, InodeOptChange};
 use crate::opts::IoOpts;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, TwoStateLock, TwoState, TwoStateGuard};
 use crate::new_lock;
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
+use crate::util::place::PlacedSum;
 use crate::util::projections::Volatile;
 use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use cstruct_macros::{stable_enum, Init, MaybeZeroable, TypeInfo};
@@ -114,7 +115,9 @@ pub struct InodeInfo<V = ThisVfs> {
     #[cfg_attr(not(kernel), init(super::user_vfs::UserVfs::new(fs)))]
     pub v: V,
     /* the inode cache's key: set before it's in, unchanged while it is */
-    pub ei_inum: SubvolInum,
+    #[pin]
+    #[init(SubvolInum::default())]
+    pub ei_inum: PlacedSum<Cached, crate::at!(InodeInfo<V>.ei_inum)>,
 
     #[cfg(kernel)]
     #[pin]
@@ -363,7 +366,7 @@ impl InodeInfo {
         // Do that now so that other threads aren't blocked from pulling it back
         // in, there's no reason for them to be:
         if !delete {
-            fs.inode_cache.remove(self);
+            fs.inode_cache.evict(self);
         }
 
         vfs();
@@ -393,8 +396,16 @@ impl<V: Vfs> InodeInfo<V> {
         self.v.fs()
     }
 
+    pub(crate) fn journal_seq_update(&self, seq: u64) {
+        // The sequence only increases. A stale load can at worst cost
+        // an extra fetch_max when writes complete out of order.
+        if seq > self.ei_journal_seq.load(Ordering::Relaxed) {
+            self.ei_journal_seq.fetch_max(seq, Ordering::Relaxed);
+        }
+    }
+
     pub fn inum(&self) -> SubvolInum {
-        self.ei_inum
+        *self.ei_inum
     }
 
     /// A copy of ei_inode.

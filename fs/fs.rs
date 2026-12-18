@@ -456,7 +456,7 @@ pub struct Fs {
     #[init(FdmHash::init())]
     pub fdm_table: FdmHash,
     #[pin]
-    #[init(InodeCache::default())]
+    #[init(InodeCache::new())]
     pub(crate) inode_cache: InodeCache,
 
     /// The in-memory quotas: quota.rs's alone.

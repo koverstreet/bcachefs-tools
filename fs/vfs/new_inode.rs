@@ -117,7 +117,7 @@ impl VfsCache for VfsInode<Fs, Live> {
         let block_bytes = new.fs().block_bytes();
 
         new.v.set_ino(inum.inum);
-        new.ei_inum = inum;
+        *new.ei_inum = inum;
         new.init_from(trans, bi, subvol);
 
         new.v.set_blocks(bi.bi_sectors);

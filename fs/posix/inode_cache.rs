@@ -12,47 +12,104 @@
 //! the inode's i_lock, so it needs nothing else to know. One that finds an
 //! inode the VFS is freeing - evict's to remove, which the VFS calls with
 //! I_FREEING set - waits for it to go.
+//!
+//! fsync flushes the journal to an inode's ei_journal_seq, which an inode
+//! leaving the cache would lose: one evicted with it unflushed leaves an
+//! Evicted in its place, holding it, which the inode made next for it starts
+//! from. The table's entries are the SumHead both have - places!() - and a
+//! lookup sees no inode at an Evicted. The table owns its Evicted:
+//! whoever takes one out frees it. Each is recorded in a fifo as it's made,
+//! so the fifo's in roughly seq order: an eviction frees the Evicted whose
+//! records the journal has flushed past, from the oldest, and if there are
+//! still more than there are inodes, kicks the journal to flush the rest.
 
 use crate::btree::iter::TransAttempt;
 use crate::snapshots::{subvolume::SubvolInum, snapshot, subvolume};
 use crate::data_structures::cuckoo::{Cuckoo, CuckooMultimap, Entry};
+use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::errcode::{Errcode, BchError};
 use crate::format::Bpos;
 use crate::fs::{Fs, FsFlag};
-use crate::locking::MemallocFlags;
-use crate::util::{alloc::Vec, rcu::read_lock, siphash::SipHash13Key, Printbuf, ToText};
+use crate::locking::{Locked, MemallocFlags, Mutex};
+use crate::util::{alloc::Vec, maybe_rcu_alloc::MaybeRcuAlloc, place::{PlacedSum, SumHead},
+                  rcu::{read_lock, RcuMember, ReadGuard}, siphash::SipHash13Key, Printbuf, ToText};
 use crate::util::refcount::TryRefcount;
 use crate::util::{futex::EventCount, sleep::Sleep};
 use crate::os::kernel::HZ;
 use crate::prt;
 use core::ptr::NonNull;
+use core::pin::Pin;
+use core::sync::atomic::Ordering::Relaxed;
+use cstruct_macros::Init;
+use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
-use super::inode_info::{InodeInfo, InodeRef, ThisVfs, VfsCache};
+use super::inode_info::{InodeInfo, InodeRef, ThisVfs, Vfs, VfsCache};
 
 type NewInode = <ThisVfs as VfsCache>::New;
 
-/// An inode as the cache keys it: by its subvol_inum, set before it's in and
-/// unchanged while it is.
-#[repr(transparent)]
-pub struct Cached(InodeInfo);
+crate::places!(pub Cached: SubvolInum => CachedTyped {
+    Inode(InodeInfo<V>.ei_inum) = 0,
+    Evicted(Evicted.inum) = 1,
+});
 
-impl Cached {
-    fn of(inode: &InodeInfo) -> NonNull<Cached> {
-        NonNull::from(inode).cast()
-    }
+type Head = SumHead<Cached>;
+
+#[pin_data]
+#[derive(Init)]
+#[init_args(inum: SubvolInum, seq: u64)]
+pub struct Evicted {
+    #[pin]
+    #[init(inum)]
+    inum:        PlacedSum<Cached, crate::at!(Evicted.inum)>,
+    #[init(seq)]
+    journal_seq: u64,
+    #[init(RcuMember::default())]
+    _rcu:        RcuMember,
 }
 
-crate::keyed_by!(Cached, |e| &e.0.ei_inum => SubvolInum);
+fn head(inode: &InodeInfo) -> NonNull<Head> {
+    NonNull::from(inode.ei_inum.sum())
+}
 
-#[derive(Default)]
+#[derive(Clone, Copy)]
+struct EvictedAt {
+    inum: SubvolInum,
+    seq:  u64,
+}
+
+const EVICTED_MIN: usize = 4096;
+
+#[pin_data(PinnedDrop)]
 pub struct InodeCache {
-    inodes:  Cuckoo<Entry<Cached>, SipHash13Key, 3>,
+    inodes:  Cuckoo<Entry<Head>, SipHash13Key, 3>,
     /// Inode number -> subvolumes holding it
     by_inum: CuckooMultimap<u64, u32, 2, SipHash13Key, 3>,
     removed: EventCount,
+    #[pin]
+    evicted: Locked<Mutex, Fifo<EvictedAt>>,
+}
+
+#[pinned_drop]
+impl PinnedDrop for InodeCache {
+    fn drop(self: Pin<&mut Self>) {
+        self.evicted_trim(&mut self.evicted.lock(), u64::MAX);
+    }
 }
 
 impl InodeCache {
+    pub fn new() -> impl PinInit<Self> {
+        pin_init!(Self {
+            inodes:  Default::default(),
+            by_inum: Default::default(),
+            removed: Default::default(),
+            evicted <- crate::new_lock!(Fifo::new(), "InodeCache::evicted"),
+        })
+    }
+
+    fn get<'g>(&self, inum: &SubvolInum, g: &'g ReadGuard) -> Option<CachedTyped<'g>> {
+        self.inodes.get_entry(inum, g).map(Head::typed)
+    }
+
     /// @inum's, if it's in: referenced. One being freed is waited for - up to
     /// ten seconds, then looked up again - unlocking @t, if there's one: a
     /// restart, then.
@@ -62,8 +119,7 @@ impl InodeCache {
         loop {
             let freeing = {
                 let g = read_lock();
-                let Some(cached) = self.inodes.get_entry(&inum, &g) else { return Ok(None) };
-                let inode = &cached.0;
+                let Some(CachedTyped::Inode(inode)) = self.get(&inum, &g) else { return Ok(None) };
                 if let Some(r) = inode.tryget() {
                     return Ok(Some(r));
                 }
@@ -76,7 +132,7 @@ impl InodeCache {
                 let seen = self.removed.snapshot();
                 let still = {
                     let g = read_lock();
-                    self.inodes.get_entry(&inum, &g).is_some_and(|c| NonNull::from(&c.0) == freeing)
+                    matches!(self.get(&inum, &g), Some(CachedTyped::Inode(i)) if NonNull::from(i) == freeing)
                 };
                 if still {
                     let _ = self.removed.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(10 * HZ as usize));
@@ -115,7 +171,7 @@ impl InodeCache {
     {
         // under the caller's btree locks, often: reclaim mustn't recurse into them
         let _noio = MemallocFlags::noio();
-        let inum = inode.ei_inum;
+        let inum = *inode.ei_inum;
 
         if nofail {
             let (i, subvol) = holder(inum);
@@ -125,13 +181,14 @@ impl InodeCache {
         }
 
         // in the cache, it's published: lookups find it
-        let published = ThisVfs::publish(inode, |inode, p| loop {
+        let published = ThisVfs::publish(inode, |inode, _| loop {
             // SAFETY: freed a grace period after it's out, as the VFS frees
             // inodes, by RCU; its key set
-            let e = unsafe { Entry::new(p.cast::<Cached>()) };
+            let e = unsafe { Entry::new(NonNull::from(inode.ei_inum.sum())) };
             let inserted = if nofail { Ok(self.inodes.insert_new_nofail(e)) } else { self.inodes.insert_new(e) };
             match inserted {
                 Ok(Ok(())) => break Ok(()),
+                Ok(Err(_)) if self.replace_evicted(inode, e) => break Ok(()),
                 // another's in first: it, if it's still there
                 Ok(Err(_)) => match self.find(t, inum).transpose() {
                     Some(old) => break Err(old),
@@ -140,32 +197,106 @@ impl InodeCache {
                 Err(_) => break Err(Err(inode.fs().err(Errcode::ENOMEM_inode_cache_insert))),
             }
         });
-        let inode = published.or_else(|ret| {
+        published.or_else(|ret| {
             self.remove_holder(inum);
             ret
-        })?;
+        })
+    }
 
-        // Another instance can be written and evicted between init and
-        // insertion. Sample after publication and preserve any newer write.
-        inode.journal_seq_update(inode.fs().journal_cur_seq());
-        Ok(inode)
+    /// @entry, @inode's, in place of the Evicted its key has, if it has one -
+    /// its seq @inode's first: whether it was.
+    fn replace_evicted<V: Vfs>(&self, inode: &InodeInfo<V>, entry: Entry<Head>) -> bool {
+        let g = read_lock();
+        let Some(CachedTyped::Evicted(e)) = self.get(&inode.ei_inum, &g) else { return false };
+        inode.journal_seq_update(e.journal_seq);
+        let replaced = self.inodes.replace_entry(&*inode.ei_inum, NonNull::from(e.inum.sum()), entry);
+        if replaced {
+            self.evicted_free(e);
+        }
+        replaced
     }
 
     /// @f of @inum's inode, if it's in - one being freed too: no reference
     /// taken, and nothing waited for.
     pub fn with_cached<R>(&self, inum: SubvolInum, f: impl FnOnce(&InodeInfo) -> R) -> Option<R> {
         let g = read_lock();
-        self.inodes.get_entry(&inum, &g).map(|c| f(&c.0))
+        match self.get(&inum, &g) {
+            Some(CachedTyped::Inode(i)) => Some(f(i)),
+            _ => None,
+        }
     }
 
     /// @inode out, if it's in - and lookups waiting for it to go woken.
     pub fn remove(&self, inode: &InodeInfo) {
-        if !self.inodes.remove_entry(&inode.ei_inum, Cached::of(inode)) {
+        if self.inodes.remove_entry(&*inode.ei_inum, head(inode)) {
+            self.removed(inode);
+        }
+    }
+
+    /// remove(), but an inode whose journal_seq is unflushed leaves an Evicted
+    /// with it.
+    pub fn evict(&self, inode: &InodeInfo) {
+        let fs = inode.fs();
+        let seq = inode.ei_journal_seq.load(Relaxed);
+        if seq <= fs.journal.lock.flushed_seq_ondisk.get() || fs.opts.journal_flush_disabled.get() {
+            return self.remove(inode);
+        }
+
+        let inum = *inode.ei_inum;
+        let e = MaybeRcuAlloc::<Evicted>::new_nofail(Evicted::init(inum, seq)).expect("an Evicted, allocated nofail");
+        // SAFETY: freed a grace period after it's out, by evicted_free()
+        let entry = unsafe { Entry::new(NonNull::from(e.inum.sum())) };
+        if !self.inodes.replace_entry(&inum, head(inode), entry) {
             return;
         }
-        self.remove_holder(inode.ei_inum);
+        let _ = e.into_raw();
+        self.removed(inode);
+
+        let over = {
+            // eviction runs from the inode shrinker: reclaim under this lock
+            // mustn't recurse into it
+            let _noio = MemallocFlags::noio();
+            let mut evicted = self.evicted.lock();
+            evicted.reserve_nofail(1);
+            let _ = evicted.push_back(EvictedAt { inum, seq });
+            self.evicted_trim(&mut evicted, fs.journal.lock.flushed_seq_ondisk.get());
+
+            let nr = evicted.len();
+            nr > EVICTED_MIN.max(self.inodes.len().saturating_sub(nr))
+        };
+        if over && (fs.journal.flushing_seq.load(Relaxed) as u64) < seq {
+            fs.journal.flush_async();
+        }
+    }
+
+    fn removed(&self, inode: &InodeInfo) {
+        self.remove_holder(*inode.ei_inum);
         ThisVfs::uncached(inode);
         self.removed.wake();
+    }
+
+    /// The records from the oldest on that the journal has flushed past
+    /// @flushed, out - and their Evicted, if they're still in: a later one
+    /// for the same inode has a record of its own.
+    fn evicted_trim(&self, evicted: &mut Fifo<EvictedAt>, flushed: u64) {
+        while let Some(at) = evicted.peek_front().filter(|at| at.seq <= flushed).copied() {
+            evicted.pop_front();
+
+            let g = read_lock();
+            if let Some(CachedTyped::Evicted(e)) = self.get(&at.inum, &g)
+                && e.journal_seq <= flushed
+                && self.inodes.remove_entry(&at.inum, NonNull::from(e.inum.sum()))
+            {
+                self.evicted_free(e);
+            }
+        }
+    }
+
+    /// @e, taken out of the table by the caller, freed - a grace period on.
+    fn evicted_free(&self, e: &Evicted) {
+        // SAFETY: the table's, from evict()'s into_raw(), which the caller
+        // took out: once
+        drop(unsafe { MaybeRcuAlloc::<Evicted>::from_raw(NonNull::from(e)) });
     }
 
     /// @inum held, for or_descendents_is_open(), until the guard's dropped.
@@ -215,6 +346,7 @@ impl ToText for InodeCache {
         self.inodes.to_text(&mut out.indent(2));
         prt!(out, "by inode number:\n");
         self.by_inum.to_text(&mut out.indent(2));
+        prt!(out, "evicted, journal seq unflushed:\t{}\n", self.evicted.lock().len());
     }
 }
 
