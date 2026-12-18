@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! An eventcount: a counter every wake bumps, for a wait on a condition over
-//! state that isn't a futex word - on the futex crate's futex, bcachefs-futex,
-//! which this module re-exports.
+//! state that isn't a futex word, its waiters on a list. And the futex crate's
+//! futex, bcachefs-futex, which this module re-exports.
 
 use core::pin::{pin, Pin};
-use core::ptr;
-use core::sync::atomic::{fence, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 use crate::os::kernel::jiffies;
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
@@ -16,16 +15,16 @@ use pin_init::{stack_pin_init, Zeroable};
 
 pub use bcachefs_futex::{futex_wait, futex_wake, FutexWord};
 
-/// wait_event(), on a futex: for a condition over state that isn't a futex
-/// word. Every change to the state is followed by a wake(), which bumps the
-/// count; a waiter reads the count before checking its condition, so a
-/// change after the check leaves the count moved and the wait returns. A
-/// task's wait is on a list of its own: a task can't sleep on a futex.
+/// wait_event(): for a condition over state that isn't a futex word. Every
+/// change to the state is followed by a wake(), which bumps the count; a
+/// waiter reads the count before checking its condition, so a change after
+/// the check leaves the count moved and the wait returns. Waiters, threads
+/// and tasks both, are on its list.
 ///
-/// The count's low bit is that someone's waiting, on the futex or the list:
-/// set by a waiter that's seen no wake since its snapshot, and cleared by
-/// the wake() that wakes them. A wake() with no one waiting is the count's
-/// bump alone - no futex's wake to look up, and no list to look at.
+/// The count's low bit is that someone's waiting: set by a waiter that's
+/// seen no wake since its snapshot, and cleared by the wake() that wakes
+/// them. A wake() with no one waiting is the count's bump alone - no list to
+/// look at.
 pub struct EventCount {
     count:   AtomicU32,
     waiters: WaitLlist,
@@ -67,7 +66,10 @@ impl EventCount {
     pub fn wait<E: SleepEnd>(&self, seen: u32, how: Sleep<E>) -> Result<(), E> {
         let start = jiffies();
         while self.waiting(seen) {
-            futex_wait(&self.count, seen | WAITING, how.since(start))?;
+            let mut slot = pin!(None);
+            let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Sync::current(),
+                                                   || !self.waiting(seen));
+            wait.sleep_until_done(how.since(start))?;
         }
         Ok(())
     }
@@ -141,7 +143,6 @@ impl EventCount {
         // that, the list's wake() acquires, by its fence
         if self.count.fetch_add(WAKE, Ordering::Release) & WAITING != 0 {
             self.count.fetch_and(!WAITING, Ordering::Relaxed);
-            futex_wake(ptr::from_ref(&self.count), usize::MAX);
             self.waiters.wake();
         }
     }
@@ -150,16 +151,16 @@ impl EventCount {
 /// An EventCount for a wait that's rare: its wake() with no one waiting is
 /// a fence and a load, and writes nothing. An EventCount's wake() bumps the
 /// count every time, as a waiter between its snapshot and its sleep isn't
-/// on the waitlist yet; here a waiter is counted before it snapshots, so a
-/// wake that sees none can skip the bump - the waiter pays, not the waker.
+/// on the waitlist yet; here a waiter is on the list before it checks its
+/// condition, so a wake that finds the list empty has no one to wake - the
+/// waiter pays, not the waker.
 pub struct RareWaitEventCount {
-    count:   AtomicU32,
-    waiters: AtomicU32,
+    waiters: WaitLlist,
 }
 
 impl RareWaitEventCount {
     pub const fn new() -> Self {
-        Self { count: AtomicU32::new(0), waiters: AtomicU32::new(0) }
+        Self { waiters: WaitLlist::new() }
     }
 
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
@@ -168,35 +169,26 @@ impl RareWaitEventCount {
                                              mut cond: impl FnMut() -> Option<T>)
         -> Result<T, E>
     {
-        if let Some(v) = cond() {
-            return Ok(v);
-        }
-
-        self.waiters.fetch_add(1, Ordering::Relaxed);
-        // counted before the condition's read again: pairs with wake()'s
-        fence(Ordering::SeqCst);
-
         let start = jiffies();
-        let ret = loop {
-            let seen = self.count.load(Ordering::Acquire);
+        loop {
             if let Some(v) = cond() {
-                break Ok(v);
+                return Ok(v);
             }
-            if let Err(e) = futex_wait(&self.count, seen, how.since(start)) {
-                break Err(e);
+
+            let mut v = None;
+            let mut slot = pin!(None);
+            let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Sync::current(), || {
+                v = cond();
+                v.is_some()
+            });
+            if let Some(v) = v {
+                return Ok(v);
             }
-        };
-        self.waiters.fetch_sub(1, Ordering::Relaxed);
-        ret
+            wait.sleep_until_done(how.since(start))?;
+        }
     }
 
     pub fn wake(&self) {
-        // the condition's change before the waiters' read: pairs with
-        // wait_until()'s
-        fence(Ordering::SeqCst);
-        if self.waiters.load(Ordering::Relaxed) != 0 {
-            self.count.fetch_add(1, Ordering::Release);
-            futex_wake(ptr::from_ref(&self.count), usize::MAX);
-        }
+        self.waiters.wake();
     }
 }

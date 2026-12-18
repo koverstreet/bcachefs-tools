@@ -434,11 +434,14 @@ pub struct Dev {
     #[pin]
     #[init(new_lock!(Vec::new()))]
     pub(crate) discard_fast: Locked<Mutex, Vec<u64>>,
-    /// Discards in flight on it, by every worker: a futex word, a worker at
-    /// the limit sleeping on it.
+    /// Discards in flight on it, by every worker: one done wakes
+    /// discard_slot_freed, a worker at the limit waiting on it.
     #[pin]
     #[init(core::sync::atomic::AtomicU8::new(0))]
     pub(crate) discards_in_flight: core::sync::atomic::AtomicU8,
+    #[pin]
+    #[init(crate::util::futex::EventCount::new())]
+    pub(crate) discard_slot_freed: crate::util::futex::EventCount,
     /// c->devs[]'s RCU readers may still have it, and take its io refs, which
     /// its drop exits: dropped a grace period on, in process context.
     #[pin]

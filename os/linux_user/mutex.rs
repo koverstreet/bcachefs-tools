@@ -1,34 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Mutex, for userspace: parking_lot's - one byte, so an unlocked one may be
-//! moved, where a copy of a pthread mutex isn't one.
+//! Mutex, for userspace: the kernel's shape - a lock word, and a list of
+//! waiters, each in its waiter's memory, the oldest woken by the unlock. A
+//! woken waiter tries again, and goes back on if someone took it first.
 
 use crate::locking::{RawLock, RawLockBase, RawNestedLock, RawTryLock};
 use crate::os::lockdep::LockClass;
+use crate::util::sleep::Sleep;
+use crate::util::task::{waiter, WaitList, WaitSync, WaitlistCompletion};
 use core::convert::Infallible;
 use core::ffi::CStr;
-use parking_lot::lock_api::RawMutex as _;
+use core::pin::pin;
+use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
 
-#[repr(transparent)]
-pub struct Mutex(parking_lot::RawMutex);
+pub struct Mutex {
+    locked:  AtomicBool,
+    waiters: WaitList<()>,
+}
 
 impl RawLockBase for Mutex {
     type GuardState = ();
     type InitError = Infallible;
 
-    unsafe fn init(l: *mut Self, _name: &'static CStr, _key: LockClass) -> Result<(), Infallible> {
-        unsafe { l.write(Mutex(parking_lot::RawMutex::INIT)) };
+    unsafe fn init(l: *mut Self, name: &'static CStr, key: LockClass) -> Result<(), Infallible> {
+        unsafe {
+            l.write_bytes(0, 1);
+            (*l).waiters.init_zeroed(name, key);
+        }
         Ok(())
     }
 }
 
 impl RawLock for Mutex {
     fn lock(&self) {
-        self.0.lock()
+        while self.try_lock().is_none() {
+            let mut slot = pin!(None);
+            let w = WaitlistCompletion::waiter(slot.as_mut(), &self.waiters, (), waiter::Sync::current(),
+                                               || !self.locked.load(Relaxed));
+            w.completion().wait_sync(Sleep::UNINTERRUPTIBLE);
+        }
     }
 
     unsafe fn unlock(&self, _: ()) {
-        unsafe { self.0.unlock() }
+        self.locked.store(false, Release);
+        self.waiters.wake(1, |_| true);
     }
 
     fn assert_held(&self) {}
@@ -36,7 +51,7 @@ impl RawLock for Mutex {
 
 impl RawTryLock for Mutex {
     fn try_lock(&self) -> Option<()> {
-        self.0.try_lock().then_some(())
+        self.locked.compare_exchange(false, true, Acquire, Relaxed).is_ok().then_some(())
     }
 }
 

@@ -20,7 +20,8 @@ use core::sync::atomic::{fence, Ordering};
 use crate::data_structures::llist::{Llist, LlistNode, LlistOwned};
 use crate::llist;
 use crate::os::percpu::IrqGuard;
-use crate::util::task::{Complete, Completion, Done, Waiter};
+use crate::util::sleep::{Sleep, SleepEnd};
+use crate::util::task::{waiter, Complete, Completion, Done, Waiter};
 
 /* What the list sees of a WaitLlistCompletion, whatever its completion */
 #[repr(C)]
@@ -135,6 +136,14 @@ impl<'a, W: Waiter> WaitLlistCompletion<'a, Done<W>> {
 
     pub fn completion(&self) -> Completion<'_, W> {
         Completion::owed(&self.done)
+    }
+}
+
+impl<'a> WaitLlistCompletion<'a, Done<waiter::Sync>> {
+    /// Slept on, as @how says, till it's completed: ended early, it's still
+    /// on, and its drop cancels it.
+    pub fn sleep_until_done<E: SleepEnd>(&self, how: Sleep<E>) -> Result<(), E> {
+        self.done.sleep_until_done(how)
     }
 }
 

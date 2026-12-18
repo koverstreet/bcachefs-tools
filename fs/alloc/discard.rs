@@ -78,7 +78,6 @@ use crate::os::workqueue::ReffedWork;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::util::alloc::Vec;
 use crate::util::atomic::try_update;
-use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::gather::{Gather, GatherRef, Scope};
 use crate::util::place::Contained;
 use crate::util::rcu::read_lock;
@@ -348,19 +347,19 @@ impl Dev {
     fn discard_slot_put(&self) {
         let n = self.discards_in_flight.fetch_sub(1, Ordering::Release);
         assert!(n != 0, "discards in flight on {} gone below zero", self.name().to_str().unwrap_or("?"));
-        futex_wake(core::ptr::from_ref(&self.discards_in_flight), usize::MAX);
+        self.discard_slot_freed.wake();
     }
 
     /// Sleep until there's room for a discard - the transaction's locks
     /// dropped: what's waited for is IO.
     fn discard_slot_wait(&self, trans: &BtreeTrans<'_>, fastpath: bool) {
         loop {
-            let n = self.discards_in_flight.load(Ordering::Acquire);
-            if n < dev_in_flight_max(fastpath) {
+            let seen = self.discard_slot_freed.snapshot();
+            if self.discards_in_flight.load(Ordering::Acquire) < dev_in_flight_max(fastpath) {
                 return;
             }
             trans.unlock_long();
-            let Ok(()) = futex_wait(&self.discards_in_flight, n, Sleep::IDLE);
+            let Ok(()) = self.discard_slot_freed.wait(seen, Sleep::IDLE);
         }
     }
 }

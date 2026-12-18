@@ -89,8 +89,6 @@ poly1305 = { version = "0.9", features = ["zeroize"] }
 sha2     = { version = "0.11", default-features = false }
 # data/checksum.rs's derive_passphrase().
 scrypt   = { version = "0.12", default-features = false }
-# os/linux_user's Mutex, RwSem and PercpuRwSem.
-parking_lot = "0.12"
 owo-colors = "4"
 log      = { version = "0.4", features = ["std"] }
 zeroize  = { version = "1", optional = true, features = ["std", "zeroize_derive"] }

@@ -21,7 +21,7 @@ use crate::os::module::Quiesced;
 use crate::os::workqueue::{Queue, RawWork, Workqueue, WqFlags};
 use crate::util::alloc::{flags, init_at, kvfree_rcu, stateless, with_alloc_layout, Alloc,
     AllocError, AllocGfp, AllocTag, Flags, Global};
-use crate::util::futex::{futex_wait, futex_wake};
+use crate::util::futex::EventCount;
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, FreeAnytime, HasRcuHead, HeadKind,
     NothingToDetach, RcuHead, RcuOwned, RcuWorkHead};
 use crate::util::sleep::Sleep;
@@ -473,9 +473,10 @@ impl<T: ?Sized> NotDroppedAtFree<T> {
     const ERR: () = panic!("dropped once readers are past it - not DropAnytime: what frees it can't drop it first");
 }
 
-/// RcuDropWorkMembers whose drop is still to come - the word their last write
-/// goes to, so barrier() waits on it.
+/// RcuDropWorkMembers whose drop is still to come: the last to go wakes
+/// PENDING_DRAINED, which barrier() waits on.
 static PENDING: AtomicU32 = AtomicU32::new(0);
+static PENDING_DRAINED: EventCount = EventCount::new();
 
 /// From module init to exit.
 static FREE_WQ: AtomicPtr<c::workqueue_struct> = AtomicPtr::new(core::ptr::null_mut());
@@ -561,7 +562,7 @@ where
     unsafe { Freeing::<T, RcuWorkHead, A, R>::from_head(NonNull::new_unchecked(work.cast())) }.drop_free();
 
     if PENDING.fetch_sub(1, Release) == 1 {
-        futex_wake(core::ptr::from_ref(&PENDING), usize::MAX);
+        PENDING_DRAINED.wake();
     }
 }
 
@@ -569,11 +570,5 @@ where
 pub fn barrier() {
     GraceDomain::RCU.barrier();
 
-    loop {
-        let n = PENDING.load(Acquire);
-        if n == 0 {
-            return;
-        }
-        let Ok(()) = futex_wait(&PENDING, n, Sleep::UNINTERRUPTIBLE);
-    }
+    let Ok(()) = PENDING_DRAINED.wait_until(Sleep::UNINTERRUPTIBLE, || (PENDING.load(Acquire) == 0).then_some(()));
 }
