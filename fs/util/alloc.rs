@@ -406,6 +406,13 @@ impl<U, A: Alloc> Box<[U], A> {
         Ok(Box { ptr: NonNull::slice_from_raw_parts(mem.cast(), len), given: mem.len(), alloc })
     }
 
+    /// # Safety
+    /// @p is @given bytes from @alloc, @len Us of them valid, and nothing else
+    /// owns it.
+    pub unsafe fn from_raw_slice_in(p: NonNull<U>, len: usize, given: usize, alloc: A) -> Self {
+        Box { ptr: NonNull::slice_from_raw_parts(p, len), given, alloc }
+    }
+
     /// The same allocation, as a T - a DST over these Us - by @cast of its
     /// pointer, which keeps its metadata.
     ///

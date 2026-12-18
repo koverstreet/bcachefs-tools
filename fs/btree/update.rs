@@ -374,7 +374,7 @@ impl<T: ?Sized> BtreeTransSubbuf<T> {
     /// call.
     #[inline]
     pub fn with<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&List<T, Validated>) -> R) -> R {
-        let p = trans.mem_with(|m| m.range(usize::from(self.base), usize::from(self.u64s)));
+        let p = trans.mem_range(usize::from(self.base), usize::from(self.u64s));
         // SAFETY: its u64s, in the transaction's memory, written only whole
         // entries
         f(unsafe { List::from_words(p.as_ref()) })
@@ -382,7 +382,7 @@ impl<T: ?Sized> BtreeTransSubbuf<T> {
 
     #[inline]
     fn with_mut<R>(self, trans: &BtreeTrans<'_>, f: impl FnOnce(&mut List<T, Validated, Exact, &mut [u64]>) -> R) -> R {
-        let mut p = trans.mem_with(|m| m.range(usize::from(self.base), usize::from(self.u64s)));
+        let mut p = trans.mem_range(usize::from(self.base), usize::from(self.u64s));
         // SAFETY: as with()'s
         f(&mut unsafe { List::from_storage_unchecked(p.as_mut()) })
     }
@@ -472,7 +472,7 @@ impl TransAttempt<'_> {
             cell.set(BtreeTransSubbuf { u64s: buf.u64s + u64s as u16, ..buf });
         }
         let buf = cell.get();
-        let mut p = self.trans().mem_with(|m| m.range(usize::from(buf.base + buf.u64s) - u64s, u64s));
+        let mut p = self.trans().mem_range(usize::from(buf.base + buf.u64s) - u64s, u64s);
         Ok(f(unsafe { p.as_mut() }))
     }
 
@@ -494,12 +494,9 @@ impl TransAttempt<'_> {
                 "transaction sub-buffer of {new_top} u64s: past a u16 of them");
         let new_size = if new_top > usize::from(b.size) { new_top.next_power_of_two() } else { usize::from(b.size) };
 
-        let n = TransBox::leak(self.alloc_slice::<u64>(new_size)?).as_ptr().addr();
-        let base = self.trans().mem_with(|m| {
-            let base = (n - m.buf.as_ptr().addr()) / size_of::<u64>();
-            m.buf.copy_within(usize::from(b.base)..usize::from(b.base + b.u64s), base);
-            base
-        });
+        let new = TransBox::leak(self.alloc_slice::<u64>(new_size)?);
+        b.with(self.trans(), |old| new[..old.as_u64s().len()].copy_from_slice(old.as_u64s()));
+        let base = self.trans().mem_offset(new.as_ptr());
         assert!(base <= u16::MAX as usize, "transaction sub-buffer at u64 {base}: past a u16 of them");
 
         buf.set(BtreeTransSubbuf { base: base as u16, u64s: new_top as u16, size: new_size as u16, ..b });
@@ -508,9 +505,8 @@ impl TransAttempt<'_> {
 
     fn subbuf_remove<T: ?Sized>(&self, cell: &Cell<BtreeTransSubbuf<T>>, range: Range<usize>) {
         let (b, len) = (cell.get(), range.len());
-        self.trans().mem_with(|m| {
-            m.buf[usize::from(b.base)..usize::from(b.base + b.u64s)].copy_within(range.end.., range.start)
-        });
+        let mut s = self.trans().mem_range(usize::from(b.base), usize::from(b.u64s));
+        unsafe { s.as_mut() }.copy_within(range.end.., range.start);
         cell.set(BtreeTransSubbuf { u64s: b.u64s - len as u16, ..b });
     }
 

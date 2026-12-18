@@ -7,7 +7,7 @@
 use core::alloc::Layout;
 use core::convert::Infallible;
 use core::cell::Cell;
-use core::mem::offset_of;
+use core::mem::{offset_of, MaybeUninit};
 use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -36,7 +36,7 @@ use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::types::bits_to_longs;
-use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Global, Vec};
+use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Box, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
@@ -64,12 +64,12 @@ pub struct TransKmallocTrace {
     pub stack: [usize; 12],
 }
 
-/// The transaction's memory: a vector of u64s, bump-allocated from - what it
-/// hands out is in use, by reference - and cleared on every begin; so it's
-/// reallocated only by begin, when nothing it handed out is used again.
-#[derive(MaybeZeroable, Default)]
+/// The transaction's memory: a buffer each attempt bump-allocates from, from
+/// its start - what it hands out is in use, by reference - so it's replaced
+/// only by begin, when nothing it handed out is used again.
+#[derive(Default)]
 pub struct TransMem {
-    pub(crate) buf:                    Vec<u64, Global, u32>,
+    pub(crate) buf:                    Option<Box<[MaybeUninit<u64>]>>,
     /* bytes: what the next begin grows it to, restarted for room */
     pub(crate) realloc_bytes_required: u32,
     /* a mempool element: the pool's to have back */
@@ -145,7 +145,7 @@ pub struct BtreeTrans<'f> {
     pub paths: Cell<*mut BtreePath>,
 
     /* bump allocator, invalidated on transaction restart */
-    pub mem: Cell<TransMem>,
+    pub mem: RefCell<TransMem>,
 
     pub nr_sorted: Cell<PathIdx>,
     pub nr_paths: Cell<PathIdx>,
@@ -159,6 +159,10 @@ pub struct BtreeTrans<'f> {
     /* Rust's: the current attempt's restart_count, as it began - or as
      * restarts_handled() took it */
     pub(in crate::btree) attempt_restart_count: Cell<u32>,
+    /* Rust's: the current attempt's memory - mem's buffer, as its begin set
+     * it - and how much of it the attempt has handed out */
+    attempt_mem:     Cell<*mut [MaybeUninit<u64>]>,
+    attempt_mem_top: Cell<u32>,
     #[cfg(CONFIG_BCACHEFS_INJECT_TRANSACTION_RESTARTS)]
     pub restart_count_this_trans: Cell<u32>,
     /*
@@ -451,8 +455,10 @@ impl<'f> BtreeTrans<'f> {
     /// again: the new restart count. Inlined, so that last_begin_ip is the
     /// caller's address. Beginning is trans_attempt.rs's, which holds the key.
     #[inline(always)]
-    pub(in crate::btree) fn begin_raw(&self, paths: &mut Paths<'_>, _: AttemptKey) -> u32 {
-        self.begin_from(paths, crate::ret_ip!())
+    pub(in crate::btree) fn begin_raw(&self, paths: &mut Paths<'_>, key: AttemptKey) -> u32 {
+        let restart_count = self.begin_from(paths, crate::ret_ip!());
+        self.mem_attempt_begin(key);
+        restart_count
     }
 
     /// The key updates queued, without the path table borrowed: Paths::updates()
@@ -676,7 +682,11 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
     if let Some(trans) = NonNull::new(cached) {
         /* not ->c: it stays on the list, where walkers read it */
         let start = offset_of!(BtreeTrans<'_>, paths);
-        unsafe { trans.cast::<u8>().add(start).write_bytes(0, offset_of!(BtreeTrans<'_>, list) - start) };
+        let p = trans.as_ptr().cast::<BtreeTrans<'_>>();
+        unsafe {
+            p.cast::<u8>().add(start).write_bytes(0, offset_of!(BtreeTrans<'_>, list) - start);
+            (&raw mut (*p).mem).write(RefCell::new(TransMem::default()));
+        }
         return trans.cast();
     }
 
@@ -692,6 +702,7 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
             |at| Placed::new::<Infallible, Infallible>(at, ::pin_init::zeroed::<SixLockWaiter>())),
             &raw mut (*p).locking_wait);
         (&raw mut (*p).c).write(c);
+        (&raw mut (*p).mem).write(RefCell::new(TransMem::default()));
         // stopped, as an exited one's is: on the list from here, it's got
         // from walkers only once it's begun
         (&raw mut (*p).ref_).write(AtomicRef::new(()));
@@ -908,7 +919,7 @@ impl Drop for TransGuard<'_> {
 
         trans_paths_exit(t);
 
-        t.mem.take().free(&c.btree.trans.malloc_pool);
+        t.mem_with(core::mem::take).free(&c.btree.trans.malloc_pool);
 
         let trans = self.trans.as_ptr();
 
@@ -964,8 +975,8 @@ unsafe impl Allocator for TransAlloc<'_, '_> {
         if crate::debug::params::trans_kmalloc_trace() {
             self.0.kmalloc_trace_add(u64s);
         }
-        let p = self.0.mem_with(|m| m.alloc(u64s)).ok_or(AllocError)?;
-        Ok(NonNull::slice_from_raw_parts(p.cast(), u64s * size_of::<u64>()))
+        let p = self.0.mem_alloc(u64s).ok_or(AllocError)?;
+        Ok(NonNull::slice_from_raw_parts(p.cast(), layout.size()))
     }
 
     fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
@@ -980,59 +991,97 @@ unsafe impl Alloc for TransAlloc<'_, '_> {
 }
 
 impl TransMem {
-    /// @u64s zeroed, off the top - None if they don't fit: it's never
-    /// reallocated here, what it's handed out being in use.
-    pub(crate) fn alloc(&mut self, u64s: usize) -> Option<NonNull<u64>> {
-        self.buf.extend_zeroed_within_capacity(u64s).map(|s| NonNull::from(s).cast())
-    }
-
-    pub(crate) fn top_bytes(&self) -> usize {
-        self.buf.len() * size_of::<u64>()
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        self.buf.capacity() * size_of::<u64>()
-    }
-
-    /// Whether @p is in what it's handed out.
-    pub(crate) fn contains(&self, p: *const u8) -> bool {
-        self.buf.as_ptr_range().contains(&p.cast())
-    }
-
-    /// @len u64s, from @start, of what it's handed out.
-    pub(crate) fn range(&mut self, start: usize, len: usize) -> NonNull<[u64]> {
-        NonNull::from(&mut self.buf[start..][..len])
-    }
-
     /// Room for @bytes in all - the first buffer, or begin's: what's there is
     /// kept if it can't be had.
     fn reserve(&mut self, bytes: usize) -> Result<(), AllocError> {
-        self.buf.reserve((bytes / size_of::<u64>()).saturating_sub(self.buf.len()))
+        let u64s = bytes.div_ceil(size_of::<u64>());
+        if self.buf.as_ref().is_none_or(|b| b.len() < u64s) {
+            ebug_assert!(!self.used_mempool);
+            self.buf = Some(Box::<[u64]>::try_new_uninit_slice_in(u64s, Global)?);
+        }
+        Ok(())
     }
 
     /// A mempool element, in place of what it had, which is freed.
     fn adopt_pool_buf(&mut self, p: NonNull<u8>) {
-        self.buf = unsafe { Vec::from_raw_parts(p.as_ptr().cast(), 0, BTREE_TRANS_MEM_MAX as usize / size_of::<u64>()) };
+        let bytes = BTREE_TRANS_MEM_MAX as usize;
+        self.buf = Some(unsafe { Box::from_raw_slice_in(p.cast(), bytes / size_of::<u64>(), bytes, Global) });
         self.used_mempool = true;
     }
 
     /// Its buffer freed: given back to the pool, if it's one of its elements.
     fn free(self, pool: &Mempool<TransMem>) {
-        if self.used_mempool {
-            let (p, _, _) = self.buf.into_raw_parts();
-            unsafe { pool.free_raw(NonNull::new_unchecked(p).cast()) };
+        if let Some(buf) = self.buf && self.used_mempool {
+            unsafe { pool.free_raw(NonNull::from(Box::leak(buf)).cast()) };
         }
     }
 }
 
 impl BtreeTrans<'_> {
-    /// @f on the transaction's memory, out of its cell meanwhile.
+    /// @f on the transaction's memory, borrowed meanwhile.
     pub(crate) fn mem_with<R>(&self, f: impl FnOnce(&mut TransMem) -> R) -> R {
-        let mut mem = self.mem.take();
-        let ret = f(&mut mem);
-        self.mem.set(mem);
-        ret
+        f(&mut self.mem.borrow_mut())
     }
+
+    /// The new attempt's memory: mem's buffer, none of it handed out.
+    fn mem_attempt_begin(&self, _: AttemptKey) {
+        let empty = ptr::slice_from_raw_parts_mut(NonNull::dangling().as_ptr(), 0);
+        self.attempt_mem.set(self.mem_with(|m| m.buf.as_deref_mut().map_or(empty, ptr::from_mut)));
+        self.attempt_mem_top.set(0);
+    }
+
+    fn mem_base(&self) -> *mut u64 {
+        self.attempt_mem.get().cast()
+    }
+
+    /// @u64s zeroed, off the top of the attempt's memory - None if they don't
+    /// fit: it's never reallocated within an attempt, what it's handed out
+    /// being in use.
+    pub(crate) fn mem_alloc(&self, u64s: usize) -> Option<NonNull<u64>> {
+        let top = self.attempt_mem_top.get() as usize;
+        if u64s > self.attempt_mem.get().len().wrapping_sub(top) {
+            return None;
+        }
+        let p = self.mem_base().wrapping_add(top);
+        unsafe { p.write_bytes(0, u64s) };
+        self.attempt_mem_top.set((top + u64s) as u32);
+        Some(NonNull::new(p).unwrap_or(NonNull::dangling()))
+    }
+
+    pub(crate) fn mem_top_bytes(&self) -> usize {
+        self.attempt_mem_top.get() as usize * size_of::<u64>()
+    }
+
+    pub(crate) fn mem_bytes(&self) -> usize {
+        self.attempt_mem.get().len() * size_of::<u64>()
+    }
+
+    /// Whether @p is in what the attempt's handed out.
+    pub(crate) fn mem_contains(&self, p: *const u8) -> bool {
+        let base = self.mem_base().cast::<u8>().cast_const();
+        (base..base.wrapping_add(self.mem_top_bytes())).contains(&p)
+    }
+
+    /// Where @p, handed out by this attempt, is: its offset, in u64s.
+    pub(crate) fn mem_offset(&self, p: *const u64) -> usize {
+        (p.addr() - self.mem_base().addr()) / size_of::<u64>()
+    }
+
+    /// @len u64s, from @start, of what the attempt's handed out.
+    #[inline]
+    pub(crate) fn mem_range(&self, start: usize, len: usize) -> NonNull<[u64]> {
+        let top = self.attempt_mem_top.get() as usize;
+        if start + len > top {
+            mem_range_bad(start, len, top);
+        }
+        NonNull::slice_from_raw_parts(NonNull::new(self.mem_base().wrapping_add(start)).unwrap_or(NonNull::dangling()), len)
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn mem_range_bad(start: usize, len: usize, top: usize) -> ! {
+    panic!("transaction memory {start}+{len} past what's handed out, {top}")
 }
 
 #[cold]
@@ -1105,7 +1154,7 @@ impl BtreeTrans<'_> {
     /// attempt.
     pub(crate) fn kmalloc_grow(&self, size: usize, ret_ip: usize) -> BchError {
         let c = self.fs();
-        let (top, old_bytes) = self.mem_with(|m| (m.top_bytes(), m.bytes()));
+        let (top, old_bytes) = (self.mem_top_bytes(), self.mem_bytes());
         let new_top = (top + size) as u32;
         let new_bytes = new_top.next_power_of_two();
 
@@ -1183,7 +1232,6 @@ impl BtreeTrans<'_> {
 
         // a generation, compared for equality: it wraps, as C's u32 did
         self.restart_count.set(self.restart_count.get().wrapping_add(1));
-        self.mem_with(|m| m.buf.clear());
 
         /*
          * Long-lived trans (e.g. copygc) initialized before journal replay

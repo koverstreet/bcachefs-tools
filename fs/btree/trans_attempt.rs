@@ -572,7 +572,7 @@ impl<'t> TransAttempt<'t> {
     pub fn commit_lazy_if_full(&self, flags: impl Into<CommitOpts>) -> Result<(), BchError> {
         // disk_accounting_mod allocations grow by powers of 2; max / 2 is too
         // small of a limit to avoid hitting ENOMEMs
-        if self.trans.mem_with(|m| m.top_bytes()) < BTREE_TRANS_MEM_MAX as usize / 4 {
+        if self.trans.mem_top_bytes() < BTREE_TRANS_MEM_MAX as usize / 4 {
             return Ok(());
         }
         self.commit_lazy(None, flags)
@@ -730,7 +730,7 @@ impl<'t> TransAttempt<'t> {
     /// Whether @p is in memory this attempt has allocated: a key read back
     /// from an update queued in it, rather than from a btree node.
     pub fn in_mem(&self, p: *const u8) -> bool {
-        self.trans.mem_with(|m| m.contains(p))
+        self.trans.mem_contains(p)
     }
 
     /// @init's T, in this attempt's memory - or the restart that grows it. Its
