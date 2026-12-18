@@ -617,6 +617,14 @@ fn may_add(fs: &Fs, sb: &Sb) -> Result<(), BchError> {
         return fs.throw(Errcode::bucket_size_too_small);
     }
 
+    if Member::bucket_size_needs_incompat(m.bucket_size()) {
+        fs.request_incompat_feature(MetadataVersion::large_buckets)?;
+
+        if fs.opts().erasure_code.get() {
+            fs.log().notice(message!("erasure coding doesn't use the device being added: its buckets are 32 MiB or more"));
+        }
+    }
+
     Ok(())
 }
 
