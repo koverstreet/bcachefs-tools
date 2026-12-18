@@ -45,7 +45,6 @@ use crate::prt;
 use crate::errcode::init_or;
 use crate::util::alloc::{Box, Flags, Global};
 use crate::util::backref::BackRef;
-use crate::util::hash::GoldenRatio;
 use crate::util::place::{Contained, Placed, PlacedDrop};
 use crate::util::projections::{TearSafe, Volatile};
 use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, Srcu, SrcuReadGuard};
@@ -105,7 +104,7 @@ impl BkeyCached {
     }
 }
 
-pub(crate) type KeyTable = Cuckoo<Entry<BkeyCached>, GoldenRatio>;
+pub(crate) type KeyTable = Cuckoo<Entry<BkeyCached>>;
 
 #[repr(C, align(4))]
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable, Plain)]

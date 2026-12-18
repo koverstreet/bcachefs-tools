@@ -17,8 +17,8 @@
 //!   the first seed's complement. Slot 2, for three ways, comes from its own
 //!   hash, keyed by the third seed. Two of a key's slots can be the
 //!   same slot: it has one fewer. The slots are as independent as the hash's
-//!   bits: S must spread every key bit into all 64 of them, as SipHash and
-//!   GoldenRatio do - a multiply alone doesn't, and two ways then fail inserts
+//!   bits: S must spread every key bit into all 64 of them, as SipHash
+//!   does - a multiply alone doesn't, and two ways then fail inserts
 //!   at a fraction of the load limit, the rehash each failure brings a bigger
 //!   table that fails sooner. An item is always in one of its key's slots.
 //! - **Chain**: for an insert whose item's slots are all full, a path of slots

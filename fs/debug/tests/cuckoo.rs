@@ -4,7 +4,7 @@
 //! BCACHEFS_CONFIG=CONFIG_BCACHEFS_TESTS - built only with CONFIG_BCACHEFS_TESTS.
 //! A lookup that misses is silent: these check every
 //! lookup against what it should find. Each runs on sets and on maps of
-//! entries (TestItem), by SipHash and by golden ratio, in two ways and three.
+//! entries (TestItem), in two ways and three.
 //!
 //! test_cuckoo: one thread, against a model, through evictions, rehashes and
 //! clear() - every kind of table.
@@ -22,8 +22,8 @@
 //! keys up, half on the hot keys, an eighth of their runs in one RCU section
 //! across 64 lookups, so a buffer replaced meanwhile must stay readable and
 //! right. Round by round, faults make the rare paths routine (rounds()), each
-//! round printing how often it reached them - for a SipHash 2-way and a
-//! golden ratio 3-way table, of each kind. Then the same faults again, for
+//! round printing how often it reached them - for a 2-way and a 3-way table,
+//! of each kind. Then the same faults again, for
 //! shared rounds: every writer insert_new()s the same SHARED keys at once,
 //! so inserts of a key race each other, in one table and across rehashes,
 //! and at each meet exactly one of them must be in.
@@ -62,7 +62,6 @@ use crate::new_lock;
 use crate::os::kernel::{cond_resched, local_clock, num_online_cpus, random_u64, random_u64_below};
 use crate::prt;
 use crate::util::alloc::Vec;
-use crate::util::hash::GoldenRatio;
 use crate::util::par::{self, Backend};
 use crate::util::rcu::read_lock;
 use crate::util::siphash::SipHash13Key;
@@ -217,12 +216,8 @@ fn models() -> TestRet {
     registration()?;
     model::<u64, SipHash13Key, 2>("set, siphash, 2-way")?;
     model::<u64, SipHash13Key, 3>("set, siphash, 3-way")?;
-    model::<u64, GoldenRatio, 2>("set, golden, 2-way")?;
-    model::<u64, GoldenRatio, 3>("set, golden, 3-way")?;
     model::<Map, SipHash13Key, 2>("map, siphash, 2-way")?;
-    model::<Map, SipHash13Key, 3>("map, siphash, 3-way")?;
-    model::<Map, GoldenRatio, 2>("map, golden, 2-way")?;
-    model::<Map, GoldenRatio, 3>("map, golden, 3-way")
+    model::<Map, SipHash13Key, 3>("map, siphash, 3-way")
 }
 
 pub(super) fn test_cuckoo(_fs: &Fs, _nr: u64) -> TestRet {
@@ -788,9 +783,9 @@ fn multimap(secs: u64) -> TestRet {
 
 fn tortures() -> TestRet {
     torture::<Map, SipHash13Key, 2>("map, siphash, 2-way")?;
-    torture::<Map, GoldenRatio, 3>("map, golden, 3-way")?;
+    torture::<Map, SipHash13Key, 3>("map, siphash, 3-way")?;
     torture::<u64, SipHash13Key, 2>("set, siphash, 2-way")?;
-    torture::<u64, GoldenRatio, 3>("set, golden, 3-way")?;
+    torture::<u64, SipHash13Key, 3>("set, siphash, 3-way")?;
     multimap(5)
 }
 
@@ -965,9 +960,7 @@ fn fill<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
 #[cfg(test)]
 fn fills() -> TestRet {
     fill::<SipHash13Key, 2>("siphash, 2-way")?;
-    fill::<SipHash13Key, 3>("siphash, 3-way")?;
-    fill::<GoldenRatio, 2>("golden, 2-way")?;
-    fill::<GoldenRatio, 3>("golden, 3-way")
+    fill::<SipHash13Key, 3>("siphash, 3-way")
 }
 
 /// fill()'s measure, asserted, for keys with structure - counting up, and
@@ -1011,16 +1004,12 @@ fn growth<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
 #[cfg(test)]
 fn growths() -> TestRet {
     growth::<SipHash13Key, 2>("siphash, 2-way")?;
-    growth::<SipHash13Key, 3>("siphash, 3-way")?;
-    growth::<GoldenRatio, 2>("golden, 2-way")?;
-    growth::<GoldenRatio, 3>("golden, 3-way")
+    growth::<SipHash13Key, 3>("siphash, 3-way")
 }
 
 pub(super) fn test_cuckoo_bench(_fs: &Fs, _nr: u64) -> TestRet {
     bench::<SipHash13Key, 2>("siphash, 2-way")?;
-    bench::<SipHash13Key, 3>("siphash, 3-way")?;
-    bench::<GoldenRatio, 2>("golden, 2-way")?;
-    bench::<GoldenRatio, 3>("golden, 3-way")
+    bench::<SipHash13Key, 3>("siphash, 3-way")
 }
 
 #[cfg(test)]

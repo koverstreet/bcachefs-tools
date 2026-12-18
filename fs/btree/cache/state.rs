@@ -13,9 +13,9 @@ use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _, MemallocFlags};
 use crate::os::kernel::is_vmalloc_addr;
 use crate::prt;
-use crate::util::{hash::GoldenRatio, projections::VolatileWriter, rcu::read_lock};
+use crate::util::{projections::VolatileWriter, rcu::read_lock};
 
-pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>, GoldenRatio>;
+pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>>;
 
 // set_hash_val() writes it only while the node isn't in the table
 crate::keyed_by_value!(BtreeNode, |b| b.hash_val.get() => u64);

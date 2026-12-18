@@ -16,7 +16,7 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use crate::data_structures::cuckoo::{CuckooFixed, Entry, Registered};
 use crate::os::kernel::current_id;
-use crate::util::{futex::RareWaitEventCount, hash::GoldenRatio, rcu::{read_lock, FreeAnytime, ReadGuard}, sleep::Sleep};
+use crate::util::{futex::RareWaitEventCount, rcu::{read_lock, FreeAnytime, ReadGuard}, siphash::SipHash13Key, sleep::Sleep};
 use pin_init::Init;
 
 use super::folio::Mapping;
@@ -48,7 +48,7 @@ impl FdmEntry {
     }
 }
 
-type Table = CuckooFixed<Entry<FdmEntry>, FDM_SLOTS, GoldenRatio, 2, true>;
+type Table = CuckooFixed<Entry<FdmEntry>, FDM_SLOTS, SipHash13Key, 2, true>;
 
 pub struct FdmHash {
     table: Table,
@@ -97,7 +97,7 @@ impl FdmHash {
 pub struct FaultsDisabled<'a> {
     fdm: &'a FdmHash,
     e:   &'a FdmEntry,
-    reg: Option<Registered<'a, FdmEntry, FDM_SLOTS, GoldenRatio, 2>>,
+    reg: Option<Registered<'a, FdmEntry, FDM_SLOTS, SipHash13Key, 2>>,
 }
 
 impl FaultsDisabled<'_> {
