@@ -852,6 +852,7 @@ xmacro! {
         (EINVAL, dev_zones_invalid, 859),
         (ENOMEM, ENOMEM_dev_zones, 860),
         (ENOMEM, ENOMEM_zone_append_starts, 861),
+        (EOPNOTSUPP, unwritten_extent_in_sequential_zone, 862),
     }
 }
 

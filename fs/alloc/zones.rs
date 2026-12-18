@@ -20,6 +20,7 @@ use cstruct_macros::stable_enum;
 use crate::errcode::{BchError, Errcode};
 use crate::format::SbLayout;
 use crate::fs::{Dev, Fs};
+use crate::util::rcu::read_lock;
 use crate::os::blkdev::{self, BlockDevice};
 use crate::sb::members::{DevReadRefKind, MemberCpu};
 use crate::util::Printbuf;
@@ -181,5 +182,12 @@ impl Dev {
     pub fn zones_to_text(&self, out: &mut Printbuf) {
         prt!(out, "sequential\t{}\nempty\t{}\nnbuckets\t{}\nappend_sectors\t{}\n",
              self.zone_seq.nr(), self.zone_empty.nr(), self.mi.get().nbuckets, self.zone_append_sectors.get());
+    }
+}
+
+impl Fs {
+    /// Whether any writable device has a sequential zone.
+    pub fn has_sequential_zones(&self) -> bool {
+        self.rw_devs_rcu(&read_lock()).any(Dev::is_zoned)
     }
 }

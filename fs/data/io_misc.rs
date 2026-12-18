@@ -51,8 +51,11 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
                             sectors: u64, opts: &IoOpts, i_sectors_delta: &mut i64,
                             write_point: WritePointSpecifier) -> Result<(), BchError> {
     let fs = t.fs();
+    // a sequential zone is written only at its write pointer: reserve,
+    // as any file's fallocate does
     let unwritten = opts.nocow &&
-        fs.version() >= MetadataVersion::unwritten_extents;
+        fs.version() >= MetadataVersion::unwritten_extents &&
+        !fs.has_sequential_zones();
 
     // the slot, trimmed whatever @iter's flags
     let (mut sectors, nr_overwritable) = {
@@ -106,7 +109,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &m
             }
             Err(e) => return Err(e),
         };
-        let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs);
+        let got = wp.unwritten_extent(&mut DstRoomIn::<BkeyI, _>::init_storage(e.as_mut_u64s()), iter.pos(), sectors as u32, &mut obs)?;
         sectors_allocated = got.into();
         t.extent_update(iter, &mut e, &res, 0, Some(&mut *i_sectors_delta), true, 0, None)
     })();

@@ -44,6 +44,14 @@ fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
     }
 
     let rcu = read_lock();
+
+    // a sequential zone is written only at its write pointer, not in place
+    if e.ptrs_decoded(fs).any(|p| {
+        fs.dev_rcu(p.ptr.dev().into(), &rcu).is_some_and(|ca| ca.zone_is_seq(ca.ptr_bucket(&p.ptr)))
+    }) {
+        return false;
+    }
+
     let replicas: u32 = e.ptrs_decoded(fs)
         .filter(|p| !p.ptr.cached())
         .map(|p| fs.dev_durability(p.ptr.dev().into(), &rcu))

@@ -570,7 +570,7 @@ impl DataUpdate {
             keys.reserve(WRITE_EXTENT_U64s_MAX)?;
             let sectors = keys.push_with(WRITE_EXTENT_U64s_MAX, |k| {
                 wp.unwritten_extent(k, pos, (end.offset - pos.offset) as u32, &mut buckets)
-            });
+            })?;
             pos.offset += u64::from(sectors);
 
             let r = crate::data::update_index::index_update(trans, op, res, &mut keys, index);

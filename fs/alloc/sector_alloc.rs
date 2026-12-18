@@ -368,7 +368,13 @@ impl<'f> LockedWritePoint<'f> {
     /// are free, its buckets pinned in @ptrs for the index update. Returns
     /// its size.
     pub fn unwritten_extent(mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
-                            ptrs: &mut OpenBuckets) -> u32 {
+                            ptrs: &mut OpenBuckets) -> Result<u32, BchError> {
+        // it's written in place, once, at its own offset. A sequential
+        // zone takes a write only at its write pointer
+        if self.append_limit().is_some() {
+            return self.fs.throw(Errcode::unwritten_extent_in_sequential_zone);
+        }
+
         let sectors = sectors.min(self.sectors_free());
         k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, ..Bkey::new() };
         k.k.resize(sectors);
@@ -379,7 +385,7 @@ impl<'f> LockedWritePoint<'f> {
         if let Some(mut e) = BkeyS::from(&mut **k).arm::<PtrsMut>() {
             e.ptrs_mut(self.fs).for_each(|p| p.set_unwritten(true));
         }
-        sectors
+        Ok(sectors)
     }
 
     /// The largest bio to its buckets, in sectors, if one is on a
