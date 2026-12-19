@@ -2,7 +2,7 @@
 
 use core::fmt;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{AnyKeySC, AnyVal, AnyVal_match, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In,
+use crate::btree::bkey::{bpos_eq, AnyKeySC, AnyVal, AnyVal_match, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In,
     POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, TransAttempt};
 use crate::btree::trigger::Trigger;
@@ -136,23 +136,23 @@ impl BkeyOps for Set {
 }
 
 #[cold]
-pub fn bpos_to_text(out: &mut Printbuf, p: Bpos) {
-    if p == POS_MIN {
+pub fn bpos_to_text(out: &mut Printbuf, p: impl BposFields) {
+    if bpos_eq(&p, &POS_MIN) {
         prt!(out, "POS_MIN");
-    } else if p == POS_MAX {
+    } else if bpos_eq(&p, &POS_MAX) {
         prt!(out, "POS_MAX");
-    } else if p == SPOS_MAX {
+    } else if bpos_eq(&p, &SPOS_MAX) {
         prt!(out, "SPOS_MAX");
     } else {
-        match p.inode {
+        match p.inode() {
             u64::MAX => prt!(out, "U64_MAX:"),
             i        => prt!(out, "{i}:"),
         }
-        match p.offset {
+        match p.offset() {
             u64::MAX => prt!(out, "U64_MAX:"),
             o        => prt!(out, "{o}:"),
         }
-        match p.snapshot {
+        match p.snapshot() {
             u32::MAX => prt!(out, "U32_MAX"),
             s        => prt!(out, "{s}"),
         }

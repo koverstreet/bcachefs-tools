@@ -56,7 +56,7 @@ use crate::alloc::accounting::ReconcileType;
 use crate::alloc::accounting;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::backpointers::backpointer_get_key;
-use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, POS_MIN};
+use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BposFields, POS_MIN};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags,

@@ -28,7 +28,7 @@ use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, genradix::Share
 use core::sync::atomic::AtomicU32;
 use pin_init::{pin_data, pin_init, PinInit};
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
-use crate::format::Btree;
+use crate::{btree::bkey::BposFields, format::Btree};
 
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Qid {

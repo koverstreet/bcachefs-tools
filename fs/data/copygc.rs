@@ -59,7 +59,7 @@ use crate::alloc::accounting_mem::MarkHeld;
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::buckets::u64_to_bucket;
 use crate::alloc::lru::{LruId, LruPos};
-use crate::btree::bkey::{pos, BkeyV};
+use crate::btree::bkey::{pos, BkeyV, BposFields};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
 use crate::btree::trans::TransGuard;
 use crate::util::errno::Errno;

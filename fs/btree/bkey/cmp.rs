@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Comparing positions: Bpos's Ord - every field, C's bpos_*() - and
-//! bkey_*() - inode and offset, the snapshot field ignored. Its Hash is of
-//! every field too, as its Eq.
+//! Comparing positions: a position's Eq and Ord - every field, as its Hash -
+//! and bkey_*() - inode and offset, the snapshot field ignored.
 //!
 //! lex_order!(T, |s| fields): T ordered by its fields in turn, as C's ?:
 //! chains of cmp_int() are - compares and branches, stopping at the first
@@ -12,7 +11,8 @@
 
 use core::cmp::Reverse;
 use core::hash::{Hash, Hasher};
-use crate::format::Bpos;
+use crate::btree::bkey::BposFields;
+use crate::format::DiskBpos;
 
 pub trait LexLt: Eq {
     fn lex_lt(&self, o: &Self) -> Option<bool>;
@@ -91,49 +91,59 @@ macro_rules! lex_order {
 }
 pub(crate) use lex_order;
 
-impl Hash for Bpos {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        // packed: the fields by value
-        (self.inode, self.offset, self.snapshot).hash(h)
-    }
+macro_rules! bpos_cmp {
+    ($t:ty) => {
+        lex_order!($t, |p| p.inode(), p.offset(), p.snapshot());
+
+        impl Hash for $t {
+            fn hash<H: Hasher>(&self, h: &mut H) {
+                (self.inode(), self.offset(), self.snapshot()).hash(h)
+            }
+        }
+    };
 }
 
-lex_order!(Bpos, |p| p.inode, p.offset, p.snapshot);
+bpos_cmp!(DiskBpos);
 
 #[inline(always)]
-pub fn bkey_eq(l: Bpos, r: Bpos) -> bool {
-    l.inode == r.inode && l.offset == r.offset
+pub fn bpos_eq(l: &impl BposFields, r: &impl BposFields) -> bool {
+    (l.inode(), l.offset(), l.snapshot()) == (r.inode(), r.offset(), r.snapshot())
 }
 
 #[inline(always)]
-pub fn bkey_lt(l: Bpos, r: Bpos) -> bool {
-    if l.inode != r.inode {
-        l.inode < r.inode
+pub fn bkey_eq(l: impl BposFields, r: impl BposFields) -> bool {
+    l.inode() == r.inode() && l.offset() == r.offset()
+}
+
+#[inline(always)]
+pub fn bkey_lt(l: impl BposFields, r: impl BposFields) -> bool {
+    if l.inode() != r.inode() {
+        l.inode() < r.inode()
     } else {
-        l.offset < r.offset
+        l.offset() < r.offset()
     }
 }
 
 #[inline(always)]
-pub fn bkey_le(l: Bpos, r: Bpos) -> bool {
-    if l.inode != r.inode {
-        l.inode < r.inode
+pub fn bkey_le(l: impl BposFields, r: impl BposFields) -> bool {
+    if l.inode() != r.inode() {
+        l.inode() < r.inode()
     } else {
-        l.offset <= r.offset
+        l.offset() <= r.offset()
     }
 }
 
 #[inline(always)]
-pub fn bkey_gt(l: Bpos, r: Bpos) -> bool {
+pub fn bkey_gt(l: impl BposFields, r: impl BposFields) -> bool {
     bkey_lt(r, l)
 }
 
 #[inline(always)]
-pub fn bkey_ge(l: Bpos, r: Bpos) -> bool {
+pub fn bkey_ge(l: impl BposFields, r: impl BposFields) -> bool {
     bkey_le(r, l)
 }
 
 #[inline]
-pub fn bkey_min(l: Bpos, r: Bpos) -> Bpos {
+pub fn bkey_min<P: BposFields>(l: P, r: P) -> P {
     if bkey_lt(l, r) { l } else { r }
 }

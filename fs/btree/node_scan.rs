@@ -2,7 +2,7 @@
 
 use core::cmp::{Ordering, Reverse};
 use core::mem::{offset_of, replace};
-use crate::btree::bkey::{bkey_validate, BkeyV, BkeyVMut, BkeyValidateContext, BkeyValidateFrom,
+use crate::btree::bkey::{bkey_validate, BkeyV, BposFields, BkeyVMut, BkeyValidateContext, BkeyValidateFrom,
     POS_MIN, SPOS_MAX};
 use crate::btree::cache::{node_mem_alloc, OwnedNode};
 use crate::btree::journal_overlay;

@@ -380,6 +380,7 @@ pub trait BkeyVMut: BkeyV {
 
 pub mod prelude {
     pub use super::{BkeyV, BkeyVMut};
+    pub use crate::btree::bkey::BposFields;
     pub use sum_refinements::Form;
     pub use crate::data::durability::BkeyVDurability;
     pub use crate::data::extents::BkeyVExtents;

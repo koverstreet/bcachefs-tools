@@ -2,7 +2,7 @@
 
 #[cfg(feature = "std")]
 use core::str::FromStr;
-use crate::btree::bkey::{POS_MIN, SPOS_MAX};
+use crate::btree::bkey::{BposFields, POS_MIN, SPOS_MAX};
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};

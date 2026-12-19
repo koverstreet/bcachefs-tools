@@ -2,7 +2,7 @@
 
 //! Inode-number sharding's boundaries, in the btrees it shards.
 
-use crate::btree::bkey::{spos, POS_MIN};
+use crate::btree::bkey::{spos, BposFields, POS_MIN};
 use crate::btree::interior::split_leaf;
 use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeContents};

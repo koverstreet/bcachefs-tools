@@ -4,7 +4,7 @@
 
 use core::ptr;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
-use crate::btree::bkey::{bkey_validate, BkeyFormatState, BkeyI, BkeySC, BkeyV, POS_MIN, SPOS_MAX,
+use crate::btree::bkey::{bkey_validate, BkeyFormatState, BposFields, BkeyI, BkeySC, BkeyV, POS_MIN, SPOS_MAX,
     ValidateFlags};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::cache::btree_ptr_hash_val;

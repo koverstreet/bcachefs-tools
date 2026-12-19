@@ -8,7 +8,7 @@ use core::cmp::Ordering;
 use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CURRENT, FIELDS,
     NR_FIELDS};
 use crate::btree::bkey::packed::BadU64s;
-use crate::btree::bkey::{spos, BKEY_U64S, BkeyP};
+use crate::btree::bkey::{spos, BKEY_U64S, BkeyP, BposFields};
 use crate::btree::node::{BkeyUnpackField, NodeMeta};
 use crate::debug::params::debug_check_bkey_unpack;
 use crate::format::BkeyField::{self, *};

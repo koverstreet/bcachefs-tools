@@ -21,7 +21,7 @@ use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::{backpointer_get_key, backpointers_match, bp_reconcile_phys, extent_ptr_to_bp};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_bp_exists;
-use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN};
+use crate::btree::bkey::{pos, BkeyI, BkeySC, BkeyV, BkeyVMut, BposFields, POS_MIN};
 use sum_refinements::Form;
 use crate::btree::iter::{peek_parallel, BtreeIter, BtreeIterFlags, BtreeLevels,
                          CommitFlags, TransAttempt, UpdateTriggerFlags};

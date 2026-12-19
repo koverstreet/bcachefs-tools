@@ -43,7 +43,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU64, AtomicUsize};
 use crate::alloc::accounting;
 use crate::btree::bbpos::Blbpos;
-use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, SPOS_MAX};
+use crate::btree::bkey::{BkeyI, BkeySC, BkeyV, BposFields, SPOS_MAX};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{polonius_key, BtreeTrans, TransAttempt};
