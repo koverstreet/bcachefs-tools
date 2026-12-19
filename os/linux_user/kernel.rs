@@ -5,9 +5,6 @@ mod common;
 pub use bcachefs_shim::sync::SetOnce;
 pub use common::*;
 
-use crate::os::time::Duration;
-use crate::util::sleep::{sleep_until, Sleep};
-
 pub const PAGE_SIZE: usize = 4096;
 /// A file offset is an i64.
 pub const MAX_FILE_SIZE: u64 = i64::MAX as u64;
@@ -52,11 +49,6 @@ pub fn mem_alloc_profiling_enabled() -> bool {
 
 /// Nothing here counts it.
 pub fn account_reclaimed(_bytes: usize) {}
-
-pub fn msleep(ms: u32) {
-    let timeout = Duration::from_millis(ms.into()) + Duration::from_ticks(1);
-    let _ = sleep_until(Sleep::UNINTERRUPTIBLE.timeout(timeout), || None::<()>);
-}
 
 pub fn dump_stack() {
     crate::util::backtrace::dump_stack()

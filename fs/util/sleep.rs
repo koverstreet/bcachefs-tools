@@ -11,9 +11,11 @@
 //! How a sleep may end is in its type: Sleep<Infallible> - uninterruptible,
 //! no timeout - only ends with the condition true, and sleep_until() says so,
 //! as Result<T, Infallible>: `let Ok(v) = sleep_until(..)`. Interruptible,
-//! killable and timed sleeps are Sleep<SleepError>.
+//! killable and timed sleeps are Sleep<SleepError>. sleep(), for a span, is
+//! one with a condition that's never true.
 
 use crate::os::sched;
+use crate::os::time::{Coarse, Duration};
 
 pub use bcachefs_sched::{Sleep, SleepEnd, SleepError};
 
@@ -42,4 +44,10 @@ pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Opti
     };
     sched::set_current_state_running();
     ret
+}
+
+/// Asleep for @d, uninterruptibly - at least @d: the tick it starts in is
+/// part gone, so it's one more. std's thread::sleep().
+pub fn sleep(d: Duration<Coarse>) {
+    let _ = sleep_until(Sleep::UNINTERRUPTIBLE.timeout(d + Duration::from_ticks(1)), || None::<()>);
 }

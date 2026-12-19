@@ -30,7 +30,8 @@ use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLock};
 use crate::new_lock;
 use crate::os::lockdep::LockClass;
-use crate::util::{alloc::init_at, futex::EventCount, projections::Volatile, sleep::Sleep};
+use crate::os::time::Duration;
+use crate::util::{alloc::init_at, futex::EventCount, projections::Volatile, sleep::{sleep, Sleep}};
 
 /// counts[LOCKS + idx], counts[UNLOCKS + idx]
 const LOCKS: usize = 0;
@@ -164,10 +165,10 @@ impl Srcu {
 
         let old = (self.ctr.fetch_add(1, SeqCst) & 1) as usize;
 
-        let mut ms = 1;
+        let mut backoff = Duration::from_millis(1);
         while !self.readers_gone(old) {
-            super::kernel::msleep(ms);
-            ms = (ms * 2).min(100);
+            sleep(backoff);
+            backoff = (backoff * 2).min(Duration::from_millis(100));
         }
 
         self.gp_seq.fetch_add(1, Release);
@@ -207,7 +208,7 @@ impl Srcu {
             s.done.fetch_add(n, Release);
             s.event.wake();
 
-            super::kernel::msleep(1);
+            sleep(Duration::from_millis(1));
         }
     }
 

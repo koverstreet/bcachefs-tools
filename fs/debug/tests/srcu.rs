@@ -25,8 +25,8 @@ use crate::debug::tests::TestRet;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::new_srcu;
-use crate::os::kernel::{msleep, num_online_cpus, random_u64_below};
-use crate::util::{par::{self, Backend}, rcu::{GraceDomain, RcuHead, RcuOwned, Srcu}, task::TASKS};
+use crate::os::kernel::{num_online_cpus, random_u64_below};
+use crate::util::{par::{self, Backend}, rcu::{GraceDomain, RcuHead, RcuOwned, Srcu}, sleep::sleep, task::TASKS};
 use pin_init::stack_try_pin_init;
 
 fn failed(what: core::fmt::Arguments<'_>) -> TestRet {
@@ -41,7 +41,7 @@ fn wait_for(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
         if Instant::now() > end {
             return false;
         }
-        msleep(1);
+        sleep(Duration::from_millis(1));
     }
     true
 }
@@ -104,7 +104,7 @@ fn readers(a: &Srcu, b: &Srcu) -> TestRet {
     if !wait_for(10, || b.domain().poll(cb)) {
         return failed(format_args!("a reader of another domain held off a grace period for 10s"));
     }
-    msleep(100);
+    sleep(Duration::from_millis(100));
     if a.domain().poll(ca) {
         return failed(format_args!("a grace period ended under a reader asleep in it"));
     }
@@ -125,7 +125,7 @@ fn callbacks(a: &Srcu) -> TestRet {
     let g = a.read_lock();
     // neither queued yet; both live past barrier()
     unsafe { first.call(a.domain()) };
-    msleep(100);
+    sleep(Duration::from_millis(100));
     if first.ran.load(Acquire) {
         return failed(format_args!("a callback ran under a reader that began before it"));
     }
@@ -214,7 +214,7 @@ impl<'a> Torture<'a> {
             let p = self.cur.load(Acquire);
             if p.is_null() {
                 drop(g);
-                msleep(1);
+                sleep(Duration::from_millis(1));
                 continue;
             }
             let o = unsafe { &*p };
@@ -230,7 +230,7 @@ impl<'a> Torture<'a> {
                         if check == 0 { "as read" } else { "after sleeping" }));
                 }
                 if random_u64_below(16) == 0 {
-                    msleep(random_u64_below(3) as u32);
+                    sleep(Duration::from_millis(random_u64_below(3)));
                 }
             }
             drop(g);
@@ -268,7 +268,7 @@ impl<'a> Torture<'a> {
             }
             n += 1;
             if random_u64_below(4) == 0 {
-                msleep(1);
+                sleep(Duration::from_millis(1));
             }
         }
         self.swaps.fetch_add(n, Relaxed);
