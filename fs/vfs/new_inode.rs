@@ -21,7 +21,7 @@ use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::util::alloc::Flags;
 use crate::os::{module::{Quiesced, ThisModule}, slab::KmemCache, workqueue::WorkAt};
-use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
+use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use crate::os::super_block::IsInode;
 use core::mem::offset_of;
 use core::ptr::NonNull;
@@ -46,9 +46,6 @@ impl<St> Vfs for VfsInode<Fs, St> {
         self.set_gid(bi.bi_gid);
         self.set_mode(bi.bi_mode);
 
-        if fields & ATTR_SIZE != 0 {
-            self.set_size(bi.bi_size);
-        }
         if fields & ATTR_ATIME != 0 {
             self.set_atime(fs.time_to_timespec(bi.bi_atime as i64));
         }
@@ -77,6 +74,14 @@ impl<St> Vfs for VfsInode<Fs, St> {
 
     fn set_blocks(&self, blocks: u64) {
         VfsInode::set_blocks(self, blocks);
+    }
+
+    fn size(&self) -> u64 {
+        VfsInode::size(self)
+    }
+
+    fn set_size(&self, size: u64) {
+        VfsInode::set_size(self, size);
     }
 
     fn size_extend(&self, size: u64) {
@@ -123,7 +128,6 @@ impl VfsCache for VfsInode<Fs, Live> {
         new.v.set_blocks(bi.bi_sectors);
         new.v.set_rdev(bi.rdev());
         new.v.set_generation(bi.bi_generation);
-        new.v.set_size(bi.bi_size);
 
         match new.v.mode().file_type() {
             S_IFREG => {

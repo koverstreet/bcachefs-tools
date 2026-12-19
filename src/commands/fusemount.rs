@@ -91,7 +91,7 @@ use bcachefs_kernel::fs::{Fs, OpenFs};
 use bcachefs_kernel::posix::{dirent, namei, str_hash, inode};
 use bcachefs_kernel::posix::io::read_and_wait;
 use bcachefs_kernel::posix::xattr::{self, XattrType};
-use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
+use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef, Vfs};
 
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::os::kthread::KthreadRef;
@@ -259,6 +259,7 @@ fn fuse_truncate(inode: &InodeInfo, bi: &InodeUnpacked, new_size: u64) -> Result
         }
     }
 
+    inode.v.set_size(new_size);
     inode.truncate_extents(new_size)
 }
 
@@ -1049,12 +1050,12 @@ impl Filesystem for BcachefsFs {
         let size = size as usize;
 
         let fs = self.fs();
-        let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
+        let bi = inode.inode();
 
         // Even a read at EOF, as filemap_read()'s file_accessed():
         fuse_touch_atime(self.atime, &inode, &bi);
 
-        let end = std::cmp::min(bi.bi_size, offset + size as u64);
+        let end = std::cmp::min(inode.v.size(), offset + size as u64);
         if end <= offset {
             reply.data(&[]);
             return;
@@ -1086,7 +1087,7 @@ impl Filesystem for BcachefsFs {
         let size = data.len();
 
         let fs = self.fs();
-        let bi = or_reply!(reply, inode::find_by_inum(fs, inum));
+        let bi = inode.inode();
 
         let block_size = fs.block_bytes() as usize;
         let (start, pad_start, len) = block_span(offset, size, fs.block_bytes());
@@ -1111,7 +1112,7 @@ impl Filesystem for BcachefsFs {
         // not where this write ends: write() drops whatever of the buffer
         // lies past it, and a write into the middle of the file would lose the
         // rest of its last block (stored as a short inline extent).
-        let new_i_size = std::cmp::max(bi.bi_size, offset + size as u64);
+        let new_i_size = std::cmp::max(inode.v.size(), offset + size as u64);
         or_reply!(reply, inode.write_buf(start, buf, new_i_size));
 
         or_reply!(reply, inode.update_lock().write_inode(ATTR_MTIME | ATTR_CTIME, |_, bi| {

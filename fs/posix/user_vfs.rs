@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! An inode's VFS side in userspace, which has no VFS - FUSE's: the
-//! filesystem, and what the kernel's VFS inode keeps for the inode cache, its
-//! reference count: os::icount's.
+//! filesystem, and what the kernel's VFS inode keeps that we need too - its
+//! reference count for the inode cache, os::icount's, and i_size.
 
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::btree::iter::BtreeTrans;
 use crate::fs::{Fs, FsRef};
@@ -20,17 +21,30 @@ use super::inode_info::{InodeInfo, Vfs, VfsCache};
 pub struct UserVfs {
     fs:               FsRef,
     pub(crate) count: ICount,
+    size:             AtomicU64,
 }
 
 impl UserVfs {
     pub fn new(fs: FsRef) -> Self {
-        UserVfs { fs, count: ICount::new() }
+        UserVfs { fs, count: ICount::new(), size: AtomicU64::new(0) }
     }
 }
 
 impl Vfs for UserVfs {
     fn fs(&self) -> &Fs {
         &self.fs
+    }
+
+    fn size(&self) -> u64 {
+        self.size.load(Relaxed)
+    }
+
+    fn set_size(&self, size: u64) {
+        self.size.store(size, Relaxed);
+    }
+
+    fn size_extend(&self, size: u64) {
+        self.size.fetch_max(size, Relaxed);
     }
 
     type CachedAcl = core::convert::Infallible;

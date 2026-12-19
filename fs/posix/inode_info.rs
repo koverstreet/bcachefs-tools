@@ -76,7 +76,7 @@ use crate::new_lock;
 use crate::posix::quota::{QuotaAcctMode, QuotaWarnings, Qid};
 use crate::util::place::PlacedSum;
 use crate::util::projections::Volatile;
-use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
+use crate::os::iattr::{ATTR_ATIME, ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
 use cstruct_macros::{stable_enum, Init, MaybeZeroable, TypeInfo};
 use pin_init::pin_data;
 
@@ -188,7 +188,9 @@ pub trait Vfs {
     fn update_after_write(&self, _fs: &Fs, _bi: &InodeUnpacked, _fields: u32) {}
     fn fold_times(&self, _fs: &Fs, _bi: &mut InodeUnpacked) {}
     fn set_blocks(&self, _blocks: u64) {}
-    fn size_extend(&self, _size: u64) {}
+    fn size(&self) -> u64;
+    fn set_size(&self, size: u64);
+    fn size_extend(&self, size: u64);
     fn casefold_changed(&self) {}
 
     type CachedAcl;
@@ -428,6 +430,9 @@ impl<V: Vfs> InodeInfo<V> {
         trans.assert_pos_locked(Btree::inodes, pos(0, bi.bi_inum));
 
         self.v.update_after_write(self.fs(), bi, fields);
+        if fields & ATTR_SIZE != 0 {
+            self.v.set_size(bi.bi_size);
+        }
         self.ei_inode.set(bi);
     }
 
