@@ -3,14 +3,14 @@
 //! Btree updates: queueing a transaction's, and the helpers that make them.
 
 use core::cell::Cell;
-use core::cmp::Ordering;
+use core::cmp::Reverse;
 use core::marker::PhantomData;
 use core::ops::Range;
 use core::ptr::NonNull;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge,
-    bkey_val_to_text, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, In, MutBkey, ValidatedVal};
+    bkey_val_to_text, lex_order, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, In, MutBkey, ValidatedVal};
 use sum_refinements::Form;
 use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
@@ -209,11 +209,25 @@ pub fn extent_whiteout_type(fs: &Fs, btree: Btree, k: &Bkey) -> BkeyType {
     }
 }
 
-fn insert_entry_cmp(l: &BtreeInsertEntry, r: &BtreeInsertEntry) -> Ordering {
-    l.sort_order.cmp(&r.sort_order)
-        .then(l.bits.cached().cmp(&r.bits.cached()))
-        .then(r.bits.level().cmp(&l.bits.level()))
-        .then_with(|| l.key().k.p.cmp(&r.key().k.p))
+#[derive(Clone, Copy)]
+struct SortKey {
+    sort_order: u8,
+    cached:     bool,
+    level:      Level,
+    pos:        Bpos,
+}
+
+lex_order!(SortKey, |k| k.sort_order, k.cached, Reverse(k.level.get()), k.pos);
+
+impl BtreeInsertEntry {
+    fn sort_key(&self) -> SortKey {
+        SortKey {
+            sort_order: self.sort_order,
+            cached:     self.bits.cached(),
+            level:      self.bits.level(),
+            pos:        self.key().k.p,
+        }
+    }
 }
 
 /*
@@ -985,7 +999,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             for w in paths.updates().windows(2) {
-                assert!(insert_entry_cmp(&w[0], &w[1]) == Ordering::Less, "the transaction's updates out of order");
+                assert!(w[0].sort_key() < w[1].sort_key(), "the transaction's updates out of order");
             }
         }
 
@@ -994,8 +1008,9 @@ impl<'a, 't> TransAttempt<'a, 't> {
          * then delete/trim any updates the new update overwrites:
          */
         let updates = paths.updates();
-        let i = updates.iter().position(|u| insert_entry_cmp(&n, u) != Ordering::Greater).unwrap_or(updates.len());
-        let overwrite = i < updates.len() && insert_entry_cmp(&n, &updates[i]) == Ordering::Equal;
+        let n_key = n.sort_key();
+        let i = updates.iter().position(|u| n_key <= u.sort_key()).unwrap_or(updates.len());
+        let overwrite = i < updates.len() && n_key == updates[i].sort_key();
 
         if overwrite {
             /*
