@@ -198,9 +198,8 @@ pub fn symbolize(addr: c_ulong) -> String {
                     line = Some(format!(" {}:{n}", file.display()));
                 }
             }
-            if let (Some(n), Some(start)) = (sym.name(), sym.addr()) {
-                name = Some(format!("{}+{:#x}", String::from_utf8_lossy(n.as_bytes()),
-                                    addr.wrapping_sub(start.addr() as c_ulong)));
+            if let Some(n) = sym.name() {
+                name = Some(String::from_utf8_lossy(n.as_bytes()).into_owned());
             }
         });
     }
