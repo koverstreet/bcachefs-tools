@@ -35,6 +35,7 @@ use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, LiveThread, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
+use crate::os::time::{Coarse, Instant};
 use crate::types::bits_to_longs;
 use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -174,7 +175,7 @@ pub struct BtreeTrans<'f> {
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     pub last_restarted_trace: Cell<Vec<usize>>,
     pub last_unlock_ip: Cell<usize>,
-    pub srcu_lock_time: Cell<usize>,
+    pub srcu_lock_time: Cell<Instant<Coarse>>,
     pub srcu_idx: Cell<i32>,
     pub locking_root_id: Cell<Btree>,
 

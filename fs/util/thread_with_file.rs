@@ -40,7 +40,8 @@ use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
     UserBuf};
-use crate::os::kernel::{current_comm, HZ};
+use crate::os::kernel::current_comm;
+use crate::os::time;
 use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
@@ -261,9 +262,9 @@ impl StdioRedirect {
     /// None being forever: ETIME if it runs out, EPIPE if the file's closed.
     pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration>) -> Result<(), Errno> {
         let input = &self.input;
-        let jiffies = timeout.map_or(usize::MAX, |t| (t.as_millis() as usize).saturating_mul(HZ) / 1000);
+        let how = Sleep::IDLE.timeout(timeout.map_or(time::Duration::MAX, Into::into));
         loop {
-            let n = input.events.wait_until(Sleep::IDLE.timeout(jiffies), || {
+            let n = input.events.wait_until(how, || {
                 if self.done() {
                     return Some(None);
                 }

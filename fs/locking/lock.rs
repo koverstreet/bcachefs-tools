@@ -6,6 +6,7 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use crate::os::lockdep::LockClass;
+use crate::os::time::{Coarse, Duration};
 use crate::typeinfo::{Shape, StructInfo, TypeInfo};
 use crate::util::alloc::init_at;
 use crate::util::place::{name, Contained, Field, FieldOf, Here, Path, PathField, Place, Placed,
@@ -63,9 +64,9 @@ pub trait RawTryLock: RawLock {
     fn try_lock(&self) -> Option<Self::GuardState>;
 }
 
-/// A RawTryLock that can be waited for, for up to @timeout jiffies.
+/// A RawTryLock that can be waited for, for up to @timeout.
 pub trait RawTimedLock: RawTryLock {
-    fn try_lock_timeout(&self, timeout: usize) -> Option<Self::GuardState>;
+    fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<Self::GuardState>;
 }
 
 /// A RawLock that can be taken as one of several of its lockdep class held
@@ -250,8 +251,8 @@ impl<R: RawLock, G: ?Sized, P> Locked<R, G, P> {
         Some(Held::new(self, self.raw.try_lock()?))
     }
 
-    /// lock(), if it's free within @timeout jiffies.
-    pub fn try_lock_timeout(&self, timeout: usize) -> Option<ExclusiveGuard<'_, R, G, P>>
+    /// lock(), if it's free within @timeout.
+    pub fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<ExclusiveGuard<'_, R, G, P>>
     where
         R: RawTimedLock,
     {

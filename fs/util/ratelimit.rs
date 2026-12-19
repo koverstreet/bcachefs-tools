@@ -6,24 +6,24 @@
 //! up to INTERVAL_MAX, so a flood that doesn't stop doesn't fill the log at a
 //! steady BURST per INTERVAL. One quiet interval and it's INTERVAL again.
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering::{Acquire, Relaxed, Release}};
 use crate::message;
-use crate::os::kernel::{jiffies, time_after, HZ};
+use crate::os::time::{AtomicInstant, Coarse, Duration, Instant};
 use crate::util::log::Log;
+use crate::util::projections::Volatile;
 
-const INTERVAL: usize = 5 * HZ;
-const INTERVAL_MAX: usize = 5 * 60 * HZ;
+const INTERVAL: Duration<Coarse> = Duration::from_secs(5);
+const INTERVAL_MAX: Duration<Coarse> = Duration::from_secs(5 * 60);
 const BURST: i32 = 10;
 
 pub struct Ratelimit {
     /// Only ever tried: what finds it held goes by @n_left alone.
-    lock:        AtomicBool,
-    initialized: AtomicBool,
-    /// In jiffies, under @lock
-    begin:       AtomicUsize,
-    interval:    AtomicUsize,
-    n_left:      AtomicI32,
-    missed:      AtomicI32,
+    lock:     AtomicBool,
+    /// Under @lock: None till the first event
+    begin:    AtomicInstant<Coarse>,
+    interval: Volatile<Duration<Coarse>>,
+    n_left:   AtomicI32,
+    missed:   AtomicI32,
 }
 
 impl Default for Ratelimit {
@@ -35,12 +35,11 @@ impl Default for Ratelimit {
 impl Ratelimit {
     pub const fn new() -> Self {
         Ratelimit {
-            lock:        AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
-            begin:       AtomicUsize::new(0),
-            interval:    AtomicUsize::new(INTERVAL),
-            n_left:      AtomicI32::new(0),
-            missed:      AtomicI32::new(0),
+            lock:     AtomicBool::new(false),
+            begin:    AtomicInstant::new(None),
+            interval: Volatile::new(INTERVAL),
+            n_left:   AtomicI32::new(0),
+            missed:   AtomicI32::new(0),
         }
     }
 
@@ -67,32 +66,33 @@ impl Ratelimit {
              * the current lock owner is just about to reset it.
              */
             if !self.trylock() {
-                break 'nolock self.initialized.load(Relaxed) && self.take_left();
+                break 'nolock self.begin.load(Relaxed).is_some() && self.take_left();
             }
 
-            if !self.initialized.load(Relaxed) {
-                self.begin.store(jiffies() as usize, Relaxed);
-                self.initialized.store(true, Relaxed);
-                self.n_left.store(BURST, Relaxed);
-            }
-
-            let now = jiffies();
-            let begin = self.begin.load(Relaxed);
-            let interval = self.interval.load(Relaxed);
-            if time_after(now, begin.wrapping_add(interval)) {
+            let now = Instant::now();
+            let begin = match self.begin.load(Relaxed) {
+                Some(begin) => begin,
+                None => {
+                    self.n_left.store(BURST, Relaxed);
+                    self.begin.store(Some(now), Relaxed);
+                    now
+                }
+            };
+            let interval = self.interval.get();
+            if now > begin + interval {
                 /*
                  * Reset rs_n_left ASAP to reduce false positives
                  * in parallel calls, see above.
                  */
                 self.n_left.store(BURST, Relaxed);
-                self.begin.store(now as usize, Relaxed);
+                self.begin.store(Some(now), Relaxed);
 
                 let m = self.missed.swap(0, Relaxed);
                 // still flooding: events suppressed, and this one within an
                 // interval of the last's end
-                let flooding = m != 0 && !time_after(now, begin.wrapping_add(2 * interval));
-                let next = if flooding { (2 * interval).min(INTERVAL_MAX) } else { INTERVAL };
-                self.interval.store(next as usize, Relaxed);
+                let flooding = m != 0 && now <= begin + interval * 2;
+                let next = if flooding { (interval * 2).min(INTERVAL_MAX) } else { INTERVAL };
+                self.interval.set(next);
 
                 if m != 0 {
                     Log::NO_FS.warn(message!("{func}: {m} callbacks suppressed"));
@@ -116,9 +116,8 @@ impl Ratelimit {
         while !self.trylock() {
             core::hint::spin_loop();
         }
-        self.initialized.store(false, Relaxed);
-        self.begin.store(0, Relaxed);
-        self.interval.store(INTERVAL, Relaxed);
+        self.begin.store(None, Relaxed);
+        self.interval.set(INTERVAL);
         self.n_left.store(0, Relaxed);
         self.missed.store(0, Relaxed);
         self.unlock();

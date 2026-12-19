@@ -132,14 +132,6 @@ pub fn fatal_signal_pending() -> bool {
     unsafe { c::bch2_fatal_signal_pending() }
 }
 
-pub use bcachefs_sched::{jiffies, HZ};
-
-/// The kernel's binding returns its own c_ulong, usize; the same width as
-/// core's.
-pub fn nsecs_to_jiffies(ns: u64) -> crate::util::ffi::c_ulong {
-    unsafe { c::nsecs_to_jiffies(ns) as crate::util::ffi::c_ulong }
-}
-
 // local_clock() is a static inline, with no symbol for Rust: the bindings'
 // wrapper of it.
 pub fn local_clock() -> u64 {

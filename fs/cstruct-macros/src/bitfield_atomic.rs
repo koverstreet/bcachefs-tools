@@ -84,12 +84,6 @@ pub(crate) fn atomic(item: &syn::ItemStruct, storage: &Ident) -> TokenStream {
             crate::locking::bitlock::wait_until(&self.0, how, |w| cond(#name::from_bits(w)))
         }
 
-        /// wait_until(), given up after @timeout jiffies: whether @cond held.
-        #vis fn wait_until_timeout(&self, how: crate::util::sleep::Sleep, timeout: usize,
-                                   mut cond: impl FnMut(#name) -> bool) -> bool {
-            crate::locking::bitlock::wait_until_timeout(&self.0, how, timeout, |w| cond(#name::from_bits(w)))
-        }
-
         /// Wake wait_until()'s waiters, after the change they wait for.
         #vis fn wake(&self) {
             crate::locking::bitlock::wake(&self.0)

@@ -18,7 +18,7 @@ use crate::debug::trace::{events, TraceEvent};
 use crate::errcode::BchError;
 use crate::format::Sb;
 use crate::fs::{Fs, SbLockGuard};
-use crate::os::{kernel::{nsecs_to_jiffies, NSEC_PER_SEC}, percpu::PerCpu, workqueue::Queue};
+use crate::os::{percpu::PerCpu, time::Duration, workqueue::Queue};
 use crate::prt;
 use crate::sb::counters_format::{PersistentCounter, PersistentCounterStable,
     PersistentCounter_arms, SbFieldCounters};
@@ -244,7 +244,7 @@ pub(crate) fn recent_counters(fs: &Fs) {
 }
 
 pub(crate) fn queue_recent(fs: &Fs) {
-    fs.counters_recent.queue(Queue::system_dfl(), nsecs_to_jiffies(NSEC_PER_SEC / 2));
+    fs.counters_recent.queue(Queue::system_dfl(), Duration::from_millis(500));
 }
 
 /// The superblock's counters into memory, as both the counts now and at

@@ -141,8 +141,8 @@ use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, Jo
     JournalWrite, JournalWriteRef, JsetBuf, JsetExtent, WriteAlloc};
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
     Mutex, MutexNoio, PercpuRwSem, SpinLockIrq};
-use crate::os::kernel::{jiffies, jiffies_to_msecs, local_clock, msecs_to_jiffies, time_after,
-    unlikely, HZ, WRITE};
+use crate::os::kernel::{local_clock, unlikely, WRITE};
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::os::kthread::Daemon;
 use crate::os::workqueue::{DelayedWork, OnQueue, Own, ReffedWork, Workqueue, WqFlags};
 use crate::types::CacheAligned;
@@ -394,7 +394,7 @@ pub struct JournalLocked {
 
     pub dirty_entry_bytes: usize,
     pub space: EnumArray<JournalSpaceFrom, JournalSpace>,
-    pub last_flush_write: usize,
+    pub last_flush_write: Instant<Coarse>,
     pub nr_flush_writes: u64,
     pub nr_noflush_writes: u64,
     pub entry_bytes_written: u64,
@@ -619,7 +619,7 @@ nest! {
         pub reclaim_thread: ReclaimThread,
         /* Its wakes that aren't kicks: it's started again, or an entry's open */
         pub reclaim_events: EventCount,
-        pub next_reclaim: Volatile<usize>,
+        pub next_reclaim: Volatile<Instant<Coarse>>,
 
         pub flush_in_progress: AtomicPtr<JournalEntryPin>,
         pub flush_in_progress_dropped: Volatile<bool>,
@@ -1155,7 +1155,7 @@ impl Journal {
     {
         self.res_get_waiting(res, u64s, watermark, flags, |ev, cond, timeout| match trans {
             Some(trans) => trans.wait_until_timeout(ev, || cond().then_some(()), timeout).is_some(),
-            None => ev.wait_until(Sleep::UNINTERRUPTIBLE.timeout(timeout as usize), || cond().then_some(())).is_ok(),
+            None => ev.wait_until(Sleep::UNINTERRUPTIBLE.timeout(timeout), || cond().then_some(())).is_ok(),
         })
     }
 
@@ -1163,7 +1163,7 @@ impl Journal {
     /// transaction does it.
     #[inline(always)]
     pub fn res_get_waiting(&self, res: &mut JournalRes, u64s: u32, watermark: Watermark, flags: JournalResFlags,
-                           mut wait: impl FnMut(&EventCount, &mut dyn FnMut() -> bool, isize) -> bool)
+                           mut wait: impl FnMut(&EventCount, &mut dyn FnMut() -> bool, Duration<Coarse>) -> bool)
         -> Result<(), BchError>
     {
         ebug_assert!(!res.ref_, "journal reservation taken while holding one");
@@ -1503,7 +1503,7 @@ impl Journal {
 
         drop(early);
 
-        self.write_work.queue(Own, msecs_to_jiffies(fs.opts().journal_flush_delay.get()));
+        self.write_work.queue(Own, Duration::from_millis(fs.opts().journal_flush_delay.get().into()));
 
         Ok(())
     }
@@ -1823,7 +1823,7 @@ impl Journal {
      */
     #[inline(never)]
     fn res_get_slowpath(&self, res: &mut JournalRes, watermark: Watermark, flags: JournalResFlags,
-                        wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, isize) -> bool)
+                        wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, Duration<Coarse>) -> bool)
         -> Result<(), BchError>
     {
         if flags.contains(JournalResFlags::NONBLOCK) {
@@ -1839,7 +1839,7 @@ impl Journal {
          * slowest member is not a journal member.
          */
         let online: DevsMask = fs.devs_online.load_values();
-        let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 2).max(HZ * 10) as isize;
+        let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 2).max(Duration::from_secs(10));
 
         let ret = Cell::new(Ok(()));
         let mut got = || {
@@ -1856,11 +1856,11 @@ impl Journal {
         if !self.flags.swap(JournalFlag::stuck_reported, true) {
             let mut msg = fs.log().msg();
             prt!(&mut *msg, "Journal stuck? Waited for {}s, err {}\n",
-                 total_wait / HZ as isize, crate::errcode::display_or(ret.get().err(), ""));
+                 total_wait.as_secs(), crate::errcode::display_or(ret.get().err(), ""));
             self.to_text(&mut msg);
         }
 
-        wait(isize::MAX);
+        wait(Duration::MAX);
         self.flags.set(JournalFlag::stuck_reported, false);
         ret.get()
     }
@@ -2066,7 +2066,7 @@ impl Journal {
          * bounds this even when it holds no journal.
          */
         let online: DevsMask = fs.devs_online.load_values();
-        let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 5).max(HZ * 10);
+        let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 5).max(Duration::from_secs(10));
 
         if slot.as_ref().as_pin_ref().expect("just made").armed() {
             stack_pin_init!(let _timer = Timer::new(timed_out, total_wait));
@@ -2076,7 +2076,7 @@ impl Journal {
             let done = (&mut wait).wait_sync(Sleep::UNINTERRUPTIBLE);
             if done & FLUSHED == 0 {
                 let mut msg = fs.log().msg();
-                prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", total_wait / HZ);
+                prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", total_wait.as_secs());
                 self.to_text(&mut msg);
             }
         }
@@ -2345,7 +2345,6 @@ impl Journal {
         use JournalSpaceFrom::*;
 
         let fs = self.fs();
-        let now = jiffies();
         let nr_writes = g.nr_flush_writes + g.nr_noflush_writes;
 
         out.tabstops_reset();
@@ -2382,9 +2381,7 @@ impl Journal {
         prt!(out, "free buf:\t{}\n",                    g.free_buf.as_ref().map_or(0, |b| b.size()));
         prt!(out, "nr direct reclaim:\t{}\n",           self.reclaim_lock.nr_direct_reclaim.get());
         prt!(out, "nr background reclaim:\t{}\n",       self.reclaim_lock.nr_background_reclaim.get());
-        let next_reclaim = self.next_reclaim.get();
-        prt!(out, "reclaim runs in:\t{} ms\n",
-             if time_after(next_reclaim, now) { jiffies_to_msecs(next_reclaim.wrapping_sub(jiffies())) } else { 0 });
+        prt!(out, "reclaim runs in:\t{} ms\n", (self.next_reclaim.get() - Instant::now()).as_millis());
         prt!(out, "blocked:\t{}\n",                     self.lock.blocked.get());
         prt!(out, "flush_wait:\t{}\n",                  u32::from(self.flush_waiting()));
         prt!(out, "current entry sectors:\t{}\n",       g.cur_entry_sectors);

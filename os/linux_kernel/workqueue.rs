@@ -33,6 +33,7 @@ use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use crate::util::ffi::c_ulong;
+use super::time::{Coarse, Duration};
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
@@ -328,6 +329,11 @@ pub struct RawDelayedWork {
 unsafe impl Send for RawDelayedWork {}
 unsafe impl Sync for RawDelayedWork {}
 
+/// Clamped to MAX_JIFFY_OFFSET, as msecs_to_jiffies() clamps.
+fn jiffies_arg(d: Duration<Coarse>) -> usize {
+    d.ticks().min((isize::MAX >> 1) as u64 - 1) as usize
+}
+
 impl RawDelayedWork {
     /// The work, and its timer, each with a lockdep class of its own.
     #[doc(hidden)]
@@ -356,24 +362,24 @@ impl RawDelayedWork {
         self.work.get()
     }
 
-    /// Run on @wq after @delay jiffies: queue_delayed_work(). False if it was
+    /// Run on @wq after @delay: queue_delayed_work(). False if it was
     /// already queued - then that run is the one there'll be.
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn queue(&self, wq: &Queue, delay: c_ulong) -> bool {
-        unsafe { c::queue_delayed_work(wq.as_ptr(), self.as_ptr(), delay) }
+    pub unsafe fn queue(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
+        unsafe { c::queue_delayed_work(wq.as_ptr(), self.as_ptr(), jiffies_arg(delay) as c_ulong) }
     }
 
-    /// Run on @wq after @delay jiffies, from now - re-armed if it was already
+    /// Run on @wq after @delay, from now - re-armed if it was already
     /// queued: mod_delayed_work().
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn modify(&self, wq: &Queue, delay: c_ulong) -> bool {
+    pub unsafe fn modify(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
         unsafe {
             kernel::bindings::mod_delayed_work_on(kernel::bindings::wq_misc_consts_WORK_CPU_UNBOUND as i32,
-                                                  wq.as_ptr().cast(), self.as_ptr().cast(), delay as usize)
+                                                  wq.as_ptr().cast(), self.as_ptr().cast(), jiffies_arg(delay))
         }
     }
 

@@ -39,8 +39,8 @@ use crate::journal::reclaim::JournalSpaceFrom::journal_space_discarded;
 use crate::journal::validate::jset_validate;
 use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
 use crate::os::bio::{BioHead, BioRange, MappedPages};
-use crate::os::kernel::{jiffies, ktime_get_real_seconds, local_clock, msecs_to_jiffies,
-    time_after_eq, unlikely, WRITE};
+use crate::os::kernel::{ktime_get_real_seconds, local_clock, unlikely, WRITE};
+use crate::os::time::{Duration, Instant};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
 use crate::sb::{members::{DevIoRef, DevWriteRefKind}, members_format::MEMBERS_MAX};
@@ -1520,8 +1520,7 @@ impl Journal {
             return true;
         }
 
-        time_after_eq(jiffies(),
-                      g.last_flush_write.wrapping_add(msecs_to_jiffies(self.fs().opts().journal_flush_delay.get())))
+        g.last_flush_write.elapsed() >= Duration::from_millis(self.fs().opts().journal_flush_delay.get().into())
     }
 
     fn should_flush(&self, g: &JournalGuard<'_>, w: &JournalBuf, seq: u64) -> bool {
@@ -1568,7 +1567,7 @@ impl Journal {
         };
 
         if flush {
-            g.last_flush_write = jiffies();
+            g.last_flush_write = Instant::now();
             g.nr_flush_writes += 1;
 
             self.flags.set(JournalFlag::need_flush_write, false);
@@ -1580,7 +1579,7 @@ impl Journal {
              * journal_flush_delay.
              */
             if seq != fs.journal_cur_seq() {
-                self.write_work.modify(Own, msecs_to_jiffies(fs.opts().journal_flush_delay.get()));
+                self.write_work.modify(Own, Duration::from_millis(fs.opts().journal_flush_delay.get().into()));
             } else {
                 self.write_work.cancel();
             }

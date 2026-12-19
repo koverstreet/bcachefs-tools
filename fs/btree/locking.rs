@@ -25,7 +25,8 @@ use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, Si
     SixLockInitFlags, SixLockType};
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
     ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
-use crate::os::kernel::{jiffies, likely, local_clock, msecs_to_jiffies, race_fault, time_after, HZ, READ};
+use crate::os::kernel::{likely, local_clock, race_fault, READ};
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::os::percpu::{migrate_disable, migrate_enable, raw_smp_processor_id};
 use crate::prt;
 use crate::util::alloc::Flags;
@@ -1132,14 +1133,14 @@ impl BtreeTrans<'_> {
             }
         }
 
-        let lock_time = self.srcu_lock_time.get();
+        let held = self.srcu_lock_time.get().elapsed();
         if !self.srcu_io_submitted() &&
-           time_after(jiffies(), lock_time.wrapping_add(HZ * 10)) &&
-           time_after(jiffies(), lock_time.wrapping_add(srcu_hold_warn_thresh(fs))) {
+           held > Duration::from_secs(10) &&
+           held > srcu_hold_warn_thresh(fs) {
             let mut msg = crate::ratelimit!(fs.log()).msg();
 
             prt!(&mut msg, "btree trans held srcu lock (delaying memory reclaim) for {} seconds\n",
-                 jiffies().wrapping_sub(lock_time) / HZ);
+                 held.as_secs());
             fs.counters.recent_to_text(&mut msg);
 
             let _ = prt_current_backtrace(&mut msg, 0);
@@ -1153,7 +1154,7 @@ impl BtreeTrans<'_> {
     pub(crate) fn srcu_lock(&self) {
         if !self.srcu_held() {
             self.srcu_idx.set(self.fs().btree.trans.barrier.read_lock().into_raw());
-            self.srcu_lock_time.set(jiffies());
+            self.srcu_lock_time.set(Instant::now());
             self.set_srcu_held(true);
         }
     }
@@ -1161,7 +1162,7 @@ impl BtreeTrans<'_> {
     /// An attempt's start, for the SRCU lock: dropped if it's been held for
     /// 10ms. @ret_ip is unlock_long's, C's _RET_IP_.
     pub(crate) fn srcu_begin(&self, paths: &mut Paths<'_>, ret_ip: usize) {
-        if self.srcu_held() && time_after(jiffies(), self.srcu_lock_time.get().wrapping_add(msecs_to_jiffies(10))) {
+        if self.srcu_held() && self.srcu_lock_time.get().elapsed() > Duration::from_millis(10) {
             self.unlock_long_from(paths, ret_ip);
         }
 
@@ -1175,26 +1176,27 @@ impl BtreeTrans<'_> {
      *
      * The trans takes an SRCU read lock on bch2_trans_begin(); holding it across
      * a long blocking wait stalls memory reclaim. So if SRCU has been held for
-     * longer than HZ when we're about to wait, drop it now (via unlock_long) and
-     * let the caller wait the full timeout SRCU-free.
+     * longer than a second when we're about to wait, drop it now (via unlock_long)
+     * and let the caller wait the full timeout SRCU-free.
      *
-     * Otherwise cap the returned timeout at the unconsumed portion of HZ — the
-     * caller's wait will time out before SRCU has been held too long, and on
+     * Otherwise cap the returned timeout at the unconsumed portion of the second —
+     * the caller's wait will time out before SRCU has been held too long, and on
      * the next call (after the caller's natural retry) we'll be in the
-     * elapsed >= HZ branch and drop SRCU here.
+     * elapsed >= max branch and drop SRCU here.
      */
     /// None for no cap: SRCU isn't held, or it's just been dropped.
-    fn srcu_wait_budget(&self, paths: &mut Paths<'_>) -> Option<usize> {
+    fn srcu_wait_budget(&self, paths: &mut Paths<'_>) -> Option<Duration<Coarse>> {
         if !self.srcu_held() {
             return None;
         }
 
-        let elapsed = jiffies().wrapping_sub(self.srcu_lock_time.get());
-        if elapsed >= HZ {
+        let elapsed = self.srcu_lock_time.get().elapsed();
+        let max = Duration::from_secs(1);
+        if elapsed >= max {
             self.unlock_long_from(paths, crate::ret_ip!());
             return None;
         }
-        Some(HZ - elapsed)
+        Some(max - elapsed)
     }
 
     /// Waits on @ev until @cond. For up to a second it keeps the SRCU lock
@@ -1203,47 +1205,48 @@ impl BtreeTrans<'_> {
     /// caller must have dropped its btree locks. @cond is called once per
     /// wake, so it may be a trylock.
     pub fn wait_until<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>) -> T {
-        self.wait_until_by(ev, cond, isize::MAX, || self.srcu_wait_budget(&mut self.paths()))
+        self.wait_until_by(ev, cond, None, || self.srcu_wait_budget(&mut self.paths()))
             .expect("an untimed wait timed out")
     }
 
-    /// wait_until(), for up to @timeout jiffies - c_long::MAX for no limit:
-    /// None if it timed out.
-    pub fn wait_until_timeout<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>, timeout: isize)
-        -> Option<T>
-    {
-        self.wait_until_by(ev, cond, timeout, || self.srcu_wait_budget(&mut self.paths()))
+    /// wait_until(), for up to @timeout - Duration::MAX for no limit: None if
+    /// it timed out.
+    pub fn wait_until_timeout<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>,
+                                 timeout: Duration<Coarse>) -> Option<T> {
+        self.wait_until_by(ev, cond, Instant::now().checked_add(timeout), || self.srcu_wait_budget(&mut self.paths()))
     }
 
     /// wait_until(), under the caller's borrow of the path table: @cond
     /// mustn't take one.
     pub(in crate::btree) fn wait_until_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
                                              cond: impl FnMut() -> Option<T>) -> T {
-        self.wait_until_timeout_in(paths, ev, cond, isize::MAX).expect("an untimed wait timed out")
+        self.wait_until_by(ev, cond, None, || self.srcu_wait_budget(paths)).expect("an untimed wait timed out")
     }
 
     pub(in crate::btree) fn wait_until_timeout_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
-                                                     cond: impl FnMut() -> Option<T>, timeout: isize)
+                                                     cond: impl FnMut() -> Option<T>, timeout: Duration<Coarse>)
         -> Option<T>
     {
-        self.wait_until_by(ev, cond, timeout, || self.srcu_wait_budget(paths))
+        self.wait_until_by(ev, cond, Instant::now().checked_add(timeout), || self.srcu_wait_budget(paths))
     }
 
-    fn wait_until_by<T>(&self, ev: &EventCount, mut cond: impl FnMut() -> Option<T>, timeout: isize,
-                        mut srcu_budget: impl FnMut() -> Option<usize>) -> Option<T> {
-        let start = jiffies();
+    fn wait_until_by<T>(&self, ev: &EventCount, mut cond: impl FnMut() -> Option<T>,
+                        deadline: Option<Instant<Coarse>>,
+                        mut srcu_budget: impl FnMut() -> Option<Duration<Coarse>>) -> Option<T> {
         loop {
             let seen = ev.snapshot();
             if let Some(v) = cond() {
                 return Some(v);
             }
-            let left = timeout - jiffies().wrapping_sub(start) as isize;
-            if left <= 0 {
+            let left = deadline.map(|d| d - Instant::now());
+            if left.is_some_and(Duration::is_zero) {
                 return None;
             }
-            let left = srcu_budget().map_or(left, |b| left.min(b as isize));
-            // timing out is the budget or @timeout running out: both rechecked above
-            let _ = ev.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(left as usize));
+            // timing out is the budget or @deadline running out: both rechecked above
+            match left.into_iter().chain(srcu_budget()).min() {
+                Some(left) => { let _ = ev.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(left)); }
+                None       => { let Ok(()) = ev.wait(seen, Sleep::UNINTERRUPTIBLE); }
+            }
         }
     }
 
@@ -1254,7 +1257,7 @@ impl BtreeTrans<'_> {
 
         while !clear(b.flags.load(Relaxed)) {
             match self.srcu_wait_budget(paths) {
-                Some(left) => { b.flags.wait_until_timeout(Sleep::UNINTERRUPTIBLE.io(), left, clear); }
+                Some(left) => { let _ = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io().timeout(left), clear); }
                 None       => { let Ok(()) = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io(), clear); }
             }
         }
@@ -1359,9 +1362,9 @@ impl BtreeTrans<'_> {
  * slow storage. The lock is held over btree node reads on any online device,
  * so that's the latency we key off.
  */
-fn srcu_hold_warn_thresh(fs: &Fs) -> usize {
+fn srcu_hold_warn_thresh(fs: &Fs) -> Duration<Coarse> {
     let online: DevsMask = fs.devs_online.load_values();
-    (fs.dev_latency_max(&online, READ as i32) * 2).max(HZ * 10)
+    (fs.dev_latency_max(&online, READ as i32) * 2).max(Duration::from_secs(10))
 }
 
 impl BtreeBkeyCachedCommon {

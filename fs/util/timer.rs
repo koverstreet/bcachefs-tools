@@ -10,7 +10,7 @@ use core::mem::offset_of;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use crate::new_timer;
-use crate::os::kernel::jiffies;
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::os::timer::{run_raw, RawTimer, TimerList};
 use crate::util::task::DynDone;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
@@ -27,14 +27,14 @@ pub struct Timer<'a> {
 unsafe impl Sync for Timer<'_> {}
 
 impl<'a> Timer<'a> {
-    /// @done completed in @delay jiffies.
-    pub fn new(done: DynDone<'a>, delay: usize) -> impl PinInit<Self> {
+    /// @done completed in @delay.
+    pub fn new(done: DynDone<'a>, delay: Duration<Coarse>) -> impl PinInit<Self> {
         pin_init!(Self {
             timer <- new_timer!(run_raw::<Self>, "bcachefs timer"),
             done:  UnsafeCell::new(Some(done)),
         })
         .pin_chain(move |t| {
-            t.timer.modify(jiffies().wrapping_add(delay));
+            t.timer.modify(Instant::now() + delay);
             Ok::<(), Infallible>(())
         })
     }

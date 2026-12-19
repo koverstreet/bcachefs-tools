@@ -20,6 +20,7 @@
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use time::{Coarse, Duration, Instant};
 
 #[cfg(kernel)]
 #[path = "kernel.rs"]
@@ -32,7 +33,7 @@ use user as port;
 
 pub mod time;
 
-pub use port::{jiffies, HZ, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
+pub use port::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 
 /// A word futex_wait() can wait on.
@@ -81,22 +82,19 @@ pub enum SleepError {
 /// How to sleep: the task state, and whether it's counted as waiting on IO.
 /// E is what ending without the condition true is: Infallible when it can't.
 ///
-/// A timeout is in jiffies, for the whole sleep, not each pass: what
-/// schedule_timeout() returns, the time left, is the next pass's.
+/// A timeout is for the whole sleep, not each pass: what schedule_timeout()
+/// returns, the time left, is the next pass's.
 #[derive(Clone, Copy)]
 pub struct Sleep<E = Infallible> {
     state:   u32,
     io:      bool,
-    timeout: isize,
+    timeout: Option<Duration<Coarse>>,
     _e:      PhantomData<E>,
 }
 
-/// MAX_SCHEDULE_TIMEOUT: no timeout
-const FOREVER: isize = isize::MAX;
-
 impl<E> Sleep<E> {
     const fn state(state: u32) -> Self {
-        Sleep { state, io: false, timeout: FOREVER, _e: PhantomData }
+        Sleep { state, io: false, timeout: None, _e: PhantomData }
     }
 
     pub const fn freezable(self) -> Self {
@@ -108,19 +106,14 @@ impl<E> Sleep<E> {
         Sleep { io: true, ..self }
     }
 
-    pub const fn timeout(self, jiffies: usize) -> Sleep<SleepError> {
-        let timeout = if jiffies >= FOREVER as usize { FOREVER - 1 } else { jiffies as isize };
-        Sleep { state: self.state, io: self.io, timeout, _e: PhantomData }
+    pub const fn timeout(self, timeout: Duration<Coarse>) -> Sleep<SleepError> {
+        Sleep { state: self.state, io: self.io, timeout: Some(timeout), _e: PhantomData }
     }
 
     /// What's left of this sleep's timeout, started at @start: for a wait
     /// that sleeps more than once.
-    pub fn since(self, start: usize) -> Self {
-        if self.timeout == FOREVER {
-            return self;
-        }
-        let left = self.timeout - jiffies().wrapping_sub(start) as isize;
-        Sleep { timeout: left.max(0), ..self }
+    pub fn since(self, start: Instant<Coarse>) -> Self {
+        Sleep { timeout: self.timeout.map(|t| t.saturating_sub(start.elapsed())), ..self }
     }
 
     /// The task state it sleeps in.
@@ -134,7 +127,10 @@ impl<E> Sleep<E> {
 
     /// What schedule_timeout() is given: MAX_SCHEDULE_TIMEOUT for none.
     pub fn jiffies_left(&self) -> isize {
-        self.timeout
+        match self.timeout {
+            None    => isize::MAX,
+            Some(t) => t.ticks().min(isize::MAX as u64 - 1) as isize,
+        }
     }
 }
 

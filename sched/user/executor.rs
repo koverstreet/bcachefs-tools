@@ -36,7 +36,8 @@
 
 use super::rcu::RcuCpu;
 use super::ring::{reap, ring_sleep};
-use super::{jiffies, put_task_struct, schedule, set_current, Thread, wake_up_process, HZ, TASK_RUNNING};
+use super::{put_task_struct, schedule, set_current, Thread, wake_up_process, TASK_RUNNING};
+use crate::time::{Coarse, Duration, Instant};
 use core::cell::{Cell, RefCell};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
@@ -46,13 +47,12 @@ use rustix::thread::{futex, sched_getaffinity, sched_setaffinity, CpuSet};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
-use std::time::Duration;
 
 pub(super) type Coro = Coroutine<(), (), (), DefaultStack>;
 
 pub(super) const STACK_SIZE: usize = if cfg!(debug_assertions) { 256 << 10 } else { 32 << 10 };
 
-const SLICE: usize = HZ / 250;
+const SLICE: Duration<Coarse> = Duration::from_millis(4);
 
 const RUNNING: u32 = 0;
 const IDLE: u32 = 1;
@@ -65,12 +65,12 @@ pub struct Executor {
 
 struct Local {
     runq:   VecDeque<*mut Thread>,
-    timers: Vec<(usize, *mut Thread)>,
+    timers: Vec<(Instant<Coarse>, *mut Thread)>,
 }
 
 thread_local! {
     static THIS:        Cell<*const Executor> = const { Cell::new(ptr::null()) };
-    static SWITCHED_IN: Cell<usize> = const { Cell::new(0) };
+    static SWITCHED_IN: Cell<Option<Instant<Coarse>>> = const { Cell::new(None) };
     static LOCAL:       RefCell<Local> = const { RefCell::new(Local { runq: VecDeque::new(), timers: Vec::new() }) };
 }
 
@@ -122,10 +122,6 @@ pub(super) fn pick() -> &'static Executor {
     &all[NEXT.fetch_add(1, Relaxed) % all.len()]
 }
 
-fn time_after_eq(a: usize, b: usize) -> bool {
-    a.wrapping_sub(b) as isize >= 0
-}
-
 impl Executor {
     /// # Safety
     /// @p is a live coroutine of this executor's, its on_rq just set.
@@ -165,7 +161,7 @@ impl Executor {
         })
     }
 
-    pub(super) fn sleep_until(&self, t: *mut Thread, expire: usize) {
+    pub(super) fn sleep_until(&self, t: *mut Thread, expire: Instant<Coarse>) {
         LOCAL.with_borrow_mut(|l| l.timers.push((expire, t)));
         schedule();
         LOCAL.with_borrow_mut(|l| l.timers.retain(|&(_, p)| p != t));
@@ -175,7 +171,7 @@ impl Executor {
     /// @t is a live coroutine of this executor's, popped off its run queue.
     unsafe fn run(&self, t: *mut Thread) {
         set_current(t);
-        SWITCHED_IN.set(jiffies());
+        SWITCHED_IN.set(Some(Instant::now()));
 
         let coro = unsafe { (*(*t).coro.get()).as_mut() }.expect("a queued kthread's coroutine");
         let ret = catch_unwind(AssertUnwindSafe(|| coro.resume(())));
@@ -208,10 +204,10 @@ impl Executor {
     }
 
     fn fire_timers(&self) {
-        let now = jiffies();
+        let now = Instant::now();
         let due: Vec<_> = LOCAL.with_borrow_mut(|l| {
             let mut due = Vec::new();
-            l.timers.retain(|&(at, t)| !time_after_eq(now, at) || { due.push(t); false });
+            l.timers.retain(|&(at, t)| at > now || { due.push(t); false });
             due
         });
         for t in due {
@@ -219,15 +215,14 @@ impl Executor {
         }
     }
 
-    fn next_timer(&self) -> Option<usize> {
-        let now = jiffies();
-        LOCAL.with_borrow(|l| l.timers.iter().map(|&(at, _)| at).min_by_key(|at| at.wrapping_sub(now) as isize))
+    fn next_timer(&self) -> Option<Instant<Coarse>> {
+        LOCAL.with_borrow(|l| l.timers.iter().map(|&(at, _)| at).min())
     }
 }
 
 pub(super) fn need_resched() -> bool {
     let Some(e) = (unsafe { THIS.get().as_ref() }) else { return false };
-    e.queued() && jiffies().wrapping_sub(SWITCHED_IN.get()) >= SLICE
+    e.queued() && SWITCHED_IN.get().is_some_and(|t| t.elapsed() >= SLICE)
 }
 
 fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Sender<()>) {
@@ -254,8 +249,7 @@ fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Send
             e.state.store(RUNNING, Relaxed);
             continue;
         }
-        let timeout = e.next_timer()
-            .map(|at| Duration::from_millis((at.wrapping_sub(jiffies()) as isize).max(0) as u64 * 1000 / HZ as u64));
+        let timeout = e.next_timer().map(|at| core::time::Duration::from(at - Instant::now()));
         e.rcu.idle(|| {
             if !ring_sleep(&e.state, IDLE, timeout) {
                 let to = timeout.map(|t| futex::Timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ });

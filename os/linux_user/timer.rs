@@ -7,8 +7,7 @@
 
 use crate::locking::{Locked, SpinLock};
 use crate::os::kthread::KthreadRef;
-use crate::os::kernel::{jiffies, time_after_eq};
-use crate::util::ffi::c_ulong;
+use crate::os::time::{Coarse, Instant};
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 use crate::util::futex::EventCount;
@@ -40,7 +39,7 @@ pub unsafe fn run_raw<T: RawTimer>(timer: *mut TimerList) {
 }
 
 struct Pending {
-    at:    c_ulong,
+    at:    Instant<Coarse>,
     timer: NonNull<TimerList>,
 }
 
@@ -62,8 +61,8 @@ fn timer_thread() {
     loop {
         let seen = ADDED.snapshot();
         let mut st = LOCK.lock();
-        let now = jiffies();
-        if let Some(i) = st.pending.iter().position(|p| time_after_eq(now, p.at)) {
+        let now = Instant::now();
+        if let Some(i) = st.pending.iter().position(|p| p.at <= now) {
             let t = st.pending.swap_remove(i).timer;
             st.running = Some(t);
             drop(st);
@@ -73,11 +72,11 @@ fn timer_thread() {
             continue;
         }
 
-        let next = st.pending.iter().map(|p| p.at.wrapping_sub(now)).min();
+        let next = st.pending.iter().map(|p| p.at).min();
         drop(st);
         match next {
-            None    => { let Ok(()) = ADDED.wait(seen, Sleep::IDLE); }
-            Some(j) => { let _ = ADDED.wait(seen, Sleep::IDLE.timeout(j)); }
+            None     => { let Ok(()) = ADDED.wait(seen, Sleep::IDLE); }
+            Some(at) => { let _ = ADDED.wait(seen, Sleep::IDLE.timeout(at - now)); }
         }
     }
 }
@@ -104,9 +103,9 @@ impl TimerList {
             .is_some()
     }
 
-    /// Run at @expires, in jiffies - moved there if it was pending:
-    /// mod_timer(). Whether it was.
-    pub fn modify(&self, expires: c_ulong) -> bool {
+    /// Run at @expires - moved there if it was pending: mod_timer(). Whether
+    /// it was.
+    pub fn modify(&self, expires: Instant<Coarse>) -> bool {
         let mut st = LOCK.lock();
         let was = self.remove(&mut st);
         st.pending.push(Pending { at: expires, timer: NonNull::from(self) });

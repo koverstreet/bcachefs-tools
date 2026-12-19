@@ -71,7 +71,7 @@ use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
 use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::opts::FsckErrOpt;
-use crate::os::{kernel::{jiffies, time_after, HZ}, workqueue::Queue};
+use crate::os::{time::{Duration, Instant}, workqueue::Queue};
 use crate::posix::{inode::Inodes, namei::{inum_snapshot_to_path, inum_to_path}};
 use crate::sb::errors::{FsckFlags, SbErrorEntryCpu, SbErrorId};
 use crate::sb::members_format::MemberErrorType;
@@ -969,8 +969,8 @@ impl Dev {
     pub fn io_error(&self, ty: MemberErrorType) {
         self.errors[ty].fetch_add(1, Relaxed);
 
-        if ty == MemberErrorType::write && self.write_errors_start.load(Relaxed) == 0 {
-            self.write_errors_start.store(jiffies() as usize, Relaxed);
+        if ty == MemberErrorType::write && self.write_errors_start.load(Relaxed).is_none() {
+            self.write_errors_start.store(Some(Instant::now()), Relaxed);
         }
 
         self.io_error_work.queue(Queue::system_long());
@@ -981,9 +981,9 @@ pub(crate) fn io_error_work(ca: &Dev) {
     let fs = ca.fs();
 
     // XXX: if it's reads or checksums that are failing, set it to failed
-    let start = ca.write_errors_start.load(Relaxed);
-    let timeout = usize::from(fs.opts.write_error_timeout.get());
-    if start == 0 || !time_after(jiffies(), start.wrapping_add(timeout * HZ)) {
+    let timeout = fs.opts.write_error_timeout.get();
+    if ca.write_errors_start.load(Relaxed)
+        .is_none_or(|start| start.elapsed() <= Duration::from_secs(timeout.into())) {
         return;
     }
 

@@ -167,6 +167,7 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
 #[cfg(test)]
 mod test {
     use crate::{futex_wait, futex_wake, Sleep, SleepError};
+    use crate::time::Duration;
     use crate::user::{run_in_kthread, set_cpu_online};
     use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}};
 
@@ -206,8 +207,9 @@ mod test {
     fn timeout() {
         in_kthread(|| {
             let w = AtomicU32::new(0);
-            assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(10)), Err(SleepError::Timeout));
-            assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(10)), Ok(()));
+            let ten = Duration::from_millis(10);
+            assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(ten)), Err(SleepError::Timeout));
+            assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(ten)), Ok(()));
         });
     }
 }

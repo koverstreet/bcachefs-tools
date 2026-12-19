@@ -37,7 +37,7 @@ use crate::util::ffi::Opaque;
 use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use crate::util::ffi::c_ulong;
+use crate::os::time::{Coarse, Duration};
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
@@ -314,21 +314,21 @@ impl RawDelayedWork {
         self.work.get()
     }
 
-    /// Run on @wq after @delay jiffies: queue_delayed_work(). False if it was
+    /// Run on @wq after @delay: queue_delayed_work(). False if it was
     /// already queued - then that run is the one there'll be.
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn queue(&self, wq: &Queue, delay: c_ulong) -> bool {
+    pub unsafe fn queue(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
         unsafe { queues::queue_delayed_work(wq.as_ptr(), self.as_ptr(), delay) }
     }
 
-    /// Run on @wq after @delay jiffies, from now - re-armed if it was already
+    /// Run on @wq after @delay, from now - re-armed if it was already
     /// queued: mod_delayed_work().
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn modify(&self, wq: &Queue, delay: c_ulong) -> bool {
+    pub unsafe fn modify(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
         unsafe { queues::mod_delayed_work(wq.as_ptr(), self.as_ptr(), delay) }
     }
 

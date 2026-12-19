@@ -249,6 +249,7 @@ use crate::os::file::read_file;
 use crate::os::kernel::{ktime_get_real_seconds, READ, WRITE};
 use crate::os::kobject::{into_ref, GroupList, KobjOwner, Kobject};
 use crate::os::percpu::{Counters, PerCpu};
+use crate::os::time::{AtomicInstant, Coarse};
 use crate::os::workqueue::ReffedWork;
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
@@ -348,9 +349,8 @@ pub struct Dev {
     pub mi: Volatile<MemberCpu>,
     pub btree_allocated_bitmap_gc: Volatile<u64>,
     pub errors: EnumArray<MemberErrorType, AtomicI64>,
-    /// Written racing C's plain reads and stores, as C's are: atomic here,
-    /// so Rust's are through a shared bch_dev.
-    pub write_errors_start: AtomicUsize,
+    #[init(AtomicInstant::new(None))]
+    pub write_errors_start: AtomicInstant<Coarse>,
     pub flags: EnumSet<DevFlag, AtomicUsize>,
 
     pub uuid: __uuid_t,

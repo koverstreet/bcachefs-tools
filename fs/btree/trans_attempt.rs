@@ -58,6 +58,7 @@ use crate::btree::node::iter::KeyIter;
 use crate::btree::node::BtreeWriteType;
 use crate::btree::path::Paths;
 use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox, TransGuard};
+use crate::os::time::{Coarse, Duration};
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
@@ -431,7 +432,7 @@ impl<'t> TransAttempt<'t> {
     }
 
     pub fn wait_until_timeout<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>,
-                                 timeout: isize) -> Option<T> {
+                                 timeout: Duration<Coarse>) -> Option<T> {
         self.trans.wait_until_timeout(ev, cond, timeout)
     }
 

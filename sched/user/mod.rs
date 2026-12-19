@@ -44,7 +44,7 @@ use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use crate::time::{Clock, Coarse};
+use crate::time::{Clock, Coarse, Duration, Instant};
 
 /// The kernel's: a word.
 #[allow(non_camel_case_types)]
@@ -66,25 +66,15 @@ pub const TASK_IDLE:            u32 = TASK_UNINTERRUPTIBLE | TASK_NOLOAD;
 
 pub const TASK_COMM_LEN:        usize = 16;
 
-/// Jiffies a second.
-pub const HZ: usize = 1000;
-
-const NSEC_PER_SEC: u64 = 1_000_000_000;
-const NSEC_PER_JIFFY: u64 = NSEC_PER_SEC / HZ as u64;
-
-/// The jiffies count: the kernel's computed from sched_clock(), the coarse
-/// monotonic clock here.
-pub fn jiffies() -> usize {
-    Coarse::read() as usize
-}
-
 /// The coarse monotonic clock, in ticks of a millisecond.
 impl Clock for Coarse {
-    const TICKS_PER_SEC: u64 = HZ as u64;
+    const TICKS_PER_SEC: u64 = 1000;
 
     fn read() -> u64 {
+        const NSEC_PER_SEC: u64 = 1_000_000_000;
+
         let t = clock_gettime(ClockId::MonotonicCoarse);
-        (t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / NSEC_PER_JIFFY
+        (t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / (NSEC_PER_SEC / Self::TICKS_PER_SEC)
     }
 }
 
@@ -451,11 +441,9 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
         return 0;
     }
 
-    let expire = jiffies().wrapping_add(timeout as c_ulong);
-
-    let t = current_kthread();
-    t.executor.sleep_until(current(), expire);
-    (expire.wrapping_sub(jiffies()) as c_long).max(0)
+    let expire = Instant::now() + Duration::from_ticks(timeout as u64);
+    current_kthread().executor.sleep_until(current(), expire);
+    (expire - Instant::now()).ticks() as c_long
 }
 
 pub fn io_schedule_timeout(timeout: c_long) -> c_long {

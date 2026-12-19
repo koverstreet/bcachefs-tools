@@ -58,7 +58,8 @@ use crate::init::error::{count_fsck_err, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
-use crate::os::kernel::{ktime_get_real_seconds, nsecs_to_jiffies, NSEC_PER_SEC, READ, WRITE};
+use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
+use crate::os::time::{Coarse, Duration};
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
@@ -624,15 +625,15 @@ fn failure_domain_id(sb: &Sb, dev: u32, m: &Member) -> u16 {
 }
 
 impl Fs {
-    /// In jiffies: to scale timeouts and "held too long" warnings so slow
-    /// storage doesn't trip them.
-    pub fn dev_latency_max(&self, devs: &DevsMask, rw: i32) -> usize {
+    /// To scale timeouts and "held too long" warnings so slow storage doesn't
+    /// trip them.
+    pub fn dev_latency_max(&self, devs: &DevsMask, rw: i32) -> Duration<Coarse> {
         let rcu = read_lock();
         let ns = self.devs_rcu_in(devs.iter_ones(), &rcu)
             .map(|ca| ca.io_latency.get(rw as usize).stats().stats.lock.lock().max_duration)
             .max()
             .unwrap_or(0);
-        nsecs_to_jiffies(ns)
+        Duration::from_nanos(ns)
     }
 }
 
@@ -871,7 +872,7 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
                                      RunRecoveryPassFlags::ratelimit);
     }
 
-    fs.maybe_schedule_btree_bitmap_gc.queue(Queue::system_long(), nsecs_to_jiffies(24 * 60 * 60 * NSEC_PER_SEC));
+    fs.maybe_schedule_btree_bitmap_gc.queue(Queue::system_long(), Duration::from_secs(24 * 60 * 60));
 }
 
 impl Fs {
@@ -1349,8 +1350,8 @@ impl Dev {
     /// IO's waiter has it.
     pub fn account_io_result(&self, ty: MemberErrorType, success: bool) {
         if success {
-            if ty == MemberErrorType::write && self.write_errors_start.load(Relaxed) != 0 {
-                self.write_errors_start.store(0, Relaxed);
+            if ty == MemberErrorType::write && self.write_errors_start.load(Relaxed).is_some() {
+                self.write_errors_start.store(None, Relaxed);
             }
         } else {
             self.io_error(ty);

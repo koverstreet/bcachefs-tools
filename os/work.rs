@@ -10,7 +10,7 @@ use crate::util::late::{Late, LateLock};
 use crate::util::place::{Contained, Enclosing, OnePath, Path, Place, Within};
 use crate::util::refcount::{RefGuard, TryRefcount};
 use cstruct_macros::Fields;
-use crate::util::ffi::c_ulong;
+use crate::os::time::{Coarse, Duration};
 use core::marker::PhantomData;
 use pin_init::{pin_data, pin_init, pinned_drop};
 
@@ -372,10 +372,10 @@ impl<F: WorkFunc, Refs: WorkRefs<Parent<F>>> DelayedWork<F, Refs>
 where
     F::At: Place<Type = Self>,
 {
-    /// Run F on @on's queue after @delay jiffies, holding its Refs:
+    /// Run F on @on's queue after @delay, holding its Refs:
     /// queue_delayed_work(). False if they can't all be had, as ReffedWork's.
     /// Queued already, that run, and its refs, are the ones there'll be.
-    pub fn queue<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
+    pub fn queue<'a>(&'a self, on: Refs::On<'a>, delay: Duration<Coarse>) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };
@@ -385,9 +385,9 @@ where
         true
     }
 
-    /// queue(), re-armed for @delay jiffies from now if it was queued:
+    /// queue(), re-armed for @delay from now if it was queued:
     /// mod_delayed_work().
-    pub fn modify<'a>(&'a self, on: Refs::On<'a>, delay: c_ulong) -> bool {
+    pub fn modify<'a>(&'a self, on: Refs::On<'a>, delay: Duration<Coarse>) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };

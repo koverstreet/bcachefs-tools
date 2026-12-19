@@ -9,7 +9,7 @@ use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{cond_resched, random_u64, HZ, PAGE_SIZE};
+use super::{cond_resched, random_u64, PAGE_SIZE};
 
 /// C's READ and WRITE, as indices: io_ref[], io_clock[]...
 pub const READ:  usize = 0;
@@ -144,39 +144,9 @@ pub fn sort_nonatomic<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> core::cmp::
     })
 }
 
-/// Whether jiffies @a is after @b, across a wrap: time_after().
-pub fn time_after(a: crate::util::ffi::c_ulong, b: crate::util::ffi::c_ulong) -> bool {
-    (b.wrapping_sub(a) as crate::util::ffi::c_long) < 0
-}
-
-/// Whether jiffies @a is @b or after it, across a wrap: time_after_eq().
-pub fn time_after_eq(a: crate::util::ffi::c_ulong, b: crate::util::ffi::c_ulong) -> bool {
-    (a.wrapping_sub(b) as crate::util::ffi::c_long) >= 0
-}
-
-/// Whether jiffies @a is in [@b, @c], across a wrap: time_in_range().
-pub fn time_in_range(a: crate::util::ffi::c_ulong, b: crate::util::ffi::c_ulong, c: crate::util::ffi::c_ulong) -> bool {
-    !time_after(b, a) && !time_after(a, c)
-}
-
 /// time_after(), of u64 times - local_clock()'s: time_after64().
 pub fn time_after64(a: u64, b: u64) -> bool {
     (b.wrapping_sub(a) as i64) < 0
-}
-
-/// Jiffies in @ms milliseconds, rounded up: msecs_to_jiffies().
-pub const fn msecs_to_jiffies(ms: u32) -> crate::util::ffi::c_ulong {
-    (ms as crate::util::ffi::c_ulong * HZ).div_ceil(1000)
-}
-
-/// Milliseconds in @j jiffies: jiffies_to_msecs(), wrapping as its unsigned
-/// int does - @j is often a difference of jiffies, racing.
-pub const fn jiffies_to_msecs(j: crate::util::ffi::c_ulong) -> u32 {
-    if 1000 % HZ == 0 {
-        (1000 / HZ).wrapping_mul(j) as u32
-    } else {
-        (j.wrapping_mul(1000) / HZ) as u32
-    }
 }
 
 /// A byte position as the kernel takes it: a loff_t, past whose top - LLONG_MAX

@@ -2075,7 +2075,7 @@ fn sb_io_result(fs: &Fs, ca: &Dev, rw: MemberErrorType, ret: Result<(), BchError
     match ret {
         Ok(()) => {
             if rw == MemberErrorType::write {
-                ca.write_errors_start.store(0, Relaxed);
+                ca.write_errors_start.store(None, Relaxed);
             }
             Ok(())
         }

@@ -9,7 +9,7 @@ use core::ffi::CStr;
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::locking::TwoState;
-use crate::os::kernel::HZ;
+use crate::os::time::Duration;
 use crate::os::vfs_inode::{DioCount, Live, VfsInode};
 use crate::posix::inode_info::{InodeInfo, InodeRef, PagecacheBlock};
 use crate::snapshots::subvolume::SubvolInum;
@@ -64,7 +64,7 @@ impl InodeInfo {
         let timeout = fs.opts.writeback_timeout.get();
 
         if timeout != 0 {
-            unsafe { self.ei_writeback_timer.queue(&fs.vfs.writeback_wq, usize::from(timeout) * HZ) };
+            unsafe { self.ei_writeback_timer.queue(&fs.vfs.writeback_wq, Duration::from_secs(timeout.into())) };
         }
     }
 }

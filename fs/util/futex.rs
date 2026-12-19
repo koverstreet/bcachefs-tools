@@ -6,7 +6,7 @@
 
 use core::pin::{pin, Pin};
 use core::sync::atomic::{AtomicU32, Ordering};
-use crate::os::kernel::jiffies;
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
 use crate::util::timer::Timer;
@@ -64,7 +64,7 @@ impl EventCount {
 
     /// Sleep until a wake() after @seen - or at once, if there's been one.
     pub fn wait<E: SleepEnd>(&self, seen: u32, how: Sleep<E>) -> Result<(), E> {
-        let start = jiffies();
+        let start = Instant::now();
         while self.waiting(seen) {
             let mut slot = pin!(None);
             let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Sync::current(),
@@ -80,7 +80,7 @@ impl EventCount {
                                              mut cond: impl FnMut() -> Option<T>)
         -> Result<T, E>
     {
-        let start = jiffies();
+        let start = Instant::now();
         loop {
             let seen = self.snapshot();
             if let Some(v) = cond() {
@@ -99,12 +99,12 @@ impl EventCount {
         wait.completion().resume_on(at).await;
     }
 
-    /// wait_async(), for at most @timeout jiffies: Err(Timeout) if it ran out.
+    /// wait_async(), for at most @timeout: Err(Timeout) if it ran out.
     /// A Select of the wait's input and a Timer: a wake that took the wait
     /// before its cancel is waited for, to the Select's bit for it - the
     /// wake's last touch of the wait.
     #[args_stored_once]
-    pub async fn wait_async_timeout(&self, seen: u32, timeout: usize, at: Resume<'_>)
+    pub async fn wait_async_timeout(&self, seen: u32, timeout: Duration<Coarse>, at: Resume<'_>)
         -> Result<(), SleepError>
     {
         const WOKEN: u32 = 1 << 0;
@@ -169,7 +169,7 @@ impl RareWaitEventCount {
                                              mut cond: impl FnMut() -> Option<T>)
         -> Result<T, E>
     {
-        let start = jiffies();
+        let start = Instant::now();
         loop {
             if let Some(v) = cond() {
                 return Ok(v);

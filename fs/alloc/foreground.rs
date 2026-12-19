@@ -56,7 +56,7 @@
 
 use core::ops::Deref;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8, AtomicUsize};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU8};
 use crate::alloc::buckets::{DevUsage, DevUsageFull};
 use crate::alloc::dev_select::RequiredDevs;
 use crate::alloc::discard::fast_discard_bucket_add;
@@ -76,7 +76,8 @@ use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::dev::{AtomicDevsMask, DevsList, DevsMask};
 use crate::locking::{ByteLock, ExclusiveGuard, Lockdep, Locked, SpinLockIrq};
 use crate::opts::data_type_str;
-use crate::os::kernel::{jiffies, time_after, unlikely, HZ};
+use crate::os::kernel::unlikely;
+use crate::os::time::{AtomicInstant, Coarse, Duration, Instant};
 use crate::sb::members::data_types_to_text;
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::backref::BackRef;
@@ -263,8 +264,9 @@ pub struct FsAllocator {
     #[init(new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "FsAllocator::freelist_lock"))]
     pub freelist_lock: Locked<SpinLockIrq, OpenBucketsFree, OpenBucketsFreeNr>,
     pub freelist_events: EventCount,
-    /* jiffies at the last allocator stuck dump; claimed by cmpxchg */
-    pub last_stuck: AtomicUsize,
+    /* the last allocator stuck dump; claimed by cmpxchg */
+    #[init(AtomicInstant::new(None))]
+    pub last_stuck: AtomicInstant<Coarse>,
 
     pub open_buckets_events: EventCount,
     #[pin]
@@ -382,13 +384,12 @@ impl Blocked {
     /// gone emergency read-only and won't allocate again.
     #[args_stored_once]
     pub async fn wait_async(self, fs: &Fs, seen: u32, at: Resume<'_>) -> Result<bool, BchError> {
-        let timeout = usize::from(fs.opts.allocator_stuck_timeout.get()) * HZ;
-        let stuck = match timeout {
-            0 => {
-                self.events(fs).wait_async(seen, at).await;
-                false
-            }
-            _ => self.events(fs).wait_async_timeout(seen, timeout, at).await.is_err(),
+        let timeout = Duration::from_secs(fs.opts.allocator_stuck_timeout.get().into());
+        let stuck = if timeout.is_zero() {
+            self.events(fs).wait_async(seen, at).await;
+            false
+        } else {
+            self.events(fs).wait_async_timeout(seen, timeout, at).await.is_err()
         };
         if fs.flags.get(FsFlag::emergency_ro) {
             return fs.throw(Errcode::emergency_ro);
@@ -1252,8 +1253,8 @@ impl TransAttempt<'_> {
 
         self.unlock();
 
-        let timeout = fs.opts.allocator_stuck_timeout.get() as isize * HZ as isize;
-        if timeout > 0 {
+        let timeout = Duration::from_secs(fs.opts.allocator_stuck_timeout.get().into());
+        if !timeout.is_zero() {
             if self.wait_until_timeout(ev, || retry(req), timeout).is_some() {
                 return;
             }
@@ -1276,8 +1277,8 @@ impl Fs {
 
         let last = &self.allocator.last_stuck;
         let old = last.load(Relaxed);
-        if (old == 0 || time_after(jiffies(), old.wrapping_add(HZ * 60 * 2))) &&
-           last.compare_exchange(old, jiffies() as usize, Relaxed, Relaxed).is_ok() {
+        if old.is_none_or(|t| t.elapsed() > Duration::from_secs(2 * 60)) &&
+           last.compare_exchange(old, Some(Instant::now()), Relaxed, Relaxed).is_ok() {
             self.print_allocator_stuck(req, err);
         }
     }

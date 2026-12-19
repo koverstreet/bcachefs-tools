@@ -6,6 +6,8 @@ pub use bcachefs_shim::sync::SetOnce;
 pub use common::*;
 
 use rustix::time::{clock_gettime, ClockId, Timespec};
+use crate::os::time::Duration;
+use crate::util::sleep::{sleep_until, Sleep};
 
 pub const PAGE_SIZE: usize = 4096;
 /// A file offset is an i64.
@@ -53,11 +55,8 @@ pub fn mem_alloc_profiling_enabled() -> bool {
 pub fn account_reclaimed(_bytes: usize) {}
 
 pub fn msleep(ms: u32) {
-    let mut timeout = (crate::os::kernel::msecs_to_jiffies(ms) + 1) as crate::util::ffi::c_long;
-    while timeout != 0 {
-        super::sched::set_current_state(super::sched::TASK_UNINTERRUPTIBLE);
-        timeout = super::sched::schedule_timeout(timeout);
-    }
+    let timeout = Duration::from_millis(ms.into()) + Duration::from_ticks(1);
+    let _ = sleep_until(Sleep::UNINTERRUPTIBLE.timeout(timeout), || None::<()>);
 }
 
 pub fn dump_stack() {
@@ -76,12 +75,6 @@ pub fn capable(_cap: Capability) -> bool {
 /// Nothing signals a thread here.
 pub fn fatal_signal_pending() -> bool {
     false
-}
-
-pub use bcachefs_sched::{jiffies, HZ};
-
-pub fn nsecs_to_jiffies(ns: u64) -> crate::util::ffi::c_ulong {
-    (ns / (NSEC_PER_SEC / HZ as u64)) as crate::util::ffi::c_ulong
 }
 
 fn nsecs(ts: Timespec) -> u64 {

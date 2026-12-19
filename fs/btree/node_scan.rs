@@ -22,8 +22,8 @@ use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
 use crate::locking::{Locked, Mutex};
 use crate::os::bio::{Bio, BioBox, BioOwner};
-use crate::os::kernel::{cond_resched, jiffies, local_clock, sort_nonatomic, time_after, HZ,
-    PAGE_SIZE};
+use crate::os::kernel::{cond_resched, local_clock, sort_nonatomic, PAGE_SIZE};
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{Le16, Le64};
 use crate::util::alloc::Vec;
@@ -296,7 +296,7 @@ impl<'f> DevScan<'f> {
 
     fn run(&mut self) -> Result<(), BchError> {
         let (fs, ca) = (self.fs, self.ca);
-        let mut last_print = jiffies();
+        let mut last_print = Instant::<Coarse>::now();
 
         let mi = ca.mi.get();
         let bitmap_on = !fs.opts.ignore_btree_bitmap.get() && fs.version_upgrade_complete() >=
@@ -315,10 +315,10 @@ impl<'f> DevScan<'f> {
                 ret = ret.and(self.try_read_node(start + u64::from(bucket_offset)));
             }
 
-            if time_after(jiffies(), last_print + HZ * 30) {
+            if last_print.elapsed() > Duration::from_secs(30) {
                 ca.log().info(message!(
                     "read_btree_nodes_worker: {:2}% done", (scanned + 1) * 100 / buckets_to_scan));
-                last_print = jiffies();
+                last_print = Instant::now();
             }
         }
         ret

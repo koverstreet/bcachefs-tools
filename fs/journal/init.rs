@@ -16,7 +16,7 @@ use crate::journal::pins;
 use crate::journal::read::replay_devs;
 use crate::journal::write::jset_buf_alloc;
 use crate::locking::Guard as _;
-use crate::os::{bio::BioSet, kernel::jiffies};
+use crate::os::{bio::BioSet, time::Instant};
 use crate::util::{alloc::Flags, sleep::Sleep};
 use crate::{fsck_err_on, message, warn_on};
 use cstruct_macros::MaybeZeroable;
@@ -203,7 +203,7 @@ impl Journal {
                 g.last_empty_seq = cur_seq - 1; /* to match j->seq */
             }
 
-            g.last_flush_write = jiffies();
+            g.last_flush_write = Instant::now();
             self.lock.hot.reservations.set_idx((fs.journal_cur_seq() & u64::from(JOURNAL_STATE_BUF_MASK)) as u32, Relaxed);
         }
 

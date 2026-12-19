@@ -15,8 +15,8 @@
 //!   is the scheduler's: both inputs completing the Select - a second
 //!   completion that isn't a no-op asserts, one that's lost hangs
 
-use bcachefs_kernel::os::kernel::HZ;
 use bcachefs_kernel::os::sched::run_in_kthread;
+use bcachefs_kernel::os::time::{self, Coarse};
 use bcachefs_kernel::os::workqueue::Queue;
 use bcachefs_kernel::util::futex::EventCount;
 use bcachefs_kernel::util::sleep::SleepError;
@@ -33,33 +33,31 @@ fn spawn<F: Future<Output = ()> + Send + 'static>(f: F) {
     });
 }
 
-/// @ev waited on for @timeout jiffies by a task: what it returned, and how
-/// long the task took, from the wait to its end - the Timer's drop included.
-fn timed_wait(ev: &'static EventCount, timeout: u64) -> mpsc::Receiver<(Result<(), SleepError>, Duration)> {
+/// @ev waited on for @timeout by a task: what it returned, and how long the
+/// task took, from the wait to its end - the Timer's drop included.
+fn timed_wait(ev: &'static EventCount, timeout: time::Duration<Coarse>)
+    -> mpsc::Receiver<(Result<(), SleepError>, Duration)>
+{
     let (tx, rx) = mpsc::channel();
     spawn(async move {
         let start = Instant::now();
         let seen = ev.snapshot();
-        let ret = ev.wait_async_timeout(seen, timeout as _, Resume::queue(Queue::system_dfl())).await;
+        let ret = ev.wait_async_timeout(seen, timeout, Resume::queue(Queue::system_dfl())).await;
         tx.send((ret, start.elapsed())).unwrap();
     });
     rx
-}
-
-fn jiffies_to_duration(j: u64) -> Duration {
-    Duration::from_millis(j * 1000 / HZ as u64)
 }
 
 #[test]
 fn a_wait_with_no_wake_times_out() {
     static EV: EventCount = EventCount::new();
 
-    let timeout = (HZ as u64 / 10).max(1);
+    let timeout = time::Duration::from_millis(100);
     let (ret, took) = timed_wait(&EV, timeout).recv_timeout(Duration::from_secs(10))
         .expect("a timed wait with no wake never ended: the timer didn't fire");
 
     assert_eq!(ret, Err(SleepError::Timeout), "a wait no one woke returned as woken");
-    assert!(took >= jiffies_to_duration(timeout).saturating_sub(Duration::from_millis(5)),
+    assert!(took >= Duration::from(timeout).saturating_sub(Duration::from_millis(5)),
             "a timed wait ended before its timeout: {took:?}");
 }
 
@@ -67,8 +65,7 @@ fn a_wait_with_no_wake_times_out() {
 fn a_wake_ends_the_wait_before_its_timeout() {
     static EV: EventCount = EventCount::new();
 
-    let timeout = 30 * HZ as u64;
-    let rx = timed_wait(&EV, timeout);
+    let rx = timed_wait(&EV, time::Duration::from_secs(30));
     // queued, most likely; if not, the snapshot it takes sees this wake
     std::thread::sleep(Duration::from_millis(50));
     run_in_kthread(c"test", || EV.wake());
@@ -86,18 +83,18 @@ fn a_wake_racing_the_timer() {
 
     // a wake about every jiffy: as often as the timer fires, so each wins
     // some, and some land together
-    let jiffy = jiffies_to_duration(1).max(Duration::from_millis(1));
+    let jiffy = time::Duration::<Coarse>::from_ticks(1);
     let (tx, rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
             run_in_kthread(c"test", || EV.wake());
-            std::thread::sleep(jiffy);
+            std::thread::sleep(Duration::from(jiffy).max(Duration::from_millis(1)));
         }
     });
 
     let (mut woken, mut timed_out) = (0, 0);
     for i in 0..300 {
-        let (ret, _) = timed_wait(&EV, 1).recv_timeout(Duration::from_secs(10))
+        let (ret, _) = timed_wait(&EV, jiffy).recv_timeout(Duration::from_secs(10))
             .unwrap_or_else(|_| panic!("timed wait {i}, its wake racing its timer, never ended"));
         match ret {
             Ok(())                    => woken += 1,

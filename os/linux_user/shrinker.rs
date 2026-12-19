@@ -19,9 +19,10 @@ use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
 use crate::locking::{Locked, Mutex};
 
 use super::kthread::kthread_create_name;
-use super::sched::{kthread_should_stop, schedule_timeout, wake_up_process};
-use crate::c;
-use crate::os::kernel::{HZ, PAGE_SIZE};
+use super::sched::{kthread_should_stop, wake_up_process};
+use crate::os::kernel::PAGE_SIZE;
+use crate::os::time::Duration;
+use crate::util::sleep::{sleep_until, Sleep};
 use crate::util::alloc::{flags, AllocError, Flags};
 use crate::util::place::{Contained, PlacedDrop};
 
@@ -154,10 +155,8 @@ pub fn run_shrinkers(gfp: Flags, allocation_failed: bool) {
 
 unsafe extern "C" fn shrinker_thread(_arg: *mut c_void) -> c_int {
     while !kthread_should_stop() {
-        super::sched::set_current_state(c::TASK_INTERRUPTIBLE);
-        schedule_timeout(HZ as _);
-
-        if kthread_should_stop() {
+        let stopped = || kthread_should_stop().then_some(());
+        if sleep_until(Sleep::INTERRUPTIBLE.timeout(Duration::from_secs(1)), stopped).is_ok() {
             break;
         }
         run_shrinkers(Flags::empty(), false);

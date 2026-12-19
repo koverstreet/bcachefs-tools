@@ -17,15 +17,6 @@ use crate::time::{Clock, Coarse};
 pub use kernel::bindings::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                            TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 
-/// Jiffies a second.
-pub const HZ: usize = c::HZ as usize;
-
-/// The jiffies count: a variable the timer interrupt writes, read as
-/// READ_ONCE() would.
-pub fn jiffies() -> usize {
-    unsafe { ptr::read_volatile(&raw const c::jiffies) as usize }
-}
-
 /// jiffies_64: a variable the timer interrupt writes, read as READ_ONCE()
 /// would, or by get_jiffies_64() where a u64 isn't read in one load.
 impl Clock for Coarse {

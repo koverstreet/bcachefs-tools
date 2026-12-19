@@ -18,8 +18,8 @@ use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_T
     JOURNAL_PIN_TYPE_key_cache}, JournalPinTypes, PinsRead};
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
-use crate::os::kernel::{cond_resched, jiffies, jiffies_to_msecs, msecs_to_jiffies, time_after,
-    time_in_range, totalram_bytes, HZ};
+use crate::os::kernel::{cond_resched, totalram_bytes};
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
@@ -60,7 +60,7 @@ pub enum JournalSpaceFrom {
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct ReclaimPublished {
-    pub last_flushed: usize,
+    pub last_flushed: Instant<Coarse>,
     pub nr_direct_reclaim: u64,
     pub nr_background_reclaim: u64,
 }
@@ -500,7 +500,7 @@ impl Journal {
 
             cond_resched();
 
-            reclaim.published().last_flushed.set(jiffies());
+            reclaim.published().last_flushed.set(Instant::now());
 
             let Some(mut flushing) =
                 self.pins().next_to_flush(seq_to_flush, allowed_below_seq.union(allowed_above), allowed_above) else {
@@ -595,13 +595,13 @@ impl Journal {
 
             let btree_cache_live = bc.lock.nr_live();
             let btree_cache_dirty = bc.lock.nr_dirty();
-            let delay = msecs_to_jiffies(fs.opts().journal_reclaim_delay.get());
+            let delay = Duration::from_millis(fs.opts().journal_reclaim_delay.get().into());
 
             /*
              * If it's been longer than j->reclaim_delay_ms since we last flushed,
              * make sure to flush at least one journal pin:
              */
-            let min_nr = (time_after(jiffies(), self.reclaim_lock.last_flushed.get().wrapping_add(delay)) ||
+            let min_nr = (self.reclaim_lock.last_flushed.get().elapsed() > delay ||
                           self.flags.get(JournalFlag::med_on_space) ||
                           btree_cache_dirty * 2 > btree_cache_live) as usize;
 
@@ -676,7 +676,7 @@ impl Journal {
             None
         };
 
-        match self.reclaim_wait.wait_until(Sleep::INTERRUPTIBLE.freezable().timeout(HZ), &mut done) {
+        match self.reclaim_wait.wait_until(Sleep::INTERRUPTIBLE.freezable().timeout(Duration::from_secs(1)), &mut done) {
             Ok(r) => r,
             Err(SleepError::Timeout) => {
                 unlock_long();
@@ -882,7 +882,7 @@ impl Journal {
     #[cold]
     pub fn reclaim_to_text(&self, out: &mut Printbuf) {
         let fs = self.fs();
-        let now = jiffies();
+        let now = Instant::now();
 
         if out.nr_tabstops() == 0 {
             out.tabstop_push(36);
@@ -891,10 +891,8 @@ impl Journal {
         prt!(out, "nr direct reclaim:\t{}\n", self.reclaim_lock.nr_direct_reclaim.get());
         prt!(out, "nr background reclaim:\t{}\n", self.reclaim_lock.nr_background_reclaim.get());
         prt!(out, "reclaim kicks:\t{}\n", self.reclaim_thread.kicks());
-        prt!(out, "last flushed:\t{} ms ago\n", jiffies_to_msecs(now.wrapping_sub(self.reclaim_lock.last_flushed.get())));
-        let next = self.next_reclaim.get();
-        prt!(out, "next reclaim:\t{} ms\n",
-             if time_after(next, now) { jiffies_to_msecs(next.wrapping_sub(now)) } else { 0 });
+        prt!(out, "last flushed:\t{} ms ago\n", (now - self.reclaim_lock.last_flushed.get()).as_millis());
+        prt!(out, "next reclaim:\t{} ms\n", (self.next_reclaim.get() - now).as_millis());
 
         self.flush_in_progress_to_text(out);
 
@@ -969,7 +967,7 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
         reclaim_wait(j, me, me.kick_snapshot(), seen, None);
     }
 
-    j.reclaim_lock.lock().published().last_flushed.set(jiffies());
+    j.reclaim_lock.lock().published().last_flushed.set(Instant::now());
 
     let mut kicks = me.kick_snapshot();
     let mut ret = Ok(());
@@ -981,12 +979,12 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
 
         ret = j.reclaim_pass(&mut j.reclaim_lock.lock(), false, kicked);
 
-        let now = jiffies();
-        let delay = msecs_to_jiffies(fs.opts().journal_reclaim_delay.get());
-        let mut next = j.reclaim_lock.last_flushed.get().wrapping_add(delay);
+        let now = Instant::now();
+        let delay = Duration::from_millis(fs.opts().journal_reclaim_delay.get().into());
+        let mut next = j.reclaim_lock.last_flushed.get() + delay;
 
-        if !time_in_range(next, now, now.wrapping_add(delay)) {
-            next = now.wrapping_add(delay);
+        if !(now..=now + delay).contains(&next) {
+            next = now + delay;
         }
         j.next_reclaim.set(next);
 
@@ -1005,20 +1003,20 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
             let _j = j.lock.lock();
             j.pin_range().used() == 0
         };
-        let timeout = j.next_reclaim.get().wrapping_sub(jiffies()) as isize;
+        let timeout = j.next_reclaim.get() - Instant::now();
 
         let timeout = match (journal_empty, timeout) {
-            (true, _)           => None,
-            (false, t) if t > 0 => Some(t as usize),
-            (false, _)          => return,
+            (true, _)                  => None,
+            (false, t) if !t.is_zero() => Some(t),
+            (false, _)                 => return,
         };
 
         reclaim_wait(j, me, kicks, seen, timeout);
     }
 }
 
-/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @timeout jiffies */
-fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, timeout: Option<usize>) {
+/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @timeout */
+fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, timeout: Option<Duration<Coarse>>) {
     let mut select = pin!(None);
     let (mut wait, [kicked, stopped, woken, timed_out]) = Select::new(select.as_mut(), waiter::Sync::current());
     let (mut kick, mut stop, mut wake) = (pin!(None), pin!(None), pin!(None));

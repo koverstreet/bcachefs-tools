@@ -8,7 +8,7 @@
 use crate::c;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use crate::util::ffi::c_ulong;
+use super::time::{Coarse, Instant};
 use core::marker::PhantomPinned;
 use core::pin::Pin;
 use core::ptr::NonNull;
@@ -56,10 +56,10 @@ impl TimerList {
         }
     }
 
-    /// Run at @expires, in jiffies - moved there if it was pending:
-    /// mod_timer(). Whether it was.
-    pub fn modify(&self, expires: c_ulong) -> bool {
-        unsafe { c::mod_timer(self.timer.get(), expires as usize) != 0 }
+    /// Run at @expires - moved there if it was pending: mod_timer(). Whether
+    /// it was. Its expires is jiffies, the low word of jiffies_64.
+    pub fn modify(&self, expires: Instant<Coarse>) -> bool {
+        unsafe { c::mod_timer(self.timer.get(), expires.ticks() as usize) != 0 }
     }
 
     /// Not pending any more, and not running - waiting out a run that is:
