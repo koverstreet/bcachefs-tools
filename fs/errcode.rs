@@ -24,7 +24,7 @@ use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use pin_init::PinInit;
 use core::{fmt, iter};
 use core::panic::Location;
-use core::num::NonZeroU16;
+use core::num::{NonZeroU16, NonZeroU64};
 use core::sync::atomic::{AtomicU64, Ordering};
 use cstruct_macros::{stable_enum, xmacro, MaybeZeroable};
 
@@ -982,8 +982,8 @@ fn parent(err: u32) -> Option<u32> {
 /// bcachefs's own above, all below MAX_ERRNO (4096). Unlike Errcode, a raw errno
 /// never makes an invalid discriminant.
 ///
-/// Never 0: success isn't an error, and Option<BchError> - the same two bytes -
-/// is an error that may not have happened.
+/// Never 0: success isn't an error, and Option<BchError> - the same word - is
+/// an error that may not have happened.
 ///
 /// Positive always: C's -errcode is negative only at the boundary. Taken in,
 /// either sign is the same error, so ==, raw() and ret_to_c() can't see C's
@@ -996,18 +996,17 @@ fn parent(err: u32) -> Option<u32> {
 ///
 /// Not a constructor as a function value - map_err(BchError::from) - which
 /// core calls, so the site would be core's: a closure is called from its line.
+///
+/// The code in the low 16 bits, the site in the high 32.
 #[derive(Copy, Clone)]
-pub struct BchError {
-    code: NonZeroU16,
-    site: Site,
-}
+pub struct BchError(NonZeroU64);
 
 const _: () = assert!(size_of::<BchError>() <= size_of::<usize>() &&
                       size_of::<Option<BchError>>() == size_of::<BchError>());
 
 impl PartialEq for BchError {
     fn eq(&self, other: &Self) -> bool {
-        self.code == other.code
+        self.code() == other.code()
     }
 }
 
@@ -1022,8 +1021,6 @@ struct Site(i32);
 static SITE_ANCHOR: u8 = 0;
 
 impl Site {
-    const UNKNOWN: Self = Site(0);
-
     #[track_caller]
     fn here() -> Self {
         let loc = core::ptr::from_ref(Location::caller()).expose_provenance();
@@ -1058,54 +1055,56 @@ impl BchError {
         let code = code.unsigned_abs();
         debug_assert!(code < 4096, "error code {code} past MAX_ERRNO");
         let site = Site::here();
-        NonZeroU16::new(code as u16).map(|code| Self { code, site })
+        NonZeroU16::new(code as u16).map(|code| Self(NonZeroU64::from(code) | u64::from(site.0 as u32) << 32))
     }
 
-    pub fn raw(&self) -> i32 { self.code.get().into() }
+    const fn code(self) -> u16 { self.0.get() as u16 }
+
+    pub fn raw(&self) -> i32 { self.code().into() }
 
     /// Where it was made, if that's known: a bitfield's error isn't.
     pub fn site(&self) -> Option<&'static Location<'static>> {
-        self.site.location()
+        Site((self.0.get() >> 32) as i32).location()
     }
 
     /// An Option<BchError> from 16 bits, 0 for None: a bitfield's, which keeps
     /// the code alone.
     pub const fn opt_from_bits(v: u16) -> Option<Self> {
-        match NonZeroU16::new(v) {
-            Some(code) => Some(Self { code, site: Site::UNKNOWN }),
-            None       => None,
+        match NonZeroU64::new(v as u64) {
+            Some(v) => Some(Self(v)),
+            None    => None,
         }
     }
 
     pub const fn opt_into_bits(e: Option<Self>) -> u16 {
         match e {
-            Some(e) => e.code.get(),
+            Some(e) => e.code(),
             None    => 0,
         }
     }
 
     /// The error and its site in a word, for AtomicError.
     fn to_bits(self) -> u64 {
-        u64::from(self.code.get()) | (u64::from(self.site.0 as u32) << 32)
+        self.0.get()
     }
 
     fn from_bits(v: u64) -> Option<Self> {
-        NonZeroU16::new(v as u16).map(|code| Self { code, site: Site((v >> 32) as u32 as i32) })
+        NonZeroU64::new(v).filter(|v| v.get() as u16 != 0).map(Self)
     }
 
     /// Its name - "ENOMEM", "transaction_restart" - if this build knows it:
     /// an errno's needs CONFIG_SYMBOLIC_ERRNAME in-kernel.
     pub fn name(&self) -> Option<&'static str> {
-        let e = u32::from(self.code.get());
+        let e = u32::from(self.code());
         if e < START { Errno::new(e as i32).and_then(Errno::name) } else { Errcode(e).name() }
     }
 
     fn chain(&self) -> impl Iterator<Item = u32> {
-        iter::successors(Some(u32::from(self.code.get())), |&e| parent(e))
+        iter::successors(Some(u32::from(self.code())), |&e| parent(e))
     }
 
     pub fn matches(&self, class: impl Into<BchError>) -> bool {
-        let class = u32::from(class.into().code.get());
+        let class = u32::from(class.into().code());
         self.chain().any(|e| e == class)
     }
 
@@ -1147,7 +1146,7 @@ impl<T> Found<T> for Result<T, BchError> {
 /// build spells it: "src/fs/bcachefs/", or "fs/".
 impl fmt::Display for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let e = u32::from(self.code.get());
+        let e = u32::from(self.code());
         match self.name() {
             Some(name)           => write!(f, "{name}")?,
             None if e < START    => write!(f, "errno {e}")?,
@@ -1179,7 +1178,7 @@ pub fn display_or(e: Option<BchError>, none: &'static str) -> impl fmt::Display 
 
 impl fmt::Debug for BchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BchError({}, {})", self.code, self)
+        write!(f, "BchError({}, {})", self.code(), self)
     }
 }
 
