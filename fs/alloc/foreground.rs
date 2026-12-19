@@ -503,17 +503,34 @@ impl OpenBucketRef {
         unsafe { self.fs().devs[usize::from(self.id().dev())].unguarded() }.expect("an open bucket's device")
     }
 
-    /// Where its free space starts.
-    pub fn ptr(&self) -> ExtentPtr {
+    /// Where a write to it goes: at the sector where its free space starts.
+    pub fn dest(&self) -> Dest {
         let id = self.id();
         let ca = self.ca();
 
-        ExtentPtr::new()
-            .with_generation(id.generation())
-            .with_dev(id.dev())
-            .with_offset(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()) -
-                         u64::from(self.sectors_free.get()))
+        Dest::At(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(self.sectors_free.get()))
     }
+
+    /// A pointer to where a write to it goes.
+    pub fn ptr(&self) -> ExtentPtr {
+        let Dest::At(offset) = self.dest();
+
+        ExtentPtr::new().with_generation(self.id().generation()).with_dev(self.id().dev()).with_offset(offset)
+    }
+}
+
+/// Where a write to a bucket goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// Written at this sector: its pointer's offset
+    At(u64),
+}
+
+/// One copy of a write: the device it goes to, and where on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Replica {
+    pub dev:  u8,
+    pub dest: Dest,
 }
 
 impl Deref for OpenBucketRef {

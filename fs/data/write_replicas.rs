@@ -8,6 +8,7 @@
 //! What's in flight frees itself, so a clone's set is waited on whatever the
 //! write has in flight.
 
+use crate::alloc::foreground::{Dest, Replica};
 use crate::btree::{bkey::prelude::*, bkey::{pos, BkeyI, BkeySC}};
 use crate::c;
 use crate::data::extents_format::ExtentPtr;
@@ -35,6 +36,10 @@ const PTRS: usize = BKEY_PTRS_MAX as usize;
 /// @k's pointers, those to an invalid device aside: the devices its data is
 /// written to. For nocow, bkey_get_dev_iorefs would have bailed if it hit an
 /// invalid ptr, so its refs line up with these.
+fn key_replicas(fs: &Fs, k: &BkeyI) -> ArrayVec<Replica, PTRS> {
+    key_devs(fs, k).iter().map(|p| Replica { dev: p.dev(), dest: Dest::At(p.offset()) }).collect()
+}
+
 fn key_devs(fs: &Fs, k: &BkeyI) -> ArrayVec<ExtentPtr, PTRS> {
     let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
     ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID).copied().collect()
@@ -89,16 +94,23 @@ impl<'s> InFlight<'s> {
         InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO }
     }
 
-    /// @range - @k's data - written to each device of @k's pointers, with
-    /// @refs.
+    /// @range - @k's data - written to each device of @k's pointers, at their
+    /// offsets, with @refs.
     pub fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
+        self.submit_extent(range, &key_replicas(self.fs, k), refs)
+    }
+
+    /// @range written to each of @replicas, with @refs.
+    pub fn submit_extent<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: &[Replica], refs: Refs<R>)
+    where
+        DevIoRef<R>: Into<BlockDev>,
+    {
         let Self { fs, ty, opf, .. } = *self;
-        let devs = key_devs(fs, k);
         assert!(!fs.opts().nochanges.get(), "writing with nochanges");
-        assert!(!devs.is_empty(), "writing with no devices");
+        assert!(!replicas.is_empty(), "writing with no devices");
 
         let nocow = matches!(refs, Refs::Nocow(_));
         let mut given = match refs {
@@ -106,25 +118,26 @@ impl<'s> InFlight<'s> {
             Refs::Given(cas) | Refs::Nocow(cas) => Some(cas.into_iter()),
         };
 
-        for ptr in &devs {
+        for r in replicas {
+            let Dest::At(sector) = r.dest;
             let ca = match &mut given {
-                None      => fs.dev_get_ioref::<R>(ptr.dev().into()),
+                None      => fs.dev_get_ioref::<R>(r.dev.into()),
                 Some(cas) => Some(cas.next().expect("a write's io refs, one per pointer")),
             };
             let Some(ca) = ca else {
-                self.done.get().put(Some((ptr.dev(), BLK_STS_REMOVED)));
+                self.done.get().put(Some((r.dev, BLK_STS_REMOVED)));
                 continue;
             };
             ca.io_done_add(WRITE, ty, (range.len() >> 9).into());
-            let nocow = nocow.then(|| ca.ptr_bucket(ptr));
+            let nocow = nocow.then(|| ca.sector_to_bucket(sector));
             if !matches!(ty, DataType::btree | DataType::journal) && fs.opts().no_data_io.get() {
                 if let Some(bucket) = nocow {
-                    fs.nocow_locks.unlock_bucket(pos(ptr.dev().into(), bucket), NocowKind::Update);
+                    fs.nocow_locks.unlock_bucket(pos(r.dev.into(), bucket), NocowKind::Update);
                 }
                 continue;
             }
             if nocow.is_some() && opf & c::REQ_FUA == 0 {
-                self.unflushed.set_aliased(ptr.dev().into(), true);
+                self.unflushed.set_aliased(r.dev.into(), true);
             }
 
             let _noio = MemallocFlags::noio();
@@ -134,7 +147,7 @@ impl<'s> InFlight<'s> {
             if self.ioprio != 0 {
                 n.as_mut().bio_mut().set_ioprio(self.ioprio);
             }
-            n.submit_gathered(ca.into(), ptr.offset(), self.done.get());
+            n.submit_gathered(ca.into(), sector, self.done.get());
         }
     }
 
