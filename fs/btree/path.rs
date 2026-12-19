@@ -20,7 +20,7 @@ use crate::btree::trans::TransWaiter;
 use crate::btree::update::BtreeInsertEntry;
 use bitvec::slice::BitSlice;
 use crate::debug::{params::debug_check_iterators, trace::{events, TraceEvent}};
-use crate::errcode::{err_ptr, ptr_err, BchError, Errcode};
+use crate::errcode::{err_ptr, is_err_or_null, ptr_err, BchError, Errcode};
 use crate::format::{levels, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Level, Val};
 use crate::fs::Fs;
 use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType};
@@ -111,8 +111,12 @@ impl<T> NodePtr<T> {
         self.0.is_null()
     }
 
+    pub fn as_node(self) -> Option<NonNull<T>> {
+        if is_err_or_null(self.0) { None } else { NonNull::new(self.0) }
+    }
+
     pub fn is_node(self) -> bool {
-        matches!(self.get(), Ok(Some(_)))
+        self.as_node().is_some()
     }
 
     /// Whether it's @b: by address, reading nothing.
@@ -2029,7 +2033,7 @@ impl<T: PathNode> BtreePath<T> {
     /// The level's node, relocked as @ty if nothing's written it since the
     /// level's lock_seq: if it's still the node the level had.
     pub fn relock_level(&mut self, level: Level, ty: SixLockType) -> bool {
-        let Some(node) = self.l[level].b.get().ok().flatten() else { return false };
+        let Some(node) = self.l[level].b.as_node() else { return false };
         let node = unsafe { node.as_ref() };
         let Some(hold) = node.common().lock.relock_as(ty, self.l[level].lock_seq) else { return false };
         self.put_level(level, node, hold);
@@ -2114,7 +2118,7 @@ impl<T: PathNode> BtreePath<T> {
 
     /// The node of a level nodes_locked says is held.
     fn held_node(&self, level: Level) -> NonNull<T> {
-        self.l[level].b.get().ok().flatten().expect("a locked level has its node")
+        self.l[level].b.as_node().expect("a locked level has its node")
     }
 
     /// The level's node, if the path holds its lock: what makes it the path's,
@@ -2127,7 +2131,7 @@ impl<T: PathNode> BtreePath<T> {
     /// the transaction's SRCU read lock keeps, but whether it's still the
     /// path's node, only a relock against the level's lock_seq says.
     pub fn unlocked_node(&self, level: Level) -> Option<UnlockedNode<'_, T>> {
-        let node = self.l[level].b.get().ok()??;
+        let node = self.l[level].b.as_node()?;
         Some(UnlockedNode { node, _path: PhantomData })
     }
 

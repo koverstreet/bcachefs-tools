@@ -894,8 +894,7 @@ fn set_sib_u64s(b: Node<'_>, sib: BtreeNodeSibling, u64s: u16) {
 
 /// @path's node above @level, as btree_node_parent() has it: for identity.
 fn parent(paths: &Paths<'_>, path: PathIdx, level: Level) -> *mut BtreeBkeyCachedCommon {
-    let p = paths[path].node(level.parent());
-    if p.is_node() { p.as_ptr() } else { ptr::null_mut() }
+    paths[path].node(level.parent()).as_node().map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
 }
 
 /// A node a merge takes in: its path, which the merge holds a ref on, and its

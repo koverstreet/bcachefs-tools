@@ -1335,8 +1335,15 @@ pub fn err_ptr<T>(e: BchError) -> *mut T {
 /// pointer.
 pub fn ptr_err<T>(p: *const T) -> Option<BchError> {
     let errno = p.addr().wrapping_neg();
-    if (1..4096).contains(&errno) { BchError::opt_from_bits(errno as u16) } else { None }
+    if (1..=MAX_ERRNO).contains(&errno) { BchError::opt_from_bits(errno as u16) } else { None }
 }
+
+/// IS_ERR_OR_NULL(), in one compare.
+pub fn is_err_or_null<T>(p: *const T) -> bool {
+    p.addr().wrapping_sub(1) >= usize::MAX - MAX_ERRNO
+}
+
+const MAX_ERRNO: usize = 4095;
 
 #[cfg(test)]
 mod tests {
