@@ -357,7 +357,8 @@ impl ToText for InodeCache {
         self.inodes.to_text(&mut out.indent(2));
         prt!(out, "by inode number:\n");
         self.by_inum.to_text(&mut out.indent(2));
-        prt!(out, "evicted, journal seq unflushed:\t{}\n", self.evicted.lock().len());
+        let nr_evicted = self.evicted.lock().len();
+        prt!(out, "evicted, journal seq unflushed:\t{}\n", nr_evicted);
     }
 }
 
