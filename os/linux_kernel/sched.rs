@@ -45,13 +45,7 @@ pub fn schedule() {
     unsafe { c::schedule() }
 }
 
-pub fn schedule_timeout(timeout: crate::util::ffi::c_long) -> crate::util::ffi::c_long {
-    unsafe { c::schedule_timeout(timeout as _) as _ }
-}
-
-pub fn io_schedule_timeout(timeout: crate::util::ffi::c_long) -> crate::util::ffi::c_long {
-    unsafe { c::io_schedule_timeout(timeout as _) as _ }
-}
+pub use bcachefs_sched::{io_schedule_timeout, schedule_timeout};
 
 /* TIF_NEED_RESCHED in current's thread_info, the head of its task_struct */
 #[inline(always)]

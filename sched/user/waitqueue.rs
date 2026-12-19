@@ -15,6 +15,7 @@
 
 use super::{current, schedule_timeout, set_current_state, set_current_state_running, Thread, wake_up_process};
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
+use crate::time::Duration;
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
 use rustix::thread::futex;
@@ -116,13 +117,13 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
 
     let ret = if w.load(Relaxed) != expected {
         Ok(())
-    } else if how.jiffies_left() == 0 {
+    } else if how.time_left().is_some_and(Duration::is_zero) {
         Err(E::early(SleepError::Timeout))
     } else {
-        let left = schedule_timeout(how.jiffies_left());
+        let left = schedule_timeout(how.time_left());
         // run out, but the word's moved: a wake taken for one is a wake
         // reported, or a wake of one would be lost
-        if left == 0 && w.load(Relaxed) == expected {
+        if left.is_some_and(Duration::is_zero) && w.load(Relaxed) == expected {
             Err(E::early(SleepError::Timeout))
         } else {
             Ok(())

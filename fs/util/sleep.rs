@@ -23,14 +23,14 @@ pub use bcachefs_sched::{Sleep, SleepEnd, SleepError};
 pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
     sched::might_sleep();
 
-    let mut left = how.jiffies_left();
+    let mut left = how.time_left();
     let ret = loop {
         // SAFETY: our own state; set before the check
         sched::set_current_state(how.task_state());
         if let Some(v) = cond() {
             break Ok(v);
         }
-        if left == 0 {
+        if left.is_some_and(Duration::is_zero) {
             break Err(E::early(SleepError::Timeout));
         }
         if sched::signal_pending_state(how.task_state()) {

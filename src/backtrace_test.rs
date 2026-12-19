@@ -9,6 +9,7 @@ use bcachefs_kernel::os::kernel::LiveThread;
 use bcachefs_kernel::os::kthread::KthreadRef;
 use bcachefs_kernel::os::sched::{kthread_should_stop, run_in_kthread, schedule, schedule_timeout,
                                  set_current_state, set_current_state_running, ThreadRef, TASK_INTERRUPTIBLE};
+use bcachefs_kernel::os::time::Duration;
 use bcachefs_kernel::util::backtrace::{prt_current_backtrace, prt_task_backtrace};
 use bcachefs_kernel::util::Printbuf;
 
@@ -47,9 +48,9 @@ fn backtrace_suspended() {
             if let Some(thread) = PARKED.lock().unwrap().take() {
                 break thread;
             }
-            schedule_timeout(1);
+            schedule_timeout(Some(Duration::from_millis(1)));
         };
-        schedule_timeout(10);
+        schedule_timeout(Some(Duration::from_millis(10)));
 
         let mut out = Printbuf::new();
         prt_task_backtrace(&mut out, thread.live(), 0).expect("a backtrace");

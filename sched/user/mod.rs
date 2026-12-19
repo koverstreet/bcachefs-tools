@@ -416,37 +416,17 @@ pub fn schedule() {
     t.suspended_fp.store(0, Relaxed);
 }
 
-pub fn schedule_timeout(timeout: c_long) -> c_long {
-    /*
-     * These two special cases are useful to be comfortable in the caller.
-     * Nothing more. We could take MAX_SCHEDULE_TIMEOUT from one of the
-     * negative value but I' d like to return a valid offset (>=0) to allow
-     * the caller to do everything it want with the retval.
-     */
-    if timeout == c_long::MAX {
+/// Asleep till woken, or @timeout - None, never - runs out: what's left of it.
+pub fn schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
+    let Some(expire) = timeout.and_then(|t| Instant::now().checked_add(t)) else {
         schedule();
         return timeout;
-    }
-
-    /*
-     * Another bit of PARANOID. Note that the retval will be 0 since no
-     * piece of kernel is supposed to do a check for a negative retval of
-     * schedule_timeout() (since it should never happens anyway). You just
-     * have the printk() that will tell you if something is gone wrong and
-     * where.
-     */
-    if timeout < 0 {
-        eprintln!("schedule_timeout: wrong timeout value {timeout:x}");
-        current_kthread().state.store(TASK_RUNNING, Relaxed);
-        return 0;
-    }
-
-    let expire = Instant::now() + Duration::from_ticks(timeout as u64);
+    };
     current_kthread().executor.sleep_until(current(), expire);
-    (expire - Instant::now()).ticks() as c_long
+    Some(expire - Instant::now())
 }
 
-pub fn io_schedule_timeout(timeout: c_long) -> c_long {
+pub fn io_schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
     schedule_timeout(timeout)
 }
 

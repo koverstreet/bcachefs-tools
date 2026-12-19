@@ -12,7 +12,7 @@ use core::sync::atomic::{fence, Ordering};
 use bcachefs_errno::Errno;
 use kernel::bindings as c;
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
-use crate::time::{Clock, Coarse};
+use crate::time::{Clock, Coarse, Duration};
 
 pub use kernel::bindings::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                            TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
@@ -31,6 +31,23 @@ impl Clock for Coarse {
     fn read() -> u64 {
         unsafe { c::get_jiffies_64() }
     }
+}
+
+/// None, no timeout, is MAX_SCHEDULE_TIMEOUT; a span is short of it.
+fn jiffies_arg(timeout: Option<Duration<Coarse>>) -> isize {
+    timeout.map_or(isize::MAX, |t| t.ticks().min(isize::MAX as u64 - 1) as isize)
+}
+
+/// Asleep till woken, or @timeout - None, never - runs out: what's left of it.
+pub fn schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
+    let left = unsafe { c::schedule_timeout(jiffies_arg(timeout)) };
+    timeout.map(|_| Duration::from_ticks(left as u64))
+}
+
+/// schedule_timeout(), counted as iowait.
+pub fn io_schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
+    let left = unsafe { c::io_schedule_timeout(jiffies_arg(timeout)) };
+    timeout.map(|_| Duration::from_ticks(left as u64))
 }
 
 /// A sleep that ended early, as its syscall returns it: a signal's is
@@ -56,19 +73,17 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
         Ok(())
     } else if signal {
         Err(E::early(SleepError::Signal))
-    } else if how.jiffies_left() == 0 {
+    } else if how.time_left().is_some_and(Duration::is_zero) {
         Err(E::early(SleepError::Timeout))
     } else {
-        let left = unsafe {
-            if how.is_io() {
-                c::io_schedule_timeout(how.jiffies_left())
-            } else {
-                c::schedule_timeout(how.jiffies_left())
-            }
+        let left = if how.is_io() {
+            io_schedule_timeout(how.time_left())
+        } else {
+            schedule_timeout(how.time_left())
         };
         // run out, but the word's moved: a wake taken for one is a wake
         // reported, or a wake of one would be lost
-        if left == 0 && w.load(Ordering::Relaxed) == expected {
+        if left.is_some_and(Duration::is_zero) && w.load(Ordering::Relaxed) == expected {
             Err(E::early(SleepError::Timeout))
         } else {
             Ok(())

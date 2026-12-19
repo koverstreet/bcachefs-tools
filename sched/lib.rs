@@ -33,6 +33,7 @@ use user as port;
 
 pub mod time;
 
+pub use port::{io_schedule_timeout, schedule_timeout};
 pub use port::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 
@@ -125,12 +126,9 @@ impl<E> Sleep<E> {
         self.io
     }
 
-    /// What schedule_timeout() is given: MAX_SCHEDULE_TIMEOUT for none.
-    pub fn jiffies_left(&self) -> isize {
-        match self.timeout {
-            None    => isize::MAX,
-            Some(t) => t.ticks().min(isize::MAX as u64 - 1) as isize,
-        }
+    /// What schedule_timeout() is given.
+    pub fn time_left(&self) -> Option<Duration<Coarse>> {
+        self.timeout
     }
 }
 
