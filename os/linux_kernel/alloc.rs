@@ -95,7 +95,7 @@ macro_rules! allocators {
 allocators!(Kmalloc, KVmalloc);
 
 macro_rules! allocs {
-    ($($a:ident => $realloc:expr, $layout:expr),*) => {$(
+    ($($a:ident => $realloc:expr, $layout:expr, $may_vmalloc:expr),*) => {$(
         // Without a tag, what's allocated is charged to the allocator
         unsafe impl Allocator for $a {
             fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
@@ -189,10 +189,20 @@ macro_rules! allocs {
                     }
                 }
 
+                // a free, or a shrink, never waits for memory
+                #[cfg(CONFIG_BCACHEFS_DEBUG)]
+                let allocates = layout.size() > p.map_or(0, |_| old.size());
                 let p = p.map_or(core::ptr::null(), |p| p.as_ptr().cast_const().cast());
                 ebug_assert!(!gfp.contains(flags::NOFAIL) || !in_noreclaim_scope(),
                              "a NOFAIL allocation, in a NORECLAIM scope");
                 let gfp = current_gfp_context_raw(gfp.raw());
+                #[cfg(CONFIG_BCACHEFS_DEBUG)]
+                if allocates {
+                    super::unfailable::note(gfp, layout.size(), $may_vmalloc);
+                    if super::unfailable::inject(gfp) {
+                        return Err(AllocError);
+                    }
+                }
                 let q = charged(tag, || ($realloc)(p, old.size(), layout.size(), layout.align(), gfp, NUMA_NO_NODE));
                 let q = if layout.size() == 0 {
                     core::ptr::without_provenance_mut(layout.align())
@@ -206,12 +216,13 @@ macro_rules! allocs {
 }
 
 // kmalloc() sizes a size padded to its alignment, as the kernel's Rust has it.
+// The last: whether any size may come from vmalloc's order-0 pages.
 allocs!(Kmalloc  => |p, _, size, align, gfp, nid| unsafe { krealloc_noprof(p, size, align, gfp, nid) },
-                    |l: Layout| l.pad_to_align(),
+                    |l: Layout| l.pad_to_align(), false,
         Vmalloc  => |p, old, size, align, gfp, nid| unsafe { vrealloc(p, old, size, align, gfp, nid) },
-                    |l: Layout| l,
+                    |l: Layout| l, true,
         KVmalloc => |p, old, size, align, gfp, nid| unsafe { kvrealloc_unbounded(p, old, size, align, gfp, nid) },
-                    |l: Layout| l.pad_to_align());
+                    |l: Layout| l.pad_to_align(), true);
 
 /// C's kvrealloc(), past INT_MAX bytes too: kvmalloc() refuses more - "Don't
 /// even allow crazy sizes" - and vmalloc() doesn't. A kmalloc()'d @p, of @old
@@ -480,7 +491,15 @@ pub unsafe fn kfree_rcu_mightsleep(p: *mut c_void, _size: usize) {
 /// @size bytes of pages, with @gfp and the task's memalloc scope, for a bio's
 /// data: page aligned, as we don't know the device's DMA alignment.
 pub fn bio_pages_alloc(size: usize, gfp: Flags) -> *mut c_void {
-    unsafe { c::rust_bio_pages_alloc(size, current_gfp_context_raw(gfp.raw())) }
+    let gfp = current_gfp_context_raw(gfp.raw());
+    #[cfg(CONFIG_BCACHEFS_DEBUG)]
+    {
+        super::unfailable::note(gfp, size, false);
+        if super::unfailable::inject(gfp) {
+            return core::ptr::null_mut();
+        }
+    }
+    unsafe { c::rust_bio_pages_alloc(size, gfp) }
 }
 
 /// # Safety
