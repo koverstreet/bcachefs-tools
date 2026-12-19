@@ -47,7 +47,7 @@ const WQ_DFL_ACTIVE: usize = 256;
 
 struct Worker {
     wq:           *mut Workqueue,
-    task:         *mut c::task_struct,
+    task:         *mut crate::os::sched::Thread,
     current_work: *mut work_struct,
     /* @current_work, queued again while it runs: where, to wake when it's done */
     requeued_on:  *mut Workqueue,

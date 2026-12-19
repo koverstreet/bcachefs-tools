@@ -70,14 +70,13 @@ pub fn jiffies() -> usize {
     ((t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / NSEC_PER_JIFFY) as usize
 }
 
-#[allow(non_camel_case_types)]
-pub struct task_struct {
+pub struct Thread {
     usage:             AtomicU32,
     state:             AtomicU32,
 
     executor:          &'static Executor,
     on_rq:             AtomicBool,
-    rq_next:           AtomicPtr<task_struct>,
+    rq_next:           AtomicPtr<Thread>,
     coro:              UnsafeCell<Option<Coro>>,
     yielder:           Cell<*const Yielder<(), ()>>,
     exited:            Exited,
@@ -90,15 +89,15 @@ pub struct task_struct {
 }
 
 thread_local! {
-    static CURRENT: Cell<*mut task_struct> = const { Cell::new(null_mut()) };
+    static CURRENT: Cell<*mut Thread> = const { Cell::new(null_mut()) };
 }
 
-fn state<'a>(p: *mut task_struct) -> &'a AtomicU32 {
+fn state<'a>(p: *mut Thread) -> &'a AtomicU32 {
     unsafe { &(*p).state }
 }
 
-fn task_alloc(t: task_struct) -> Option<NonNull<task_struct>> {
-    let p = NonNull::new(unsafe { std::alloc::alloc(Layout::new::<task_struct>()) })?.cast::<task_struct>();
+fn task_alloc(t: Thread) -> Option<NonNull<Thread>> {
+    let p = NonNull::new(unsafe { std::alloc::alloc(Layout::new::<Thread>()) })?.cast::<Thread>();
     unsafe { p.write(t) };
     Some(p)
 }
@@ -106,17 +105,17 @@ fn task_alloc(t: task_struct) -> Option<NonNull<task_struct>> {
 static COROUTINE_PIDS: AtomicI32 = AtomicI32::new(1 << 22);
 
 pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void)
-    -> Option<NonNull<task_struct>>
+    -> Option<NonNull<Thread>>
 {
     kthread_create_on(executor::pick(), name, thread_fn, data, STACK_SIZE)
 }
 
 pub(super) fn kthread_create_on(executor: &'static Executor, name: &CStr,
                                 thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
-                                stack_size: usize) -> Option<NonNull<task_struct>> {
+                                stack_size: usize) -> Option<NonNull<Thread>> {
     let stack = DefaultStack::new(stack_size).ok()?;
 
-    let mut t = task_struct {
+    let mut t = Thread {
         usage:       AtomicU32::new(1),
         state:       AtomicU32::new(TASK_UNINTERRUPTIBLE),
         executor,
@@ -182,7 +181,7 @@ impl Exited {
 const THREAD_STACK_SIZE: usize = 8 << 20;
 
 /// @f, on a kthread of its own, from an OS thread that isn't an executor:
-/// waits for it, on the futex syscall - with no task_struct of its own.
+/// waits for it, on the futex syscall: an OS thread is no Thread.
 pub fn run_in_kthread<F: FnOnce() -> R + Send, R: Send>(name: &CStr, f: F) -> R {
     assert!(!executor::on_executor(), "run_in_kthread() on an executor would block it");
 
@@ -216,7 +215,7 @@ pub fn kthread_should_stop() -> bool {
 
 /// # Safety
 /// @p is kthread_create()'s, live, and not the caller.
-pub unsafe fn kthread_stop(p: *mut task_struct) {
+pub unsafe fn kthread_stop(p: *mut Thread) {
     unsafe {
         get_task_struct(p);
         (*p).should_stop.store(true, SeqCst);
@@ -228,11 +227,11 @@ pub unsafe fn kthread_stop(p: *mut task_struct) {
 
 /// The kthread running: null on an OS thread - an executor's own included.
 #[inline(always)]
-pub fn current() -> *mut task_struct {
+pub fn current() -> *mut Thread {
     CURRENT.get()
 }
 
-fn current_kthread() -> &'static task_struct {
+fn current_kthread() -> &'static Thread {
     unsafe { current().as_ref() }.expect("a task's sleep or wake off a kthread")
 }
 
@@ -288,7 +287,7 @@ pub fn might_sleep() {
 
 /// # Safety
 /// @task is a task, live.
-pub unsafe fn task_pid(task: *mut task_struct) -> i32 {
+pub unsafe fn task_pid(task: *mut Thread) -> i32 {
     unsafe { (*task).pid }
 }
 
@@ -304,13 +303,13 @@ pub fn signal_pending_state(_state: u32) -> bool {
     false
 }
 
-fn set_current(p: *mut task_struct) {
+fn set_current(p: *mut Thread) {
     CURRENT.with(|cur| cur.set(p));
 }
 
 /// # Safety
 /// @task is a task, live.
-pub unsafe fn get_task_struct(task: *mut task_struct) -> *mut task_struct {
+pub unsafe fn get_task_struct(task: *mut Thread) -> *mut Thread {
     unsafe { (*task).usage.fetch_add(1, Relaxed) };
     task
 }
@@ -318,7 +317,7 @@ pub unsafe fn get_task_struct(task: *mut task_struct) -> *mut task_struct {
 /// # Safety
 /// @t is a task, and the caller's ref on it is put: nothing of the caller's
 /// uses it after.
-pub unsafe fn put_task_struct(t: *mut task_struct) {
+pub unsafe fn put_task_struct(t: *mut Thread) {
     if unsafe { (*t).usage.fetch_sub(1, Release) } == 1 {
         fence(Acquire);
         unsafe { __put_task_struct(t) }
@@ -326,25 +325,25 @@ pub unsafe fn put_task_struct(t: *mut task_struct) {
 }
 
 unsafe extern "C" fn task_free_rcu(head: *mut rcu_head) {
-    let t = unsafe { head.byte_sub(offset_of!(task_struct, rcu)) }.cast::<task_struct>();
+    let t = unsafe { head.byte_sub(offset_of!(Thread, rcu)) }.cast::<Thread>();
     unsafe {
         t.drop_in_place();
-        std::alloc::dealloc(t.cast(), Layout::new::<task_struct>());
+        std::alloc::dealloc(t.cast(), Layout::new::<Thread>());
     }
 }
 
 /*
  * RCU-freed, as the kernel's delayed_put_task_struct(): a waker may hold a
- * task_struct with no ref under rcu_read_lock() - a Done's completer does.
+ * Thread with no ref under rcu_read_lock() - a Done's completer does.
  */
-unsafe fn __put_task_struct(t: *mut task_struct) {
+unsafe fn __put_task_struct(t: *mut Thread) {
     unsafe { call_rcu(&raw mut (*t).rcu, task_free_rcu) };
 }
 
 /* returns true if process was woken up, false if it was already running */
 /// # Safety
 /// @p is a task, live - or RCU-freed, and the caller in a read section.
-pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
+pub unsafe fn wake_up_process(p: *mut Thread) -> i32 {
     /*
      * A full barrier before the task state, as try_to_wake_up(): else on
      * arm64 the waker's condition store can land after TASK_RUNNING, and

@@ -24,8 +24,8 @@
 //! back when it's done with the queue - or finishes - and the queue's drop
 //! runs it till every lease is back. A dispatch, or a lease given back, reads
 //! the owner, pushes or counts - its last touch of the queue, which the owner
-//! may then leave at once - and wakes the owner by its task_struct under
-//! rcu_read_lock(), as task_structs are RCU-freed: no lock, and no queue to
+//! may then leave at once - and wakes the owner by its Thread under
+//! rcu_read_lock(), as Threads are RCU-freed: no lock, and no queue to
 //! free later.
 
 use core::marker::PhantomPinned;

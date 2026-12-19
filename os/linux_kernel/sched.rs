@@ -6,15 +6,17 @@
 use crate::c;
 use core::ptr::NonNull;
 
+pub type Thread = c::task_struct;
+
 /// A ref on a thread's task_struct: to look at it - its backtrace - from
 /// another thread, after it's exited too.
-pub struct ThreadRef(pub(super) NonNull<c::task_struct>);
+pub struct ThreadRef(pub(super) NonNull<Thread>);
 
 unsafe impl Send for ThreadRef {}
 unsafe impl Sync for ThreadRef {}
 
 impl ThreadRef {
-    pub fn as_ptr(&self) -> *mut c::task_struct {
+    pub fn as_ptr(&self) -> *mut Thread {
         self.0.as_ptr()
     }
 }
@@ -34,7 +36,7 @@ impl Drop for ThreadRef {
 
 /// This thread's task: current.
 #[inline(always)]
-pub fn current() -> *mut c::task_struct {
+pub fn current() -> *mut Thread {
     crate::os::percpu::current_task()
 }
 
@@ -120,7 +122,7 @@ pub fn might_sleep() {
 
 /// # Safety
 /// @task is a task, live.
-pub unsafe fn task_pid(task: *mut c::task_struct) -> i32 {
+pub unsafe fn task_pid(task: *mut Thread) -> i32 {
     unsafe { c::bch2_task_pid(task) }
 }
 

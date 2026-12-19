@@ -4,7 +4,6 @@
 //! running kthread's only: another's is suspended on its own stack, which
 //! isn't unwound yet - and an address's symbol, from the binary's debug info.
 
-use crate::c;
 use core::cell::Cell;
 use core::ffi::c_void;
 use crate::util::ffi::c_ulong;
@@ -45,7 +44,7 @@ fn unwind(store: *mut c_ulong, size: usize, skipnr: u32, own: usize) -> usize {
 /// # Safety
 /// @task is live, and @store has room for @size.
 #[inline(never)]
-pub unsafe fn save_tsk(task: *mut c::task_struct, store: *mut c_ulong, size: usize, skipnr: u32) -> usize {
+pub unsafe fn save_tsk(task: *mut super::sched::Thread, store: *mut c_ulong, size: usize, skipnr: u32) -> usize {
     if task.is_null() || task != super::sched::current() || size == 0 {
         return 0;
     }

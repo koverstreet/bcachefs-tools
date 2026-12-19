@@ -13,7 +13,7 @@
 //! only to link and unlink, never across a sleep, so a thread waits on it,
 //! not a task.
 
-use super::{current, schedule_timeout, set_current_state, set_current_state_running, task_struct, wake_up_process};
+use super::{current, schedule_timeout, set_current_state, set_current_state_running, Thread, wake_up_process};
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
@@ -24,7 +24,7 @@ const GOLDEN_RATIO_64: u64 = 0x61c8864680b583eb;
 
 struct Waiter {
     addr: *const (),
-    task: *mut task_struct,
+    task: *mut Thread,
     prev: *mut Waiter,
     next: *mut Waiter,
 }

@@ -27,7 +27,7 @@
 //! it ends.
 
 use super::executor::{self, Executor, STACK_SIZE};
-use super::task_struct;
+use super::Thread;
 use crate::{futex_wait, futex_wake, Sleep};
 use core::cell::Cell;
 use core::ffi::{c_int, c_void};
@@ -93,7 +93,7 @@ static RAN:     AtomicU64 = AtomicU64::new(0);
 static CBS_RAN: AtomicU32 = AtomicU32::new(0);
 
 static KICKS:   AtomicU32 = AtomicU32::new(0);
-static DRIVER_TASK: AtomicPtr<task_struct> = AtomicPtr::new(null_mut());
+static DRIVER_TASK: AtomicPtr<Thread> = AtomicPtr::new(null_mut());
 
 fn seq_done(s: u64, target: u64) -> bool {
     s.wrapping_sub(target) as i64 >= 0

@@ -36,7 +36,7 @@
 
 use super::rcu::RcuCpu;
 use super::ring::{reap, ring_sleep};
-use super::{jiffies, put_task_struct, schedule, set_current, task_struct, wake_up_process, HZ, TASK_RUNNING};
+use super::{jiffies, put_task_struct, schedule, set_current, Thread, wake_up_process, HZ, TASK_RUNNING};
 use core::cell::{Cell, RefCell};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
@@ -59,13 +59,13 @@ const IDLE: u32 = 1;
 
 pub struct Executor {
     state:    AtomicU32,
-    incoming: AtomicPtr<task_struct>,
+    incoming: AtomicPtr<Thread>,
     rcu:      RcuCpu,
 }
 
 struct Local {
-    runq:   VecDeque<*mut task_struct>,
-    timers: Vec<(usize, *mut task_struct)>,
+    runq:   VecDeque<*mut Thread>,
+    timers: Vec<(usize, *mut Thread)>,
 }
 
 thread_local! {
@@ -129,7 +129,7 @@ fn time_after_eq(a: usize, b: usize) -> bool {
 impl Executor {
     /// # Safety
     /// @p is a live coroutine of this executor's, its on_rq just set.
-    pub(super) unsafe fn enqueue(&self, p: *mut task_struct) {
+    pub(super) unsafe fn enqueue(&self, p: *mut Thread) {
         if ptr::eq(THIS.get(), self) {
             LOCAL.with_borrow_mut(|l| l.runq.push_back(p));
         } else {
@@ -152,7 +152,7 @@ impl Executor {
         LOCAL.with_borrow(|l| !l.runq.is_empty()) || !self.incoming.load(SeqCst).is_null()
     }
 
-    fn pop(&self) -> Option<*mut task_struct> {
+    fn pop(&self) -> Option<*mut Thread> {
         LOCAL.with_borrow_mut(|l| {
             if l.runq.is_empty() {
                 let mut p = self.incoming.swap(null_mut(), Acquire);
@@ -165,7 +165,7 @@ impl Executor {
         })
     }
 
-    pub(super) fn sleep_until(&self, t: *mut task_struct, expire: usize) {
+    pub(super) fn sleep_until(&self, t: *mut Thread, expire: usize) {
         LOCAL.with_borrow_mut(|l| l.timers.push((expire, t)));
         schedule();
         LOCAL.with_borrow_mut(|l| l.timers.retain(|&(_, p)| p != t));
@@ -173,7 +173,7 @@ impl Executor {
 
     /// # Safety
     /// @t is a live coroutine of this executor's, popped off its run queue.
-    unsafe fn run(&self, t: *mut task_struct) {
+    unsafe fn run(&self, t: *mut Thread) {
         set_current(t);
         SWITCHED_IN.set(jiffies());
 

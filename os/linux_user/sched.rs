@@ -36,15 +36,15 @@ impl Drop for PreemptOff {
     }
 }
 
-/// A ref on a thread's task_struct: to look at it - its backtrace - from
+/// A ref on a Thread: to look at it - its backtrace - from
 /// another thread, after it's exited too.
-pub struct ThreadRef(pub(super) NonNull<task_struct>);
+pub struct ThreadRef(pub(super) NonNull<Thread>);
 
 unsafe impl Send for ThreadRef {}
 unsafe impl Sync for ThreadRef {}
 
 impl ThreadRef {
-    pub fn as_ptr(&self) -> *mut task_struct {
+    pub fn as_ptr(&self) -> *mut Thread {
         self.0.as_ptr()
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! KthreadRef is a kthread by a ref on its task_struct: made stopped, woken,
+//! KthreadRef is a kthread by a ref on its Thread: made stopped, woken,
 //! stopped - kthread_create(), wake_up_process(), kthread_stop() - to run a
 //! closure. The closure is the thread's data pointer, by value: no bigger
 //! than one, and nothing to drop - what it uses, its creator keeps for it.
@@ -12,7 +12,7 @@
 //! stopped - the first wake starts them - to run their function, then
 //! exit, which kthread_stop() waits for.
 
-use super::sched::{get_task_struct, kthread_create, kthread_stop, cpu_online, set_cpu_online, task_struct,
+use super::sched::{get_task_struct, kthread_create, kthread_stop, cpu_online, set_cpu_online, Thread,
                    wake_up_process, ThreadRef};
 use crate::util::alloc::AllocError;
 use crate::util::errno::Errno;
@@ -33,7 +33,7 @@ unsafe extern "C" fn run_raw<F: FnOnce()>(data: *mut c_void) -> c_int {
     0
 }
 
-/// A kthread, by a ref on its task_struct.
+/// A kthread, by a ref on its Thread.
 pub struct KthreadRef(ThreadRef);
 
 impl KthreadRef {
@@ -92,7 +92,7 @@ pub fn try_to_freeze() -> bool {
 /// starts it.
 pub(crate) unsafe fn kthread_create_name(thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int,
                                          thread_data: *mut c_void,
-                                         name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
+                                         name: *const c_char) -> Result<NonNull<Thread>, Errno> {
     let name = unsafe { CStr::from_ptr(name) };
     set_cpu_online(cpu_online);
     Ok(kthread_create(name, thread_fn, thread_data).ok_or(AllocError)?)

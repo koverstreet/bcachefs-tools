@@ -19,7 +19,7 @@
 //! IORING_OP_FUTEX_WAIT (Linux 6.7), there are no rings, and IO is the
 //! caller's to do synchronously.
 
-use super::{current, schedule, set_current_state, set_current_state_running, task_struct, wake_up_process,
+use super::{current, schedule, set_current_state, set_current_state_running, Thread, wake_up_process,
             TASK_UNINTERRUPTIBLE};
 use core::cell::{Cell, RefCell};
 use core::ptr::{null_mut, NonNull};
@@ -159,7 +159,7 @@ pub unsafe fn ring_submit(sqes: &[squeue::Entry]) {
 #[repr(C)]
 struct OpWait {
     io:   RingIo,
-    task: *mut task_struct,
+    task: *mut Thread,
     res:  Cell<Option<i32>>,
 }
 

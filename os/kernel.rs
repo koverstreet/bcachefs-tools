@@ -206,7 +206,7 @@ impl ThreadId {
         Self(raw)
     }
 
-    pub(in crate::os) fn task(self) -> NonNull<c::task_struct> {
+    pub(in crate::os) fn task(self) -> NonNull<crate::os::sched::Thread> {
         NonNull::with_exposed_provenance(self.0)
     }
 }

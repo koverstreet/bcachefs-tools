@@ -109,7 +109,7 @@ pub fn ktime_get_coarse_real_ts64() -> crate::c::timespec64 {
     crate::c::timespec64 { tv_sec: ts.tv_sec, tv_nsec: ts.tv_nsec as _ }
 }
 
-/// A number identifying this thread while it lives - its task_struct, as the
+/// A number identifying this kthread while it lives - its Thread, as the
 /// kernel's - for hashing by task.
 pub fn current_id() -> usize {
     crate::os::sched::current() as usize

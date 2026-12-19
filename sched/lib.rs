@@ -3,7 +3,7 @@
 //! A futex: sleep until a word changes from a value seen, woken by the
 //! word's address - and Sleep, how a thread sleeps. It's wait_var_event()'s:
 //! waitqueues hashed by address, of the tasks waiting - the kernel's, and in
-//! userspace, user's, with the scheduler: each thread's task_struct,
+//! userspace, user's, with the scheduler: each kthread's Thread,
 //! schedule() and wake_up_process().
 //!
 //! A waiter reads the word, checks its condition, and only if it's going to
