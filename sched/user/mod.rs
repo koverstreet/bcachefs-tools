@@ -8,6 +8,10 @@
 //! PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
 //! thread's io_uring, ring.rs.
 //!
+//! A thread's wake is a futex wake of its state - except from the thread
+//! itself, an endio reaped in its own sleep: it isn't asleep, and its sleep
+//! reads the state again before it sleeps.
+//!
 //! Nothing preempts here, but a sleep inside what may not sleep - a spinlock
 //! held, an RCU read section, a CPU pinned - lets another task on the CPU
 //! into it: an executor's next coroutine. So a debug build counts those, as
@@ -336,6 +340,7 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
         Some(e) => if unsafe { !(*p).on_rq.swap(true, SeqCst) } {
             unsafe { e.enqueue(p) };
         },
+        None if ptr::eq(p, CURRENT.get()) => {}
         None => { let _ = futex::wake(s, futex::Flags::PRIVATE, i32::MAX as u32); }
     }
     1
