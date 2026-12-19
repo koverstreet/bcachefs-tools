@@ -88,11 +88,10 @@ pub struct DumpCli {
     #[arg(long)]
     scan: bool,
 
-    /// Scan every bucket of every device that may hold btree nodes, whatever
-    /// the btree bitmap says: for a bitmap rebuilt from btrees that didn't
-    /// read, which is empty
+    /// Scan every bucket for btree nodes, not only those the btree bitmap
+    /// marks: for a bitmap rebuilt from btrees that didn't read
     #[arg(long, requires = "scan")]
-    scan_all_buckets: bool,
+    ignore_btree_bitmap: bool,
 
     /// Open devices without O_EXCL
     #[arg(long)]
@@ -478,9 +477,9 @@ fn dump_node(fs: &Fs, devs: &mut [DumpDev], k: btree::BkeySC<'_>, btree_node_siz
     }
 }
 
-fn dump_scanned_nodes(fs: &Fs, devs: &mut [DumpDev], btree_node_size: u64, every_bucket: bool) -> Result<()> {
+fn dump_scanned_nodes(fs: &Fs, devs: &mut [DumpDev], btree_node_size: u64) -> Result<()> {
     let found = std::sync::Mutex::new(Vec::new());
-    btree::node_scan::read_btree_nodes(fs, every_bucket, &|n| {
+    btree::node_scan::read_btree_nodes(fs, &|n| {
         found.lock().unwrap().extend_from_slice(n.ptrs());
         Ok(())
     }).map_err(|e| anyhow!("error scanning for btree nodes: {e}"))?;
@@ -670,7 +669,7 @@ fn dump_fs(fs: &Fs, cli: &DumpCli, sanitize: bool, sanitize_filenames: bool) -> 
     }
 
     if cli.scan {
-        dump_scanned_nodes(fs, &mut devs, btree_node_size, cli.scan_all_buckets)?;
+        dump_scanned_nodes(fs, &mut devs, btree_node_size)?;
     }
 
     // Write qcow2 image(s)
@@ -704,6 +703,7 @@ fn cmd_dump(cli: DumpCli) -> Result<()> {
         direct_io:  Some(false),
         fix_errors: Some(FsckErrOpt::no),
         noexcl:     cli.noexcl.then_some(true),
+        ignore_btree_bitmap: cli.ignore_btree_bitmap.then_some(true),
         verbose:    cli.verbose.then_some(true),
         ..preset::READ_OFFLINE
     };

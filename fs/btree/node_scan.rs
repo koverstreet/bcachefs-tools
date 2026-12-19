@@ -176,14 +176,11 @@ struct DevScan<'f> {
     ca:           &'f DevIoRef<DevReadRefKind>,
     buf:          NodeBuf<'f>,
     bio:          BioBox<Bio>,
-    every_bucket: bool,
     found:        Found<'f>,
 }
 
 impl<'f> DevScan<'f> {
-    fn new(fs: &'f Fs, ca: &'f DevIoRef<DevReadRefKind>, every_bucket: bool, found: Found<'f>)
-        -> Result<Self, BchError>
-    {
+    fn new(fs: &'f Fs, ca: &'f DevIoRef<DevReadRefKind>, found: Found<'f>) -> Result<Self, BchError> {
         let Some(buf) = NodeBuf::alloc(fs) else {
             fs.log().err(message!("read_btree_nodes_worker: error allocating buf"));
             return fs.throw(Errcode::ENOMEM_node_scan_buf);
@@ -198,7 +195,7 @@ impl<'f> DevScan<'f> {
             return fs.throw(Errcode::ENOMEM_node_scan_bio);
         };
 
-        Ok(DevScan { fs, ca, buf, bio, every_bucket, found })
+        Ok(DevScan { fs, ca, buf, bio, found })
     }
 
     fn read(&mut self, offset: u64, bytes: usize) -> Result<(), BchError> {
@@ -302,7 +299,7 @@ impl<'f> DevScan<'f> {
         let mut last_print = jiffies();
 
         let mi = ca.mi.get();
-        let bitmap_on = !self.every_bucket && fs.version_upgrade_complete() >=
+        let bitmap_on = !fs.opts.ignore_btree_bitmap.get() && fs.version_upgrade_complete() >=
             MetadataVersion::mi_btree_bitmap;
         let buckets = || (u64::from(mi.first_bucket)..mi.nbuckets).filter(|&bucket| {
             !bitmap_on || ca.btree_bitmap_marked_sectors_any(ca.bucket_to_sector(bucket), mi.bucket_size.into())
@@ -331,8 +328,8 @@ impl<'f> DevScan<'f> {
 /// Every copy of every btree node on the devices that may hold them, each to
 /// @found as it's read - before the scan pass merges replicas, drops stale
 /// versions and trims overlaps. Only the buckets the btree bitmap marks, unless
-/// @every_bucket: a bitmap rebuilt from btrees that didn't read is empty.
-pub fn read_btree_nodes(fs: &Fs, every_bucket: bool, found: Found<'_>) -> Result<(), BchError> {
+/// opts.ignore_btree_bitmap.
+pub fn read_btree_nodes(fs: &Fs, found: Found<'_>) -> Result<(), BchError> {
     par::scope(Backend::Kthreads, fs.tasks(), |sc| {
         let mut msg = fs.log().msg().notice();
         prt!(&mut msg, "scanning for btree nodes on");
@@ -341,7 +338,7 @@ pub fn read_btree_nodes(fs: &Fs, every_bucket: bool, found: Found<'_>) -> Result
             let name = ca.name();
             let job_ca = ca.clone();
 
-            sc.spawn(format_args!("read_btree_nodes/{name}"), move || DevScan::new(fs, &job_ca, every_bucket, found)?.run())
+            sc.spawn(format_args!("read_btree_nodes/{name}"), move || DevScan::new(fs, &job_ca, found)?.run())
                 .inspect_err(|e| fs.log().err(message!("starting kthread: {e}")))?;
             prt!(&mut msg, " {name}");
         }
@@ -382,7 +379,7 @@ fn scan_for_btree_nodes(fs: &Fs) -> Result<(), BchError> {
         return Ok(());
     }
 
-    read_btree_nodes(fs, false, &|n| Ok(scan.lock().push(n)?))?;
+    read_btree_nodes(fs, &|n| Ok(scan.lock().push(n)?))?;
 
     let mut nodes = scan.lock();
 
