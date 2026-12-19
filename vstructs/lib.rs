@@ -2048,13 +2048,15 @@ pub trait WalkState<E: ?Sized>: State {
 impl<E: Unsized + ?Sized> WalkState<E> for Validated {
     #[inline(always)]
     fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
-        let (e, rest) = rest.split_at(checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok()));
+        let len = checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok());
+        let (e, rest) = checked(rest.split_at_checked(len));
         Ok((unsafe { &*E::from_raw(e.as_ptr(), e.len()) }, rest))
     }
 
     #[inline(always)]
     fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
-        let (e, rest) = rest.split_at_mut(checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok()));
+        let len = checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok());
+        let (e, rest) = checked(rest.split_at_mut_checked(len));
         Ok((unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) }, rest))
     }
 }
@@ -2073,14 +2075,15 @@ impl<E: Plain + Unsized + ?Sized> WalkState<E> for Unvalidated {
 
 /// A walk of a List's entries, by reference or to edit: each as long as M
 /// says, up to where End says the list ends. A walk that can't step - an
-/// Unvalidated entry that doesn't fit - ends there, and error() says why.
+/// Unvalidated entry that doesn't fit - ends there, and error() says why; a
+/// Validated walk can't fail, and has nowhere to say it did.
 macro_rules! entries_walk {
     ($name:ident, $step:ident $(, $mut_:tt)?) => {
-        pub struct $name<'a, E: ?Sized, S, End = Exact, M = SelfLen> {
+        pub struct $name<'a, E: ?Sized, S: State, End = Exact, M = SelfLen> {
             rest:   &'a $($mut_)? [u8],
             at:     usize,
             m:      M,
-            err:    Option<VStructError>,
+            err:    Option<S::Err<VStructError>>,
             _entry: PhantomData<(&'a $($mut_)? E, S, End)>,
         }
 
@@ -2108,13 +2111,13 @@ macro_rules! entries_walk {
                                 Some(e)
                             }
                             Err(err) => {
-                                self.err = Some(S::err(err));
+                                self.err = Some(err);
                                 None
                             }
                         }
                     }
                     Err(err) => {
-                        self.err = Some(err);
+                        self.err = S::check_some(None::<()>, || err).err();
                         None
                     }
                 }
