@@ -121,12 +121,17 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
     /// and the stripe_ptr just before it: bkey_for_each_ptr_decode(). Where
     /// the walk stops, it ends, as extent_entry_next_safe().
     pub fn ptrs_decoded<'f>(&self, k: &'a Bkey, sizes: EntrySizes<'f>) -> impl Iterator<Item = DecodedPtr<'a>> + use<'a, 'f, S> {
-        let mut crc = crc_none(k);
+        let mut crc = None;
         let mut ec = None;
 
         self.walk(sizes).filter_map(#[inline(always)] move |(pos, e)| match e {
             ExtentEntry::ptr(ptr) => Some(DecodedPtr {
-                p: ExtentPtrDecoded { crc, ptr: *ptr, ec: ec.take(), ..Default::default() },
+                p: ExtentPtrDecoded {
+                    crc: crc.unwrap_or_else(|| crc_none(k)),
+                    ptr: *ptr,
+                    ec:  ec.take(),
+                    ..Default::default()
+                },
                 ptr,
                 pos,
             }),
@@ -136,7 +141,7 @@ impl<'a, S: EntryState> KeyEntries<'a, S> {
             }
             e => {
                 if let Some(c) = crc_unpack(k, e) {
-                    crc = c;
+                    crc = Some(c);
                 }
                 None
             }
