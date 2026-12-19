@@ -8,6 +8,7 @@ use crate::util::{alloc::flags, volatile::Out};
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::update::DataUpdateIndex;
+use crate::data::write_replicas::Replica;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
 use crate::data::ptrs::{extent_crc_append, extent_nonce};
 use crate::data::write::{write_op_error, WRITE_BVECS, ExtentBuf, ExtentData, ExtentVecs, WriteState, WriteKeys,
@@ -18,7 +19,8 @@ use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
-use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
+use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType, BKEY_PTRS_MAX};
+use crate::data_structures::array_vec::ArrayVec;
 
 fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
@@ -346,6 +348,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
 
 pub(crate) struct Extent<'a> {
     pub data:     ExtentData<'a>,
+    pub dests:   ArrayVec<Replica, { BKEY_PTRS_MAX as usize }>,
     /// The write's last: its data all written - or failed, after it
     pub end:      Option<Result<(), BchError>>,
     /// Its memory is - or may be - a mempool's reserve: the write mustn't
@@ -367,6 +370,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
     let mut dst: Option<ExtentBuf> = None;
     let (mut total_output, mut total_input) = (0u32, 0u32);
     let mut short = AllocShort::default();
+    let dests = wp.dests();
     /* what it has room for still: its own buffer's, or, in place, the data's */
     let room = |out: &Option<BioRange<'_>>, data: &BioRange<'_>| out.map_or(data.len(), |o| o.len());
 
@@ -387,7 +391,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                     ExtentData::InPlace(all)
                 };
                 init_append_extent(op, st, keys, wp, op.version, st.crc);
-                return Ok(Extent { data: extent, end: Some(Ok(())), reserved: short.pool });
+                return Ok(Extent { data: extent, dests, end: Some(Ok(())), reserved: short.pool });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
@@ -567,5 +571,5 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
             ExtentData::InPlace(start.take(total_input))
         }
     };
-    Ok(Extent { data: extent, end, reserved: short.pool })
+    Ok(Extent { data: extent, dests, end, reserved: short.pool })
 }

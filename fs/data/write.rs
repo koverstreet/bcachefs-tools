@@ -1404,9 +1404,8 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
             break BatchEnd::More(None);
         }
 
-        let nr_keys = batch.keys.iter().count();
         let next = next_extent(fs, op, st, batch, data, update);
-        let Extent { data: written, end, reserved } = match next {
+        let Extent { data: written, dests, end, reserved } = match next {
             Next::Extent(e) => e,
             Next::Again => continue,
             Next::End(end) => break end,
@@ -1420,9 +1419,7 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
                 (b.range(), reserved || WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn())
             }
         };
-        // its first key: where its pointers point is where the extent's data starts
-        let k = batch.keys.iter().nth(nr_keys).expect("an extent with no key");
-        io.submit::<DevWriteRefKind>(range, k, Refs::Get);
+        io.submit_replicas::<DevWriteRefKind>(range, &dests, Refs::Get);
 
         if let Some(ret) = end {
             break BatchEnd::Last(ret);

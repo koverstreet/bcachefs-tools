@@ -30,11 +30,11 @@ use crate::alloc::foreground::{AllocRequest, OpenBuckets};
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
-use crate::data::{extents::bkey_append_ptr, ptrs::PtrsMut, write::WriteFlags};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data::{extents::bkey_append_ptr, ptrs::PtrsMut, write::WriteFlags, write_replicas::{Dest, Replica}};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, DataType};
+use crate::format::{Bkey, BkeyType, Bpos, DataType, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::opts::data_type_str;
@@ -379,6 +379,13 @@ impl<'f> LockedWritePoint<'f> {
             e.ptrs_mut(self.fs).for_each(|p| p.set_unwritten(true));
         }
         sectors
+    }
+
+    pub fn dests(&self) -> ArrayVec<Replica, { BKEY_PTRS_MAX as usize }> {
+        self.guard().ptrs.iter().map(|i| i.get(self.fs)).map(|ob| Replica {
+            dev:  ob.id().dev(),
+            dest: Dest::At(ob.ptr().offset()),
+        }).collect()
     }
 
     /// Where its writes go in its stripe's buffer, if one of its buckets is a
