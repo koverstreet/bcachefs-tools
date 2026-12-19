@@ -152,8 +152,8 @@ fn check_inode_subvol(
     });
 
     if subvol.is_none() && (fs.btree_lost_data(Btree::subvolumes) || snapshot_agrees) {
-        let root = check::reconstruct_subvol_root(t, pos.snapshot, u.bi_subvol, Some(u.bi_inum))?;
-        check::reconstruct_subvol(t, pos.snapshot, u.bi_subvol, root)?;
+        let root = check::reconstruct_subvol_root(t, pos.snapshot(), u.bi_subvol, Some(u.bi_inum))?;
+        check::reconstruct_subvol(t, pos.snapshot(), u.bi_subvol, root)?;
         return Ok(false);
     }
 
@@ -177,7 +177,7 @@ fn check_inode_subvol(
         Some(s) =>
             fsck_err_on!(t,
                          s.inode.get() != u.bi_inum ||
-                         !snapshot::is_ancestor(t, s.snapshot.get(), pos.snapshot),
+                         !snapshot::is_ancestor(t, s.snapshot.get(), pos.snapshot()),
                          inode_bi_subvol_wrong,
                          "inode points to subvol {}, but subvol points to {}:{}\n{u}\nsnapshot {}: {snap}",
                          u.bi_subvol, s.inode.get(), s.snapshot.get(),
@@ -206,7 +206,7 @@ fn check_unlinked_dir(
         return Ok(false);
     }
 
-    match dirent::empty_dir_snapshot(t, pos.offset, 0, pos.snapshot) {
+    match dirent::empty_dir_snapshot(t, pos.offset, 0, pos.snapshot()) {
         Ok(()) => return Ok(false),
         Err(e) if e.matches(Errcode::ENOTEMPTY_dir_not_empty) => {}
         Err(e) => return Err(e),
@@ -311,15 +311,15 @@ fn check_inode<'t>(
         return Ok(());
     };
 
-    let pos = k.k.p;
+    let pos = Bpos::from(k.k.p);
     let mut u = inode::unpack(fs, k);
-    assert_eq!(u.bi_snapshot, pos.snapshot);
+    assert_eq!(u.bi_snapshot, pos.snapshot());
 
     let mut changed = false;
 
     // First: the rest - and the passes after - read bi_subvol, and a leaf's is
     // what says whether the inum is a subvolume root
-    let leaf = fs.snapshots.is_leaf(pos.snapshot)?;
+    let leaf = fs.snapshots.is_leaf(pos.snapshot())?;
     if u.bi_subvol != 0 && leaf {
         changed |= check_inode_subvol(t, pos, &mut u)?;
     }
@@ -391,7 +391,7 @@ fn check_inode<'t>(
                   fsck_err!(t, inode_unlinked_and_not_open,
                             "inode unlinked and not open\n{u}")? {
             return Err(t.close(CommitFlags::NO_ENOSPC, |trans|
-                fs.log().err_msg(inode::rm_snapshot(trans, u.bi_inum, pos.snapshot),
+                fs.log().err_msg(inode::rm_snapshot(trans, u.bi_inum, pos.snapshot()),
                                  message!("in fsck deleting inode"))));
         }
     }

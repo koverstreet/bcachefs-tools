@@ -476,8 +476,8 @@ impl BtreeNode {
     pub fn calc_format(&self, contents: &NodeContents) -> BkeyFormat {
         let data = contents.data();
         let mut s = BkeyFormatState::new();
-        s.add_pos(data.min_key);
-        s.add_pos(data.max_key);
+        s.add_pos(data.min_key.into());
+        s.add_pos(data.max_key.into());
         self.format_add_keys(contents, &mut s);
         s.done()
     }

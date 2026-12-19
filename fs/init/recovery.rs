@@ -273,7 +273,7 @@ fn journal_replay_accounting_key(t: &TransAttempt<'_>, jk: &JournalKeys, k: &Jou
 {
     let bk = jk.key(k);
 
-    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p, BTREE_MAX_DEPTH, k.level().into(),
+    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p.into(), BTREE_MAX_DEPTH, k.level().into(),
                                       BtreeIterFlags::INTENT);
     iter.iter().traverse(t)?;
 
@@ -325,7 +325,7 @@ fn journal_replay_key(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize) -> Res
     }
 
     let bk = jk.key(k);
-    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p, BTREE_MAX_DEPTH, k.level().into(), iter_flags);
+    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p.into(), BTREE_MAX_DEPTH, k.level().into(), iter_flags);
     iter.iter().traverse(t)?;
 
     // A cached path's level is always there: its key cache entry, traversed
@@ -373,7 +373,7 @@ fn journal_replay_key_no_node(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize
         return Ok(());
     }
 
-    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p, BTREE_MAX_DEPTH, 0, iter_flags);
+    let mut iter = BtreeNodeIter::new(t, k.btree_id(), bk.k.p.into(), BTREE_MAX_DEPTH, 0, iter_flags);
     iter.iter().traverse(t)?;
     t.btree_increase_depth(iter.iter())?;
     Err(t.restart(Errcode::transaction_restart_nested))

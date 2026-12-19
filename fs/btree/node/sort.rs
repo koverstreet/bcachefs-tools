@@ -12,7 +12,7 @@ use crate::btree::node::keys::{key_at, keys_in};
 use crate::btree::node::{BsetAppender, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
+use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, Bpos, KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
 use crate::os::kernel::{copy_u64s_small, mem_alloc_profiling_enabled};
@@ -559,7 +559,7 @@ pub fn btree_node_compact(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
 pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
     let nsets = contents.nsets as usize;
     let data = contents.data();
-    let bounds = data.min_key..=data.max_key;
+    let bounds = Bpos::from(data.min_key)..=Bpos::from(data.max_key);
 
     for set in 0..nsets {
         let (writeable, t) = (!b.bset_written(set) && set + 1 == nsets, &contents.sets()[set]);

@@ -616,7 +616,7 @@ pub fn rename(
     // Untyped, as new_src may be a deletion or a whiteout:
     let mut new_dst: TransBkey<'_, '_> = {
         let mut k = create_key(t, dst_hash, dst_dir.inum, dst_name, cf(dst_hash, dst_lookup), old_src.target)?;
-        k.k_mut().p = dst_pos;
+        k.k_mut().p = dst_pos.into();
         k.into()
     };
 
@@ -627,7 +627,7 @@ pub fn rename(
     let mut new_src = if mode == BCH_RENAME_EXCHANGE {
         let old_dst = old_dst.expect("exchange looked dst up");
         let mut k = create_key(t, src_hash, src_dir.inum, src_name, cf(src_hash, src_lookup), old_dst.target)?;
-        k.k_mut().p = src_pos;
+        k.k_mut().p = src_pos.into();
         Some(k.into())
     } else if le(dst_hashed, src_pos) && lt(src_pos, dst_pos) {
         // A hash collision for the new dst, and src - the key we're deleting -
@@ -648,7 +648,7 @@ pub fn rename(
 
     let (new_src, new_dst_pos) = match new_src.take() {
         None => {
-            new_dst.k_mut().p = src_pos;
+            new_dst.k_mut().p = src_pos.into();
             (new_dst, src_pos)
         }
         Some(mut new_src) => {
@@ -667,7 +667,7 @@ pub fn rename(
     let new_src_pos = new_src.k().p;
     let new_src_deleted = new_src.is::<Deleted>();
     let delete_src = old_src.is_subvol() && new_src_pos.snapshot != old_src.snapshot;
-    let delete_dst = old_dst.is_some_and(|o| o.is_subvol() && new_dst_pos.snapshot != o.snapshot);
+    let delete_dst = old_dst.is_some_and(|o| o.is_subvol() && new_dst_pos.snapshot() != o.snapshot);
 
     if !delete_src || !new_src_deleted {
         t.update(&src_iter, new_src, UpdateTriggerFlags::empty())?;

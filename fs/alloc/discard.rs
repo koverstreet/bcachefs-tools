@@ -686,7 +686,7 @@ fn do_discards(fs: &Fs) {
         let mut iter = BtreeIter::new(&trans, Btree::need_discard, POS_MIN, BtreeIterFlags::empty());
         let mut ret = iter.for_each(&trans, |t, _, k| {
             let journal_seq = k.k.p.inode;
-            let p = k.k.p;
+            let p = Bpos::from(k.k.p);
             let bucket = u64_to_bucket(p.offset);
             let bucket_size = dev_bucket_size(fs, bucket.inode);
 
@@ -874,7 +874,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
 
     if !n.as_sc().can_read(fs) {
         n.set_error(fs, ErrorKeyReason::device_removed);
-        damage::record_data_loss(t, bp.v().btree_id.get(), n.k().p, id::data_lost_device_removed)?;
+        damage::record_data_loss(t, bp.v().btree_id.get(), n.k().p.into(), id::data_lost_device_removed)?;
     }
     t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
@@ -903,7 +903,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
                          last_flushed: &mut WbMaybeFlush, nr: &mut i64) -> Result<(), BchError>
 {
     let fs = t.fs();
-    let lru_pos = lru_k.k.p;
+    let lru_pos = Bpos::from(lru_k.k.p);
     let bucket = u64_to_bucket(lru_pos.offset);
 
     if fs.dev_bucket_tryget_noerror(bucket).is_none() {

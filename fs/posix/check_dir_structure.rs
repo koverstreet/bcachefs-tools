@@ -77,7 +77,7 @@ fn remove_backpointer(
     };
 
     dirent_points_to_inode(t.fs(), k, inode)?;
-    dirent::fsck_remove(t, k.k.p)
+    dirent::fsck_remove(t, k.k.p.into())
 }
 
 /// @root: the subvolume and its root inode.

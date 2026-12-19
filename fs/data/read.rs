@@ -759,7 +759,7 @@ fn locate<'a>(t: &'a TransAttempt<'_>, at: Locate<'a>, range: BioRange<'_>) -> R
             iter.set_snapshot(lookup_live(t, inum.subvol)?.snapshot());
             let pos = iter.pos();
             let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
-            return extent_of(t, Bpos { snapshot: k.k.p.snapshot, ..pos }, k);
+            return extent_of(t, pos.with_snapshot(k.k.p.snapshot), k);
         }
         Locate::Key(key, btree) => (BkeySC::from(key), btree),
     };

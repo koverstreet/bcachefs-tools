@@ -19,7 +19,7 @@ fn list_keys(fs: &Fs, opt: &Cli) -> anyhow::Result<()> {
 
     let mut flags = BtreeIterFlags::PREFETCH;
 
-    if opt.start.snapshot == 0 {
+    if opt.start.snapshot() == 0 {
         flags |= BtreeIterFlags::ALL_SNAPSHOTS;
     }
 
@@ -132,7 +132,7 @@ fn list_nodes_ondisk(fs: &Fs, opt: &Cli) -> anyhow::Result<()> {
 /// state are omitted.
 fn list_keys_online(handle: &BcachefsHandle, fs: &Fs, opt: &Cli) -> anyhow::Result<()> {
     let mut flags = QueryBtreeKeysFlags::empty();
-    if opt.start.snapshot == 0 {
+    if opt.start.snapshot() == 0 {
         flags |= QueryBtreeKeysFlags::ALL_SNAPSHOTS;
     }
 

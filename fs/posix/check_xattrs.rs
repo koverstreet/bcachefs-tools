@@ -76,7 +76,7 @@ fn check_xattr<'t>(
         return Ok(());
     }
 
-    st.s.update(k.k.p)?;
+    st.s.update(k.k.p.into())?;
 
     let Some(w) = st.inode.walk(t, iter, k)? else { return Ok(()) };
     if w.first_this_inode {

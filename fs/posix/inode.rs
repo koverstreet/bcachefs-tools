@@ -997,7 +997,7 @@ fn alloc_cursor_get<'a, 't>(t: &'a TransAttempt<'t>, is_32bit: bool)
         None => {
             // No cursor there yet:
             let mut k = t.bkey_alloc_typed::<InodeAllocCursor>()?;
-            k.k_mut().p = cursor_pos;
+            k.k_mut().p = cursor_pos.into();
             k
         }
     };
@@ -1124,14 +1124,14 @@ fn snapshot_parent<'i, 'a>(
         *iter = BtreeIter::new(t, Btree::inodes, p.successor(),
                                BtreeIterFlags::ALL_SNAPSHOTS);
 
-        let snapshot = p.snapshot;
+        let snapshot = p.snapshot();
         let Some(k) = iter.find_max_norestart(t, spos(p.inode, p.offset, u32::MAX), |_, k| {
             Ok(crate::snapshots::snapshot::is_ancestor(t, snapshot, k.k.p.snapshot))
         })? else {
             return Ok(None);
         };
 
-        p = k.k.p;
+        p = k.k.p.into();
         if let Some(k) = k.arm::<Inodes>() {
             // Polonius: @iter isn't touched again.
             return Ok(Some(unsafe { crate::btree::iter::polonius_key(k) }));
@@ -1144,14 +1144,14 @@ fn snapshot_parent<'i, 'a>(
 /// attempt.
 pub fn has_child_snapshots(t: &TransAttempt<'_>, p: Bpos) -> Result<bool, BchError> {
     // As C: if leafness can't be told, look.
-    if let Ok(true) = t.fs().snapshots.is_leaf(p.snapshot) {
+    if let Ok(true) = t.fs().snapshots.is_leaf(p.snapshot()) {
         return Ok(false);
     }
 
     let mut iter = BtreeIter::new(t, Btree::inodes, pos(0, p.offset),
                                   BtreeIterFlags::ALL_SNAPSHOTS);
     let found = iter.find_max_norestart(t, p.predecessor(), |_, k| {
-        Ok(crate::snapshots::snapshot::is_ancestor(t, k.k.p.snapshot, p.snapshot) &&
+        Ok(crate::snapshots::snapshot::is_ancestor(t, k.k.p.snapshot, p.snapshot()) &&
            k.is::<Inodes>())
     })?;
     Ok(found.is_some())
@@ -1162,7 +1162,7 @@ pub fn has_child_snapshots(t: &TransAttempt<'_>, p: Bpos) -> Result<bool, BchErr
 /// @k is a copy of the version it inherited, whose flag is about that
 /// version's snapshot, not this one.
 fn set_has_child_snapshot(t: &TransAttempt<'_>, k: BkeyS<'_, Inodes>) -> Result<(), BchError> {
-    let have_child = has_child_snapshots(t, k.k.p)?;
+    let have_child = has_child_snapshots(t, k.k.p.into())?;
 
     let mut f = k.as_sc().flags();
     if have_child != f.contains(InodeFlags::has_child_snapshot) {
@@ -1181,7 +1181,7 @@ fn update_parent_has_children(t: &TransAttempt<'_>, p: Bpos, have_child: bool)
     let mut iter = BtreeIter::uninit(t.trans());
     let Some(k) = snapshot_parent(t, &mut iter, p)? else { return Ok(()) };
 
-    if !have_child && has_child_snapshots(t, k.k.p)? {
+    if !have_child && has_child_snapshots(t, k.k.p.into())? {
         return Ok(());
     }
 
@@ -1239,7 +1239,7 @@ pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
         let on_list = |k: BkeySC<'_>| k.arm::<Inodes>().is_some_and(|k| to_delete(k.flags()));
         let (was, is) = (on_list(op.old), on_list(op.new.as_sc()));
         if was != is {
-            t.bit_mod_buffered(Btree::deleted_inodes, op.new.k().p, is)?;
+            t.bit_mod_buffered(Btree::deleted_inodes, op.new.k().p.into(), is)?;
         }
 
         // Creating or deleting an inode at this snapshot ID, with maybe an
@@ -1247,7 +1247,7 @@ pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
         // has_child_snapshot flag on the parent - an update of its own, whose
         // trigger updates its place on the deleted_inodes list.
         if nr != 0 && fs.snapshots.parent(op.new.k().p.snapshot).is_some() {
-            update_parent_has_children(t, op.new.k().p, nr > 0)?;
+            update_parent_has_children(t, op.new.k().p.into(), nr > 0)?;
         }
     }
 
@@ -1291,11 +1291,11 @@ fn may_delete_deleted_inode(
 
     let mut iter = BtreeIter::new(t, Btree::inodes, p, BtreeIterFlags::CACHED);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
-    let k_pos = k.k.p;
+    let k_pos = Bpos::from(k.k.p);
 
     let k = k.arm::<Inodes>();
     if fsck_err_on!(t, from_deleted_inodes && k.is_none(), deleted_inode_missing,
-                    "nonexistent inode {}:{} in deleted_inodes btree", { p.offset }, { p.snapshot })? {
+                    "nonexistent inode {}:{} in deleted_inodes btree", p.offset, p.snapshot())? {
         return delete();
     }
     let Some(k) = k else {
@@ -1321,11 +1321,11 @@ fn may_delete_deleted_inode(
     }
 
     if inode.is_dir() {
-        let ret = dirent::empty_dir_snapshot(t, p.offset, 0, p.snapshot);
+        let ret = dirent::empty_dir_snapshot(t, p.offset, 0, p.snapshot());
         let not_empty = matches!(&ret, Err(e) if e.matches(Errno::ENOTEMPTY));
         if fsck_err_on!(t, from_deleted_inodes && not_empty, deleted_inode_is_dir,
                         "non empty directory {}:{} in deleted_inodes btree",
-                        { p.offset }, { p.snapshot })? {
+                        p.offset, p.snapshot())? {
             return delete();
         }
         ret?;
@@ -1334,7 +1334,7 @@ fn may_delete_deleted_inode(
     let not_unlinked = (!inode.flag(InodeFlags::unlinked))
         .then(|| fs.err(Errcode::inode_not_unlinked));
     if fsck_err_on!(t, from_deleted_inodes && not_unlinked.is_some(), deleted_inode_not_unlinked,
-                    "non-deleted inode {}:{} in deleted_inodes btree", { p.offset }, { p.snapshot })? {
+                    "non-deleted inode {}:{} in deleted_inodes btree", p.offset, p.snapshot())? {
         return delete();
     }
     if let Some(e) = not_unlinked {
@@ -1346,7 +1346,7 @@ fn may_delete_deleted_inode(
     if fsck_err_on!(t, from_deleted_inodes && has_child.is_some(),
                     deleted_inode_has_child_snapshots,
                     "inode with child snapshots {}:{} in deleted_inodes btree",
-                    { p.offset }, { p.snapshot })? {
+                    p.offset, p.snapshot())? {
         return delete();
     }
     if let Some(e) = has_child {
@@ -1372,7 +1372,7 @@ fn may_delete_deleted_inode(
         if fs.flags.get(FsFlag::clean_recovery) &&
            !fsck_err!(t, deleted_inode_but_clean,
                       "filesystem marked as clean but have deleted inode {}:{}",
-                      { p.offset }, { p.snapshot })? {
+                      p.offset, p.snapshot())? {
             return Ok(DeadInode::Keep);
         }
 
@@ -1540,7 +1540,7 @@ fn delete_ancestor_snapshot_inodes(trans: &BtreeTrans<'_>, mut p: Bpos) -> Resul
     loop {
         let parent = trans.lockrestart_do(|t| {
             let mut iter = BtreeIter::uninit(t.trans());
-            Ok(snapshot_parent(t, &mut iter, p)?.map(|k| (k.k.p, to_delete(k.flags()))))
+            Ok(snapshot_parent(t, &mut iter, p)?.map(|k| (Bpos::from(k.k.p), to_delete(k.flags()))))
         })?;
 
         let Some((parent, true)) = parent else { return Ok(()) };
@@ -1550,7 +1550,7 @@ fn delete_ancestor_snapshot_inodes(trans: &BtreeTrans<'_>, mut p: Bpos) -> Resul
             return Ok(());
         }
 
-        __rm_snapshot(trans, p.offset, p.snapshot)?;
+        __rm_snapshot(trans, p.offset, p.snapshot())?;
     }
 }
 
@@ -1586,7 +1586,7 @@ fn delete_dead_inodes(fs: &Fs) -> Result<(), BchError> {
     loop {
         let next = trans.lockrestart_do(|t| {
             let Some(k) = iter.peek_max_type(t, SPOS_MAX, flags)? else { return Ok(None) };
-            let p = k.k.p;
+            let p = Bpos::from(k.k.p);
 
             let mut inode = InodeUnpacked::default();
             let dead = may_delete_deleted_inode(t, p, &mut inode, true)?;
@@ -1602,8 +1602,8 @@ fn delete_dead_inodes(fs: &Fs) -> Result<(), BchError> {
             DeadInode::Keep => Ok(()),
             DeadInode::Delete => {
                 ratelimit!(fs.log()).verbose(message!(
-                    "deleting unlinked inode {}:{}", { p.offset }, { p.snapshot }));
-                rm_snapshot(&trans, p.offset, p.snapshot)
+                    "deleting unlinked inode {}:{}", p.offset, p.snapshot()));
+                rm_snapshot(&trans, p.offset, p.snapshot())
             }
             DeadInode::DeleteSubvolume(subvol) => {
                 ratelimit!(fs.log()).info(message!(

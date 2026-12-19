@@ -60,8 +60,8 @@ impl<'h> OnlineBtreeIter<'h> {
                 btree: btree.into(),
                 level,
                 flags,
-                start,
-                end,
+                start: start.into(),
+                end: end.into(),
                 ..Default::default()
             },
             buf: vec![0; buf_size.div_ceil(8)],

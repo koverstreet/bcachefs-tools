@@ -12,7 +12,7 @@ use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_idx, Accoun
 use crate::data_structures::{enum_array::ArrayEnum, eytzinger::Eytzinger0};
 use crate::debug::trace::events;
 use crate::errcode::BchError;
-use crate::format::{jset_entry_write_buffer_keys, Btree, JsetEntry, JsetEntryType};
+use crate::format::{jset_entry_write_buffer_keys, Bpos, Btree, JsetEntry, JsetEntryType};
 use crate::fs::Fs;
 use crate::locking::Guard as _;
 use crate::prt;
@@ -418,7 +418,7 @@ impl<'a> Intake<'a> {
 
             if ret.is_ok() {
                 let replicas = accounting::type_range(DiskAccountingType::replicas);
-                let first = Eytzinger0::find_ge_by(&accounting, |a| a.k.k.p.cmp(&replicas.start));
+                let first = Eytzinger0::find_ge_by(&accounting, |a| Bpos::from(a.k.k.p).cmp(&replicas.start));
                 self.fs.replicas_intake(self, || Eytzinger0::of(&accounting).iter_from(first)
                     .map(|i| &accounting[i].k)
                     .take_while(|k| k.k.p < replicas.end)

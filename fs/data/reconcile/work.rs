@@ -264,7 +264,7 @@ impl WorkBuf {
                     return Ok(ControlFlow::Continue(()));
                 }
 
-                self.pos.push(k.k.p).expect("room: WORK_BUF_NR reserved");
+                self.pos.push(k.k.p.into()).expect("room: WORK_BUF_NR reserved");
                 work_pos.pos = iter.pos().successor();
                 Ok(if self.pos.len() == WORK_BUF_NR { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
             })?;
@@ -283,7 +283,7 @@ fn next_key<T>(trans: &TransGuard<'_>, btree: Btree, start: Bpos, end: Bpos,
 {
     let mut iter = BtreeIter::new(trans, btree, start, BtreeIterFlags::PREFETCH);
     iter.for_each_max(trans, end, |_, _, k| Ok(match decode(k) {
-        Some(v) => ControlFlow::Break(Some((k.k.p, v))),
+        Some(v) => ControlFlow::Break(Some((k.k.p.into(), v))),
         None    => ControlFlow::Continue(()),
     }))
 }
@@ -296,7 +296,7 @@ fn next_key_in<T>(t: &TransAttempt<'_>, btree: Btree, start: Bpos, end: Bpos,
     let mut iter = BtreeIter::new(t, btree, start, BtreeIterFlags::PREFETCH);
     let mut found = None;
     iter.find_max_norestart(t, end, |_, k| {
-        found = decode(k).map(|v| (k.k.p, v));
+        found = decode(k).map(|v| (k.k.p.into(), v));
         Ok(found.is_some())
     })?;
     Ok(found)

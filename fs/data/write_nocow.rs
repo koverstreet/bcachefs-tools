@@ -107,7 +107,7 @@ fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>
 
             let mut iter = BtreeIter::new(&trans, Btree::extents, orig.k().start_pos(),
                                           BtreeIterFlags::INTENT | BtreeIterFlags::TRIM);
-            iter.for_each_max(&trans, orig.k().p, |t, iter, k| {
+            iter.for_each_max(&trans, orig.k().p.into(), |t, iter, k| {
                 let flush = flush.as_deref_mut().filter(|_| is_last && bkey_ge(k.k.p, orig.k().p));
 
                 nocow_write_convert_one_unwritten(t, iter, op, orig, k)?;

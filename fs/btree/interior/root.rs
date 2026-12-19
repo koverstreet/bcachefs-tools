@@ -234,7 +234,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     locked.update_key(|room| {
         let k = room.init();
         k.k.set_key_type(BkeyType::btree_ptr);
-        k.k.p = SPOS_MAX;
+        k.k.p = SPOS_MAX.into();
     });
 
     let contents = locked.contents_mut();

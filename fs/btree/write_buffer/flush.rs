@@ -276,7 +276,7 @@ fn flush_sorted_range(
                 }
             }
 
-            iter.set_pos_in(&mut paths, k.k.k.p);
+            iter.set_pos_in(&mut paths, k.k.k.p.into());
             paths[iter.path].set_preserve(false);
         }
 

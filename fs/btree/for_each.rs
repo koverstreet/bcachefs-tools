@@ -508,7 +508,7 @@ impl<'t> BtreeNodeIter<'t> {
                 }
                 let path = &paths[self.raw.path];
                 let b = path.locked_btree_node(path.level()).expect("a node peeked, held by its path");
-                Ok(Some((b.key().k.p, f(b)?.into_step())))
+                Ok(Some((Bpos::from(b.key().k.p), f(b)?.into_step())))
             })?;
 
             // peek_node() leaves iter->pos at the node's min_key (so a restart

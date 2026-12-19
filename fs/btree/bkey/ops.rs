@@ -8,7 +8,7 @@ use crate::btree::iter::{BtreeIter, TransAttempt};
 use crate::btree::trigger::Trigger;
 use crate::debug::params::key_merging_disabled;
 use crate::errcode::BchError;
-use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, Error,
+use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, DiskBpos, Error,
     ExtentWhiteout, HashWhiteout, MetadataVersion, Set, Whiteout};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::BkeyValidate;
@@ -165,6 +165,13 @@ impl ToText for Bpos {
     }
 }
 crate::display_via_to_text!(Bpos);
+
+impl ToText for DiskBpos {
+    fn to_text(&self, out: &mut Printbuf) {
+        bpos_to_text(out, *self)
+    }
+}
+crate::display_via_to_text!(DiskBpos);
 
 #[cold]
 pub fn bkey_to_text(out: &mut Printbuf, k: &Bkey) {

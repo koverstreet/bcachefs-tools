@@ -136,7 +136,7 @@ fn check_nlinks_walk_dirents(
     let mut iter = BtreeIter::new(&trans, Btree::dirents, POS_MIN, iter_flags());
 
     let ret = iter.for_each(&trans, |t, _, k| {
-        s.update(k.k.p)?;
+        s.update(k.k.p.into())?;
 
         if let Some(d) = Dirent::new(k) {
             match d.target() {

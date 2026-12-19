@@ -823,7 +823,7 @@ impl<'t> TransAttempt<'t> {
         *k.k_mut() = Bkey::new();
         k.k_mut().u64s = (BKEY_U64S + val_u64s) as u8;
         k.k_mut().type_ = K::TYPE.0 as u8;
-        k.k_mut().p = pos;
+        k.k_mut().p = pos.into();
         Ok(unsafe { k.cast() })
     }
 
@@ -913,7 +913,8 @@ impl<'t> TransAttempt<'t> {
         let trans = self.trans();
         let fs = self.fs();
 
-        let mut iter = BtreeNodeIter::new(self, btree, key.k().p, level + 1, level, BtreeIterFlags::INTENT);
+        let key_pos = Bpos::from(key.k().p);
+        let mut iter = BtreeNodeIter::new(self, btree, key_pos, level + 1, level, BtreeIterFlags::INTENT);
         if iter.peek(self)?.is_none() {
             return Err(fs.err(Errcode::no_btree_node_shallow));
         }
@@ -932,7 +933,7 @@ impl<'t> TransAttempt<'t> {
                 None
             } else {
                 let mut node_iter = KeyIter::default();
-                node_iter.init(fs, &b.keys(b.contents()), &key.k().p);
+                node_iter.init(fs, &b.keys(b.contents()), &key_pos);
 
                 let ins = trans.bset_insert_key(&mut b, &mut node_iter, &pos, key.as_mut());
 
@@ -1005,7 +1006,7 @@ impl<'t> TransAttempt<'t> {
     /// its pointer; ENOENT if the node's been replaced since.
     pub fn btree_node_rewrite_key<V: ?Sized + BkeyVal>(&self, btree: Btree, level: u32, k: BkeySC<'_, V>,
                                                        flags: impl Into<CommitOpts>) -> Result<(), BchError> {
-        let mut node_iter = BtreeNodeIter::new(self, btree, k.k.p, BTREE_MAX_DEPTH, level, BtreeIterFlags::empty());
+        let mut node_iter = BtreeNodeIter::new(self, btree, k.k.p.into(), BTREE_MAX_DEPTH, level, BtreeIterFlags::empty());
         let b = node_iter.peek(self)?
             .filter(|l| btree_ptr_hash_val(l.key()) == btree_ptr_hash_val(k))
             .map(|l| BtreeNodeRef::from(l.node()));

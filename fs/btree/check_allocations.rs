@@ -205,7 +205,7 @@ fn gc_mark_key(t: &TransAttempt<'_>, btree: Btree, level: u32, iter: &BtreeIter<
         fs.log().err_fn(gc_reflink_add(fs, k))?;
     }
 
-    let deleted = BkeyI::<Deleted>::at(k.k.p);
+    let deleted = BkeyI::<Deleted>::at(k.k.p.into());
     let old = BkeySC::from(deleted.as_ref());
     let mut new = t.bkey_reassemble_room(k, 0)?;
     let mut op = TriggerOp::new(btree, level, old, new.reborrow(), UpdateTriggerFlags::GC | UpdateTriggerFlags::INSERT);
@@ -235,7 +235,7 @@ fn gc_btree(trans: &BtreeTrans<'_>, progress: &Progress<'_>, btree: Btree, targe
     for level in target_depth..BTREE_MAX_DEPTH {
         let mut prev = None;
         BtreeIter::new_level(trans, btree, POS_MIN, level, BtreeIterFlags::PREFETCH).for_each(trans, |t, iter, k| {
-            fs.gc.set_pos(GcPos::in_btree(btree, level as u16, k.k.p));
+            fs.gc.set_pos(GcPos::in_btree(btree, level as u16, k.k.p.into()));
             progress.update(t, iter)?;
 
             let node = {

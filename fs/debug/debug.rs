@@ -101,7 +101,7 @@ impl DebugFile for Formats {
                             let Some(n) = iter.peek(t)? else { return Ok(None) };
                             let b = n.node();
                             prt!(out, "{}", b.to_text(fs));
-                            b.key().k.p
+                            Bpos::from(b.key().k.p)
                         };
                         from = if end != SPOS_MAX { end.successor() } else { end };
 
@@ -153,7 +153,7 @@ impl DebugFile for BfloatFailed {
             iter.for_each(&trans, |t, iter, _k| {
                 if let Some(mut l) = iter.node(t) {
                     let b = l.node();
-                    let end = b.key().k.p;
+                    let end = Bpos::from(b.key().k.p);
                     if end > prev_node {
                         prt!(out, "{}", b.to_text(fs));
                         prev_node = end;

@@ -28,7 +28,7 @@ use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyFormat, BkeyType, Bpos, DataType, Level};
+use crate::format::{BkeyFormat, BkeyType, Bpos, DataType, DiskBpos, Level};
 use crate::fs::Fs;
 use crate::init::dev::DevsList;
 use crate::os::kernel::WRITE;
@@ -69,6 +69,7 @@ fn node_free(fs: &Fs, b: &BtreeNode) {
 
 /// A new node's range: its key's, and its data's.
 pub(super) fn set_range(b: &BtreeNode, contents: &mut NodeContents, min: Bpos, max: Bpos) {
+    let (min, max) = (DiskBpos::from(min), DiskBpos::from(max));
     b.update_key(contents, |k| {
         if let Some(mut p) = (&mut **k).as_s().arm::<BtreePtrV2>() {
             p.v_mut().min_key = min;
@@ -354,7 +355,7 @@ impl<'t> InteriorUpdate<'t> {
         // a 32 bit counter, which wraps
         contents.data_mut().set_seq(b_contents.data().seq().wrapping_add(1));
 
-        set_range(node, contents, b_contents.data().min_key, b_contents.data().max_key);
+        set_range(node, contents, b_contents.data().min_key.into(), b_contents.data().max_key.into());
 
         contents.data_mut().format = format;
         contents.set_format(format);
@@ -397,7 +398,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// @n, given to a path of its own: the update puts the path.
     pub(crate) fn take_path(&self, paths: &mut Paths<'_>, n: NewNode<'_>) -> TakenNode {
-        let pos = n.held().key().k().p;
+        let pos = n.held().key().k().p.into();
         let idx = self.trans().path_get_unlocked_mut(paths, n.c.btree(), n.c.level(), pos, false, crate::ret_ip!());
         self.owned.borrow_mut().paths.push(idx);
         self.take_node(paths, idx, n)

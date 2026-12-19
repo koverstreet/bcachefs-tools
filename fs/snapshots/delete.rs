@@ -656,7 +656,7 @@ pub fn delete_dead_key<'a, 't>(
        (btree != Btree::damage || damage::inode_after_collapse(t, k.k.p.offset, k.k.p.snapshot, live_child)?) {
         assert!(fs.snapshots.exists(live_child), "migrating to missing snapshot {live_child}");
 
-        let dst = Bpos { snapshot: live_child, ..k.k.p };
+        let dst = Bpos::from(k.k.p).with_snapshot(live_child);
 
         let mut dst_iter = BtreeIter::new(t, btree, dst,
                                           BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::INTENT);
@@ -671,7 +671,7 @@ pub fn delete_dead_key<'a, 't>(
             Some(dst_k) if !dst_k.k.key_type().is_deleted() => {}
             _ => {
                 let mut new = t.bkey_make_mut_noupdate(k)?;
-                new.k_mut().p = dst;
+                new.k_mut().p = dst.into();
                 t.update(&dst_iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
             }
         }

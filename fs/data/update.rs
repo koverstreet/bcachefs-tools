@@ -876,7 +876,7 @@ impl DataUpdate {
             put_found(found, scrub_journal::queue(fs, self.index.btree_id, 0, self.key(), bit, Some(e)));
         } else {
             let err = crate::data::read::data_read_sb_err(e);
-            let (btree, pos) = (self.index.btree_id, self.key().k.p);
+            let (btree, pos) = (self.index.btree_id, Bpos::from(self.key().k.p));
             let r = fs.trans_commit_do(None, CommitFlags::NO_ENOSPC,
                                        |t| crate::init::damage::record_key(t, btree, pos, err));
             if let Err(e) = r {

@@ -39,7 +39,7 @@ where
     }
 
     pub fn pos(&self) -> Bpos {
-        self.k.k.p
+        self.k.k.p.into()
     }
 
     /// The value as it is now, repairs and all.

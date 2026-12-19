@@ -102,7 +102,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
         ebug_assert!(usize::from(insert.k.u64s) <= b.keys_u64s_remaining(contents));
 
         let k = node_iter.peek_all()
-            .filter(|&k| contents.cmp_left_packed(keys.key_at(k), &insert.k.p).is_eq());
+            .filter(|&k| contents.cmp_left_packed(keys.key_at(k), &insert.k.p.into()).is_eq());
 
         /* @k is the key being overwritten/deleted, if any: */
         ebug_assert!(!k.is_some_and(|k| keys.key_at(k).key_type().is_deleted()));
@@ -134,7 +134,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
 
         if needs_whiteout {
             if deleting {
-                push_whiteout(b, insert.k.p);
+                push_whiteout(b, insert.k.p.into());
             } else {
                 insert.k.format_bits.set_needs_whiteout(true);
             }

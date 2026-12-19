@@ -45,7 +45,7 @@ impl BtreeNode {
 /* Pinning */
 
 fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
-    let pos = Bbpos { btree: b.c.btree(), pos: b.key_peek().k.p };
+    let pos = Bbpos { btree: b.c.btree(), pos: b.key_peek().k.p.into() };
 
     let mask = lists.pinned_nodes_mask[(b.c.level.get() != 0) as usize];
 

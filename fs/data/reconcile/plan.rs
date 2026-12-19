@@ -480,7 +480,7 @@ pub fn pending_mod(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, level: u32, k: Bk
         return t.commit(Some(&DiskReservation::new(fs)), CommitFlags::NO_ENOSPC);
     }
 
-    t.btree_node_edit_key(iter.btree(), level, k.k.p, |n| {
+    t.btree_node_edit_key(iter.btree(), level, k.k.p.into(), |n| {
         // the node's key is the pointer we were handed, or the interior
         // update machinery or the iterators have gone badly wrong
         if !node_key_eq(n.as_sc(), k) {

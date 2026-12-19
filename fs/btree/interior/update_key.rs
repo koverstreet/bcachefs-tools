@@ -30,7 +30,7 @@ impl<'a, 't> TransAttempt<'t> {
     fn node_update_key_at_pos(&'a self, btree: Btree, level: u32, key: TransBkey<'a, 't>) -> Result<(), BchError> {
         assert!(key.is::<BtreePtrs>(), "a node's key made one that isn't a btree pointer");
 
-        let mut iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::empty());
+        let mut iter = BtreeNodeIter::new(self, btree, key.k().p.into(), 0, level - 1, BtreeIterFlags::empty());
         let b = iter.peek_ref(self)?.expect("the node a btree node pointer points to");
         self.node_update_key(iter.iter(), b, key, CommitFlags::NO_ENOSPC.into(), false).map(drop)
     }
@@ -41,7 +41,7 @@ impl<'a, 't> TransAttempt<'t> {
     pub fn btree_node_update_key_at_pos_raw(&'a self, btree: Btree, level: u32, key: TransBkey<'a, 't>)
         -> Result<(), BchError>
     {
-        let mut node_iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::INTENT);
+        let mut node_iter = BtreeNodeIter::new(self, btree, key.k().p.into(), 0, level - 1, BtreeIterFlags::INTENT);
         let b = node_iter.peek_ref(self)?.expect("the node a btree node pointer points to");
         self.btree_node_update_key(node_iter.iter(), b, key, CommitFlags::NO_ENOSPC, true)
     }
@@ -146,7 +146,7 @@ impl<'a, 't> TransAttempt<'t> {
         let pos = key.k().p;
         let mut root_key = None;
         if !fs.btree_id_root(btree.into()).is_some_and(|r| ptr::eq(r, node.as_ptr())) {
-            let mut parent = BtreeNodeIter::new(self, btree, old.k.p, 0, u32::from(level) + 1,
+            let mut parent = BtreeNodeIter::new(self, btree, old.k.p.into(), 0, u32::from(level) + 1,
                                                 BtreeIterFlags::INTENT);
             parent.iter().traverse(self)?;
             let flags = if skip_triggers { UpdateTriggerFlags::NORUN } else { UpdateTriggerFlags::empty() };

@@ -7,20 +7,18 @@ use crate::btree::bkey::{BposFields, POS_MIN, SPOS_MAX};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree};
 use crate::prt;
-use crate::util::projections::TearSafe;
 use crate::util::{Printbuf, ToText};
-use cstruct_macros::{MaybeZeroable, Plain};
+use cstruct_macros::{MaybeZeroable, VolatileValue};
 
+/* Volatile field by field: torn, a mix of two positions - not necessarily
+ * between them - is harmless in what reads one racily, a walk's progress,
+ * shown */
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, MaybeZeroable, Plain)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, MaybeZeroable, VolatileValue)]
 pub struct Bbpos {
     pub btree: Btree,
     pub pos: Bpos,
 }
-
-// Torn, a mix of two positions - not necessarily between them: harmless in
-// what reads one racily, a walk's progress, shown
-impl TearSafe for Bbpos {}
 
 /// A position in a btree, at a level: a node's, or a key's at the level.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable)]

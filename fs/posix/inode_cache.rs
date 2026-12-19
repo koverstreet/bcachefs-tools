@@ -409,7 +409,7 @@ pub fn or_descendents_is_open(t: &TransAttempt<'_>, pos: Bpos) -> Result<bool, B
 
     for subvol in fs.inode_cache.holders(pos.offset)? {
         let snap = subvolume::lookup(t, subvol)?.snapshot();
-        if snapshot::is_ancestor(t, snap, pos.snapshot) {
+        if snapshot::is_ancestor(t, snap, pos.snapshot()) {
             return Ok(true);
         }
     }

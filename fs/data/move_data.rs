@@ -165,7 +165,7 @@ impl<'a> Moving<'a> {
             flags = flags.watermark_hipri();
         }
 
-        let ret = t.btree_node_rewrite_pos(iter.btree(), level, k.k.p, data_opts.target, flags,
+        let ret = t.btree_node_rewrite_pos(iter.btree(), level, k.k.p.into(), data_opts.target, flags,
                                            data_opts.write_flags);
 
         // ENOMEM becomes a restart, retried: not an outcome
@@ -309,7 +309,7 @@ impl PhysWalker<'_, '_, '_> {
         let Some((iter, k)) = ext else { return Ok(()) };
 
         if v.level == 0 && v.btree_id.get() == Btree::stripes {
-            let bp_pos = bp.k.p;
+            let bp_pos = Bpos::from(bp.k.p);
             if !(self.w.verify_stripes && moved) || self.stripe_scrubbed == Some(bp_pos) {
                 return Ok(());
             }

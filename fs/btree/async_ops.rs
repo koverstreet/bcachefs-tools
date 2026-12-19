@@ -179,7 +179,7 @@ impl Fs {
     /// @op on @b, from a workqueue - or once the filesystem goes read-write,
     /// if it isn't yet: see async_btree_op_at().
     pub(crate) fn async_btree_op(&self, b: &BtreeNode, contents: &NodeContents, op: AsyncBtreeOp) {
-        self.async_btree_op_at(b.c.at(b.key(contents).k.p), contents.data().keys.seq.get(), op);
+        self.async_btree_op_at(b.c.at(b.key(contents).k.p.into()), contents.data().keys.seq.get(), op);
     }
 
     /// @op on the node at @pos whose seq is @seq. If the node has one queued

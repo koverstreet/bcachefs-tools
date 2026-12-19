@@ -509,7 +509,7 @@ fn test_btree_ptr_stale_dirty_key(
     let mut iter = BtreeIter::new(
         t,
         Btree::extents,
-        k.k.p,
+        k.k.p.into(),
         BtreeIterFlags::INTENT,
     );
 
@@ -902,7 +902,7 @@ fn rand_mixed(fs: &Fs, nr: u64) -> TestRet {
 
             if (i & 3) == 0 && found {
                 let mut cookie = trans_cookie_alloc(t)?;
-                cookie.k_mut().p = iter.pos();
+                cookie.k_mut().p = iter.pos().into();
                 t.update(&iter, cookie, UpdateTriggerFlags::empty())?;
             }
 
@@ -932,7 +932,7 @@ fn seq_insert(fs: &Fs, nr: u64) -> TestRet {
     for i in 0..nr {
         trans.commit_do(None, NO_ENOSPC, |t| {
             let mut insert = trans_cookie_alloc(t)?;
-            insert.k_mut().p = spos(0, i, u32::MAX);
+            insert.k_mut().p = spos(0, i, u32::MAX).into();
             t.insert(Btree::xattrs, insert, UpdateTriggerFlags::empty())
         })?;
     }

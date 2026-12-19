@@ -409,7 +409,7 @@ pub(crate) fn stripe_idx_alloc(t: &TransAttempt<'_>, s: &mut Internal) -> Result
                 ec_stripe_mem_alloc(t, iter)?;
                 assert!(s.slot_claim.is_none(), "a stripe being made with two slots");
                 s.slot_claim = Some(h.into_claim());
-                s.new_stripe.k_mut().p = iter.pos();
+                s.new_stripe.k_mut().p = iter.pos().into();
                 return Ok(LoopFlow::Break(()));
             }
         }

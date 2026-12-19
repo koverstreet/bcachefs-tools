@@ -99,12 +99,12 @@ impl BackpointerPos {
         idx << 8 | u64::from(block)
     }
 
-    pub fn from_bpos(fs: &Fs, p: Bpos) -> Self {
+    pub fn from_bpos(fs: &Fs, p: impl BposFields) -> Self {
         let shift = fs.sb.extent_bp_shift.get();
         Self {
-            dev:       p.inode,
-            sector:    p.offset >> shift,
-            suboffset: (p.offset & ((1 << shift) - 1)) as u32,
+            dev:       p.inode(),
+            sector:    p.offset() >> shift,
+            suboffset: (p.offset() & ((1 << shift) - 1)) as u32,
         }
     }
 
@@ -127,7 +127,7 @@ impl BackpointerPos {
             .to_bpos(fs);
 
         // stripe backpointers put the stripe index in the snapshot field
-        start(bucket.offset)..=Bpos { snapshot: u32::MAX, ..start(bucket.offset + 1).nosnap_predecessor() }
+        start(bucket.offset)..=start(bucket.offset + 1).nosnap_predecessor().with_snapshot(u32::MAX)
     }
 }
 
@@ -199,7 +199,7 @@ impl Backpointer {
 
     /// What it points to.
     pub fn target(&self) -> Bbpos {
-        Bbpos { btree: self.btree_id.get(), pos: self.pos }
+        Bbpos { btree: self.btree_id.get(), pos: self.pos.into() }
     }
 }
 
@@ -302,7 +302,7 @@ fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_>, orig_k: BkeySC<'_>
                                         bp: &mut BkeyI<Backpointer>, insert: bool)
     -> Result<(), BchError>
 {
-    let mut iter = BtreeIter::new(t, bp.v.bp_btree(), bp.k.p, BtreeIterFlags::INTENT);
+    let mut iter = BtreeIter::new(t, bp.v.bp_btree(), bp.k.p.into(), BtreeIterFlags::INTENT);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
 
     let wrong = if insert {
@@ -330,7 +330,7 @@ pub fn bucket_backpointer_mod(t: &TransAttempt<'_>, orig_k: BkeySC<'_>, bp: &mut
     let phys = bp.v.reconcile_phys();
     if phys != ReconcileWorkId::none {
         let btree = phys.phys_btree().expect("phys bits that are never pending: bp_reconcile_phys()'s");
-        t.bit_mod_buffered(btree, bp.k.p, insert)?;
+        t.bit_mod_buffered(btree, bp.k.p.into(), insert)?;
     }
 
     if debug_params::backpointers_no_use_write_buffer() {
@@ -405,7 +405,7 @@ fn backpointer_target_not_found(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer
     }
 
     if fsck_err!(t, backpointer_to_missing_ptr, "{}", buf)? {
-        backpointer_del(t, v.bp_btree(), bp.k.p)?;
+        backpointer_del(t, v.bp_btree(), bp.k.p.into())?;
 
         // Normally, on transaction commit from inside a transaction, we'll
         // return -transaction_restart_nested, since a transaction
@@ -436,11 +436,12 @@ fn get_node<'t>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointer>, iter: &mut
 
     assert!(v.level != 0, "a btree node's backpointer at level 0");
 
-    *iter = BtreeIter::new_level(t, btree, v.pos, u32::from(v.level) - 1, BtreeIterFlags::empty());
+    let pos = Bpos::from(v.pos);
+    *iter = BtreeIter::new_level(t, btree, pos, u32::from(v.level) - 1, BtreeIterFlags::empty());
     let node_k = {
         let Some(n) = iter.peek_node(t)? else {
             // Backpointer for nonexistent tree depth:
-            let hole = BkeyI::<Deleted>::at(v.pos);
+            let hole = BkeyI::<Deleted>::at(pos);
             backpointer_target_not_found(t, bp, BkeySC::<Deleted>::from(&hole).into(), last_flushed)?;
             return Ok(None);
         };
@@ -480,11 +481,12 @@ pub(super) fn get_key<'i, 't>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointe
         return Ok(None);
     }
 
-    *iter = BtreeIter::new_level(t, btree, v.pos, v.level.into(), flags);
+    let pos = Bpos::from(v.pos);
+    *iter = BtreeIter::new_level(t, btree, pos, v.level.into(), flags);
 
     // peek_slot() doesn't normally return None - except when we ask for a
     // key at a btree level that doesn't exist:
-    let hole = BkeyI::<Deleted>::at(v.pos);
+    let hole = BkeyI::<Deleted>::at(pos);
     let k = iter.peek_slot(t)?.unwrap_or_else(|| BkeySC::<Deleted>::from(&hole).into());
 
     if extent_matches_bp(fs, btree, v.level.into(), k, bp) {
@@ -577,10 +579,11 @@ pub(super) struct BpSums {
 impl BpSums {
     /// Once per position: a walk retries a backpointer on restart.
     pub(super) fn add(&mut self, bp: BkeySC<'_, Backpointer>) {
-        if self.last >= Some(bp.k.p) {
+        let p = Bpos::from(bp.k.p);
+        if self.last >= Some(p) {
             return;
         }
-        self.last = Some(bp.k.p);
+        self.last = Some(p);
 
         let v = bp.v();
         if v.level == 0 && v.btree_id.get() == Btree::stripes {
@@ -810,7 +813,7 @@ impl BpScanIter<'_> {
         -> Result<Option<BkeySC<'_, Backpointer>>, BchError>
     {
         if self.nr_flushes != last_flushed.nr_flushes() {
-            if let Some(pos) = self.batch.last().map(|bp| bp.k.p) {
+            if let Some(pos) = self.batch.last().map(|bp| Bpos::from(bp.k.p)) {
                 let mut iter = BtreeIter::new(t, self.btree, pos, BtreeIterFlags::empty());
                 let bp = iter.peek_slot(t)?.and_then(BkeyI::from_key);
                 self.batch.pop();
@@ -867,7 +870,7 @@ impl BpScanIter<'_> {
                 return Ok(ControlFlow::Break(()));
             }
             self.batch.push(bp)?;
-            self.pos = k.k.p.successor();
+            self.pos = Bpos::from(k.k.p).successor();
             if let Some(p) = progress {
                 p.update(t, iter)?;
             }

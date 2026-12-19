@@ -306,7 +306,7 @@ fn stripe_key_update(t: &TransAttempt<'_>, k: BkeySC<'_, Stripe<Validated>>) -> 
     let opts = inode_opts::get_fs(fs, false);
     new.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_foreground, 0)?;
 
-    let mut iter = BtreeIter::new(t, Btree::stripes, k.k.p, BtreeIterFlags::INTENT);
+    let mut iter = BtreeIter::new(t, Btree::stripes, k.k.p.into(), BtreeIterFlags::INTENT);
     let old = iter.peek_slot(t)?.expect("a slot always has a key");
     if old.k.type_ != 0 {
         fs_inconsistent!(fs, "error creating stripe: got existing key\n{}", old.to_text(fs));

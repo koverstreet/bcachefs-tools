@@ -273,7 +273,7 @@ impl BkeyFormat {
         let inode    = s.get_inc_field(BKEY_FIELD_INODE);
         let offset   = s.get_inc_field(BKEY_FIELD_OFFSET);
         let snapshot = s.get_inc_field(BKEY_FIELD_SNAPSHOT) as u32;
-        Ok(Bpos { inode, offset, snapshot })
+        Ok(Bpos::new(inode, offset, snapshot))
     }
 
     pub fn unpack_pos(&self, k: ThinRef<'_, BkeyP>) -> Bpos {
@@ -348,7 +348,7 @@ impl BkeyFormat {
     /// @p's fields, each past its offset: None if one doesn't fit.
     #[inline(always)]
     fn pos_fields(&self, p: Bpos) -> Option<[u64; 3]> {
-        let mut v = [p.inode, p.offset, p.snapshot as u64];
+        let mut v = [p.inode, p.offset, p.snapshot().into()];
         for (v, f) in v.iter_mut().zip(POS_FIELDS) {
             *v = v.wrapping_sub(self.offset(f));
         }
@@ -381,7 +381,7 @@ impl BkeyFormat {
     fn pos_fields_lossy(&self, mut p: Bpos) -> Option<([u64; 3], bool)> {
         let mut exact = true;
 
-        if unlikely((p.snapshot as u64) < self.offset(BKEY_FIELD_SNAPSHOT)) {
+        if unlikely(u64::from(p.snapshot()) < self.offset(BKEY_FIELD_SNAPSHOT)) {
             p = spos(p.inode, p.offset, 0).checked_predecessor()?;
             exact = false;
         }
@@ -395,7 +395,7 @@ impl BkeyFormat {
             return None;
         }
 
-        let mut v = [p.inode, p.offset, p.snapshot as u64];
+        let mut v = [p.inode, p.offset, p.snapshot().into()];
         for (v, f) in v.iter_mut().zip(POS_FIELDS) {
             *v -= self.offset(f);
         }
@@ -795,11 +795,7 @@ impl NodeMeta {
         let kb = at as u32;
         let field = |f: BkeyField| unpack_field_fast(bytes, kb, &self.unpack[f as usize], self.format.offset(f));
 
-        let out = Bpos {
-            inode:    field(BKEY_FIELD_INODE),
-            offset:   field(BKEY_FIELD_OFFSET),
-            snapshot: field(BKEY_FIELD_SNAPSHOT) as u32,
-        };
+        let out = Bpos::new(field(BKEY_FIELD_INODE), field(BKEY_FIELD_OFFSET), field(BKEY_FIELD_SNAPSHOT) as u32);
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             let check = self.format.unpack_pos(k);
@@ -856,7 +852,7 @@ impl NodeMeta {
     /// a whiteout's key.
     pub fn pack_pos_or_unpacked(&self, pos: Bpos) -> PackedPos {
         self.pack_pos(pos).unwrap_or_else(|| {
-            let u = Bkey { p: pos, ..Bkey::new() };
+            let u = Bkey { p: pos.into(), ..Bkey::new() };
             PackedPos::from_key(DstRoomIn::from_storage(bkey_words(&u)))
         })
     }
@@ -951,7 +947,7 @@ impl NodeMeta {
 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 pub fn pack_test() {
-    let t = Bkey { p: Bpos { inode: 4134, offset: 1250629070527416633, snapshot: 0 }, ..Bkey::new() };
+    let t = Bkey { p: spos(4134, 1250629070527416633, 0).into(), ..Bkey::new() };
     let t_words = bkey_words(&t);
     let mut p = [0u64; BKEY_U64S];
 

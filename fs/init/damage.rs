@@ -136,7 +136,7 @@ pub fn accumulate(t: &TransAttempt<'_>, inum: u64, mut snapshot: u32)
 /// reports read the damage btree. In -n mode the update never commits while
 /// the report still has it: as it should.
 pub fn record(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId) -> Result<(), BchError> {
-    let at = spos(0, if pos.inode != 0 { pos.inode } else { pos.offset }, pos.snapshot);
+    let at = spos(0, if pos.inode != 0 { pos.inode } else { pos.offset }, pos.snapshot());
 
     fsck_damaged(t.fs(), pos, err);
 
@@ -208,7 +208,7 @@ pub(crate) fn inode_after_collapse(t: &TransAttempt<'_>, inum: u64, dying: u32, 
 /// inode that doesn't exist would only be check_damage's to delete.
 pub fn record_key_if_inode(t: &TransAttempt<'_>, btree: Btree, pos: Bpos,
                            err: SbErrorId) -> Result<(), BchError> {
-    if btree != Btree::extents || !inode_exists(t, pos.inode, pos.snapshot)? {
+    if btree != Btree::extents || !inode_exists(t, pos.inode, pos.snapshot())? {
         return Ok(());
     }
     record(t, pos, err)
@@ -316,11 +316,11 @@ pub fn note_lost_extents(fs: &Fs, btree: Btree, k: BkeySC<'_>) {
         return;
     }
     let Some(p) = k.arm::<BtreePtrV2>() else { return };
-    let (start, end) = (p.v().min_key, k.k.p);
+    let (start, end) = (Bpos::from(p.v().min_key), Bpos::from(k.k.p));
 
     if fs.lost_extents_ranges.lock().push(start..end).is_err() {
         fs.log().err(message!("couldn't record lost extents {}:{}-{}:{}",
-                              { start.inode }, { start.offset }, { end.inode }, { end.offset }));
+                              start.inode, start.offset, end.inode, end.offset));
     }
 }
 
@@ -350,7 +350,7 @@ pub fn record_lost_extents(fs: &Fs) {
             // not record_data_loss(), which narrows on the btree a position
             // is from: this one's an inode key's
             fs.sb_error_count(id::data_lost_btree_node_read_error);
-            record(t, k.k.p, id::data_lost_btree_node_read_error)
+            record(t, k.k.p.into(), id::data_lost_btree_node_read_error)
         });
 
         // one range we can't attribute mustn't take the others down

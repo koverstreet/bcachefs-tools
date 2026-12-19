@@ -28,7 +28,7 @@ use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, genradix::Share
 use core::sync::atomic::AtomicU32;
 use pin_init::{pin_data, pin_init, PinInit};
 #[cfg(CONFIG_BCACHEFS_QUOTA)]
-use crate::{btree::bkey::BposFields, format::Btree};
+use crate::{btree::bkey::BposFields, format::{Bpos, Btree}};
 
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Qid {
@@ -736,7 +736,7 @@ mod vfs {
                                       BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
         iter.for_each(&trans, |t, _, k| {
             read_inode(t, k)?;
-            Ok(LoopFlow::ContinueFrom(k.k.p.nosnap_successor()))
+            Ok(LoopFlow::ContinueFrom(Bpos::from(k.k.p).nosnap_successor()))
         })
     }
 
@@ -944,7 +944,7 @@ mod vfs {
     fn set_quota_trans(t: &TransAttempt<'_>, new_quota: &mut BkeyI<Quota>, qdq: &c::qc_dqblk)
         -> Result<(), BchError>
     {
-        let mut iter = BtreeIter::new(t, Btree::quotas, new_quota.k.p,
+        let mut iter = BtreeIter::new(t, Btree::quotas, new_quota.k.p.into(),
                                       BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
         let k = iter.peek_slot(t)?.expect("a slot always has a key");
 

@@ -96,13 +96,13 @@ fn set_node_min(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     }
 
     let new = btree_ptr_to_v2(b, |_, v| {
-        v.min_key = new_min;
+        v.min_key = new_min.into();
         v.set_range_updated(true);
     });
 
     trans.node_lock_write(paths, idx, level)?;
     let mut b = paths[idx].locked_btree_node_mut(level).expect("a node to repair, write locked");
-    b.contents_mut().data_mut().min_key = new_min;
+    b.contents_mut().data_mut().min_key = new_min.into();
 
     let ret = journal_overlay::insert(&mut fs.not_rw(), b.c.btree(), u32::from(level) + 1, &*new);
     if ret.is_ok() {
@@ -126,7 +126,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     }
 
     let new = btree_ptr_to_v2(b, |k, v| {
-        k.p = new_max;
+        k.p = new_max.into();
         v.set_range_updated(true);
     });
 
@@ -134,8 +134,8 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
     let mut b = paths[idx].locked_btree_node_mut(level).expect("a node to repair, write locked");
 
     let mut not_rw = fs.not_rw();
-    let ret = journal_overlay::delete(&mut not_rw, btree, u32::from(level) + 1, b.key().k.p).and_then(|()| {
-        b.contents_mut().data_mut().max_key = new_max;
+    let ret = journal_overlay::delete(&mut not_rw, btree, u32::from(level) + 1, b.key().k.p.into()).and_then(|()| {
+        b.contents_mut().data_mut().max_key = new_max.into();
         journal_overlay::insert(&mut not_rw, btree, u32::from(level) + 1, &*new)
     });
     if ret.is_ok() {
@@ -209,8 +209,8 @@ fn bounds(paths: &Paths<'_>, iter: &BtreeNodeIter<'_>) -> Bounds {
     Bounds {
         idx,
         key:     BkeyBuf::from_key(BkeySC::from(b.key())),
-        min_key: data.min_key,
-        max_key: data.max_key,
+        min_key: data.min_key.into(),
+        max_key: data.max_key.into(),
         seq:     data.seq(),
     }
 }
@@ -226,7 +226,7 @@ fn check_node_boundaries(t: &TransAttempt<'_>, btree: Btree, level: Level, b: &B
     let trans = t.trans();
     let expected_start = match prev {
         None    => b.min_key,
-        Some(p) => p.key.k.p.successor(),
+        Some(p) => Bpos::from(p.key.k.p).successor(),
     };
     let mut buf = Printbuf::new();
 
@@ -295,7 +295,7 @@ fn check_node_boundaries(t: &TransAttempt<'_>, btree: Btree, level: Level, b: &B
 fn node_at<'t>(t: &'t TransAttempt<'t>, btree: Btree, level: Level, k: &BkeyI,
                flags: BtreeIterFlags) -> Result<BtreeNodeIter<'t>, BchError> {
     let locks_want = if flags.contains(BtreeIterFlags::INTENT) { u32::from(level) + 1 } else { 0 };
-    let mut iter = BtreeNodeIter::new(t, btree, k.k.p, locks_want, u32::from(level), flags);
+    let mut iter = BtreeNodeIter::new(t, btree, k.k.p.into(), locks_want, u32::from(level), flags);
     iter.peek(t)?.expect("a node, at its key");
     Ok(iter)
 }
@@ -312,7 +312,7 @@ fn child_key(t: &TransAttempt<'_>, paths: &mut Paths<'_>, parent: &BtreeNodeIter
 
     let mut iter = {
         let b = paths[idx].locked_btree_node(level).expect("a node, peeked");
-        let pos = pos.max(b.contents().data().min_key);
+        let pos = pos.max(b.contents().data().min_key.into());
         let mut node_iter = KeyIter::default();
         node_iter.init(fs, &b.keys(b.contents()), &pos);
         BtreeAndJournalIter::new(t, b, node_iter, pos)
@@ -383,8 +383,8 @@ fn repair_node_end(t: &TransAttempt<'_>, btree: Btree, level: Level, node: &Bkey
         let paths = t.trans().paths();
         (bounds(&paths, &parent), bounds(&paths, &child))
     };
-    let end = b.key.k.p;
-    let child_end = child.key.k.p;
+    let end = Bpos::from(b.key.k.p);
+    let child_end = Bpos::from(child.key.k.p);
 
     if child_end == end {
         return Ok(Repair::None);
@@ -421,7 +421,7 @@ fn drop_node(trans: &BtreeTrans<'_>, btree: Btree, level: Level, k: &BkeyI) -> R
         t.trans().node_evict(&mut t.trans().paths(), iter.raw.path, child_level(level))
     })?;
 
-    journal_overlay::delete(&mut fs.not_rw(), btree, u32::from(level), k.k.p)?;
+    journal_overlay::delete(&mut fs.not_rw(), btree, u32::from(level), k.k.p.into())?;
     fs.recovery.dropped.lock().push((btree, u32::from(level), BkeyBuf::from_key(k.into())))?;
     Ok(())
 }
@@ -437,7 +437,7 @@ fn check_children(trans: &BtreeTrans<'_>, btree: Btree, level: Level, node: &Bke
     while let Some((k, repair)) =
         trans.lockrestart_do(|t| check_child(t, btree, level, node, pos, prev.as_deref()))?
     {
-        let end = k.k.p;
+        let end = Bpos::from(k.k.p);
 
         match repair {
             Repair::None | Repair::FilledFromScan => {
@@ -504,7 +504,7 @@ fn repair_children(trans: &BtreeTrans<'_>, btree: Btree, level: Level, node: &Bk
             if k.k.p == node.k.p {
                 break;
             }
-            pos = k.k.p.successor();
+            pos = Bpos::from(k.k.p).successor();
         }
 
         /*

@@ -275,8 +275,8 @@ impl BtreeTrans<'_> {
 
 pub(crate) fn btree_node_pos(b: &BtreeBkeyCachedCommon) -> Bpos {
     match BtreeNode::from_common(b) {
-        Some(b) => b.key_peek().k.p,
-        None    => BkeyCached::from_common(b).expect("a path node, neither btree node nor key cache entry").key.get().pos,
+        Some(b) => b.key_peek().k.p.into(),
+        None    => BkeyCached::from_common(b).expect("a path node, neither btree node nor key cache entry").key.get().pos.into(),
     }
 }
 

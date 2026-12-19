@@ -1009,8 +1009,8 @@ pub fn u64_to_bucket(v: u64) -> Bpos {
     pos(v >> 48, v & ((1 << 48) - 1))
 }
 
-pub fn bucket_to_u64(bucket: Bpos) -> u64 {
-    bucket.inode << 48 | (bucket.offset & ((1 << 48) - 1))
+pub fn bucket_to_u64(bucket: impl BposFields) -> u64 {
+    bucket.inode() << 48 | (bucket.offset() & ((1 << 48) - 1))
 }
 
 /// How far generation @a is past @b - negative if it's before.

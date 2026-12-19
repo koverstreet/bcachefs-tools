@@ -236,12 +236,11 @@ pub struct BtreePath<T: PathNode = BtreeBkeyCachedCommon> {
     #[unpublished] pub ref_: u8,
     #[unpublished] pub intent_ref: u8,
 
-    /* btree_iter_copy starts here: */
-    pub pos: Bpos,
-
     #[members(published)]
     pub bits: BtreePathBits,
     pub nodes_locked: u8,
+
+    pub pos: Bpos,
 
     pub l: Levels<BtreePathLevel<T>>,
     /* C's TRACK_PATH_ALLOCATED, which btree/types_inline.h defines from
@@ -1117,7 +1116,7 @@ impl BtreeTrans<'_> {
 
         let idx = self.path_make_mut(paths, idx, intent, ip);
 
-        paths[idx].pos.assign_fieldwise_fixme_rustc(&new_pos);
+        paths[idx].pos = new_pos;
         self.set_paths_sorted(false);
 
         if paths[idx].cached() {
@@ -1394,7 +1393,7 @@ impl BtreePath {
             }
 
             *u = Bkey::new();
-            u.p = self.pos;
+            u.p = self.pos.into();
             Some(KeyVal::HOLE)
         } else {
             let ck = self.downcast::<BkeyCached>()?.locked_node(Level::LEAF)?;

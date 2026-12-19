@@ -42,7 +42,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_PTRS_MAX, Btree, CsumType, DataType, ErrorKeyReason};
+use crate::format::{BKEY_PTRS_MAX, Bpos, Btree, CsumType, DataType, ErrorKeyReason};
 use crate::fs::FsFlag;
 use crate::init::{damage, error::id, recovery::btree_lost_data};
 use crate::opts::data_type_str;
@@ -65,8 +65,9 @@ fn btree_ptr_unreadable<'a>(t: &'a TransAttempt<'_>, btree: Btree, level: u32, n
     -> Result<bool, BchError>
 {
     let fs = t.fs();
+    let pos = Bpos::from(n.k.p);
 
-    let mut node_iter = BtreeNodeIter::new(t, btree, n.k.p, level + 1, level - 1, BtreeIterFlags::NOFILL);
+    let mut node_iter = BtreeNodeIter::new(t, btree, pos, level + 1, level - 1, BtreeIterFlags::NOFILL);
     match node_iter.peek_ref(t) {
         Ok(b) => {
             cached(node_iter.iter(), b.expect("the node a btree node pointer points to"))?;
@@ -76,7 +77,7 @@ fn btree_ptr_unreadable<'a>(t: &'a TransAttempt<'_>, btree: Btree, level: u32, n
         Err(e) => return Err(e),
     }
 
-    let mut del_iter = BtreeNodeIter::new(t, btree, n.k.p, 0, level, BtreeIterFlags::INTENT);
+    let mut del_iter = BtreeNodeIter::new(t, btree, pos, 0, level, BtreeIterFlags::INTENT);
     del_iter.iter().traverse(t)?;
     t.delete_at(del_iter.iter(), UpdateTriggerFlags::empty())?;
 
@@ -94,7 +95,7 @@ fn btree_ptr_unreadable<'a>(t: &'a TransAttempt<'_>, btree: Btree, level: u32, n
 fn btree_ptr_node_key<'a, 't>(t: &'a TransAttempt<'t>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>)
     -> Result<TransBkey<'a, 't, Ptrs>, BchError>
 {
-    let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p, 0, level - 1, BtreeIterFlags::NOFILL);
+    let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p.into(), 0, level - 1, BtreeIterFlags::NOFILL);
     match node_iter.peek(t) {
         Ok(l) => {
             let l = l.expect("the node a btree node pointer points to");
@@ -134,10 +135,10 @@ pub(super) fn drop_double_allocation(t: &TransAttempt<'_>, loser: &Claim<'_>, de
 
     if !n.as_sc().can_read(fs) {
         n.set_error(fs, ErrorKeyReason::double_allocation);
-        damage::record_data_loss(t, btree, n.k().p, id::data_lost_double_allocation)?;
+        damage::record_data_loss(t, btree, n.k().p.into(), id::data_lost_double_allocation)?;
     }
 
-    let mut iter = BtreeNodeIter::new(t, btree, n.k().p, 0, level, BtreeIterFlags::INTENT);
+    let mut iter = BtreeNodeIter::new(t, btree, n.k().p.into(), 0, level, BtreeIterFlags::INTENT);
     iter.iter().traverse(t)?;
     t.update(iter.iter(), n, UpdateTriggerFlags::empty())
 }
@@ -197,7 +198,7 @@ pub(super) fn kill_replica_if_checksum_bad(t: &TransAttempt<'_>, c: &Claim<'_>, 
 
     // only an extent's position names an inum - not a btree node pointer's,
     // in the extents btree or not; elsewhere report without recording
-    let damage_pos = if btree == Btree::extents && !is_btree_ptr { k.k.p } else { POS_MIN };
+    let damage_pos = if btree == Btree::extents && !is_btree_ptr { k.k.p.into() } else { POS_MIN };
 
     if inode_fsck_err!(t, damage_pos, dup_backpointer_to_bad_csum_extent, "{}", msg)? {
         drop_double_allocation(t, c, dev)?;
@@ -369,7 +370,7 @@ fn no_valid_pointers_repair<'a, 't>(t: &'a TransAttempt<'t>, btree: Btree, k: Bk
 {
     let new = no_valid_pointers_fix(t, btree, t.bkey_reassemble_room(k, KEY_ROOM)?)?;
 
-    let mut iter = BtreeNodeIter::new(t, btree, new.k().p, 0, 0,
+    let mut iter = BtreeNodeIter::new(t, btree, new.k().p.into(), 0, 0,
                                       BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.iter().traverse(t)?;
     // the update is its own key: a copy, so @new can be returned
@@ -407,7 +408,7 @@ fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_>, btree: Btree, mut new: Tr
     // Inode-scoped when we can attribute it: an extents btree position names
     // an inum, so the error records damage against the file. An indirect
     // extent's doesn't - POS_MIN reports without recording
-    let damage_pos = if btree == Btree::extents { new.k().p } else { POS_MIN };
+    let damage_pos = if btree == Btree::extents { new.k().p.into() } else { POS_MIN };
 
     if found_good_cached_ptr {
         inode_fsck_err!(t, damage_pos, extent_ptrs_all_invalid_but_cached,

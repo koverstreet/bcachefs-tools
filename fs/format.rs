@@ -134,10 +134,43 @@ pub struct DiskBpos {
     pub snapshot: u32,
 }
 
-pub type Bpos = DiskBpos;
+#[repr(C)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
+pub struct Bpos {
+    pub inode: u64,
+    pub offset: u64,
+    snapshot: u64,
+}
+
+impl Bpos {
+    #[inline(always)]
+    pub const fn new(inode: u64, offset: u64, snapshot: u32) -> Self {
+        Bpos { inode, offset, snapshot: snapshot as u64 }
+    }
+
+    #[inline(always)]
+    pub const fn snapshot(&self) -> u32 {
+        self.snapshot as u32
+    }
+}
+
+impl From<DiskBpos> for Bpos {
+    #[inline(always)]
+    fn from(p: DiskBpos) -> Self {
+        Bpos::new(p.inode, p.offset, p.snapshot)
+    }
+}
+
+impl From<Bpos> for DiskBpos {
+    #[inline(always)]
+    fn from(p: Bpos) -> Self {
+        DiskBpos { inode: p.inode, offset: p.offset, snapshot: p.snapshot() }
+    }
+}
 
 // Torn, a mix of two positions: read racily only to be shown
 impl crate::util::projections::TearSafe for DiskBpos {}
+impl crate::util::projections::TearSafe for Bpos {}
 
 /* Empty placeholder struct, for container_of() */
 #[repr(C)]

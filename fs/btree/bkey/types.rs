@@ -281,7 +281,7 @@ impl<V: BkeyWhole> BkeyI<V> {
     /// One at @p.
     pub fn at(p: Bpos) -> Self {
         let mut k = Self::new();
-        k.k.p = p;
+        k.k.p = p.into();
         k
     }
 

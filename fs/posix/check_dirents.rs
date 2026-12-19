@@ -174,7 +174,7 @@ pub fn recount_subdirs(fs: &Fs, inum: u64) -> Result<(), BchError> {
     // count the key again
     let mut iter = BtreeIter::new(&trans, Btree::dirents, pos(inum, 0), BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_max(&trans, pos(inum, u64::MAX), |t, iter, k| {
-        s.update(k.k.p)?;
+        s.update(k.k.p.into())?;
 
         if k.is::<Whiteout>() || dir.walk(t, iter, k)?.is_none() {
             return Ok(());
@@ -284,7 +284,7 @@ fn check_dirent_parent_subvol<'t>(
     // hides it, and check_inodes, which looks the name up from the parent
     // (inode_get_dirent()), wouldn't find it.
     if let Some(s) = parent_snapshot {
-        if snapshot::is_ancestor(t, s, d_snapshot) && dirent_visible_from(t, k.k.p, s)? {
+        if snapshot::is_ancestor(t, s, d_snapshot) && dirent_visible_from(t, k.k.p.into(), s)? {
             return Ok(Some(parent));
         }
 
@@ -295,7 +295,7 @@ fn check_dirent_parent_subvol<'t>(
         // isn't its name, and moving it to a subvolume that does see it would
         // make it one: it goes, and a subvolume with no other name is
         // reattached.
-        let named_by_root = parent_named_by_root(t, root, k.k.p)?;
+        let named_by_root = parent_named_by_root(t, root, k.k.p.into())?;
 
         if fsck_err!(t, dirent_not_visible_in_parent_subvol,
                      "dirent not visible from its parent subvolume (snapshot {s}): {}\n{}",
@@ -306,7 +306,7 @@ fn check_dirent_parent_subvol<'t>(
                      k.to_text(fs))? {
             match named_by_root {
                 Some(p) => set_dirent_parent_subvol(t, iter, k, p)?,
-                None    => dirent::fsck_remove(t, k.k.p)?,
+                None    => dirent::fsck_remove(t, k.k.p.into())?,
             }
             return Ok(named_by_root);
         }
@@ -358,9 +358,9 @@ fn check_dirent_to_subvol<'t>(
     // else the dirent outlives it, and fsck stops converging once the sweep
     // removes it.
     let Some(s) = subvolume::find_not_deleted_key(t, child).found()? else {
-        if inode_fsck_err!(t, k.k.p, dirent_to_missing_subvol,
+        if inode_fsck_err!(t, k.k.p.into(), dirent_to_missing_subvol,
                            "dirent points to missing subvolume\n{}", k.to_text(fs))? {
-            dirent::fsck_remove(t, k.k.p)?;
+            dirent::fsck_remove(t, k.k.p.into())?;
         }
         return Ok(());
     };
@@ -480,7 +480,7 @@ fn move_dirent_to_inode_snapshots(
 
     // Delete with the hash info we already have - dirent::fsck_remove()
     // rederives it from the first inode version it finds:
-    let mut del_iter = BtreeIter::new(t, Btree::dirents, k.k.p, BtreeIterFlags::INTENT);
+    let mut del_iter = BtreeIter::new(t, Btree::dirents, k.k.p.into(), BtreeIterFlags::INTENT);
     del_iter.traverse(t)?;
     str_hash::delete_at::<Dirents>(t, &st.hash_info, &mut del_iter,
                                    UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
@@ -512,7 +512,7 @@ fn check_dirent_to_inode<'t>(
     // the dirent's down, so an ancestor's is first.
     if let Some(first) = st.target.inodes().first() {
         if !snapshot::is_ancestor(t, d_snapshot, first.inode.bi_snapshot) &&
-           inode_fsck_err!(t, k.k.p, dirent_to_inode_in_descendant_snapshot,
+           inode_fsck_err!(t, k.k.p.into(), dirent_to_inode_in_descendant_snapshot,
                            "dirent with inode(s) only in descendant snapshots:\n{}", k.to_text(fs))? {
             move_dirent_to_inode_snapshots(t, k, st)?;
             // The copies are ahead of the walk: a second pass checks them,
@@ -523,9 +523,9 @@ fn check_dirent_to_inode<'t>(
     }
 
     if st.target.inodes().is_empty() &&
-       inode_fsck_err!(t, k.k.p, dirent_to_missing_inode,
+       inode_fsck_err!(t, k.k.p.into(), dirent_to_missing_inode,
                        "dirent points to missing inode:\n{}", k.to_text(fs))? {
-        dirent::fsck_remove(t, k.k.p)?;
+        dirent::fsck_remove(t, k.k.p.into())?;
     }
 
     let d_pos = k.k.p;
@@ -572,7 +572,7 @@ fn check_dirent_to_inode<'t>(
         if !visible.is::<dirent_format::Dirent>() {
             continue;
         }
-        let visible_pos = visible.k.p;
+        let visible_pos = Bpos::from(visible.k.p);
 
         if inode_fsck_err!(t, visible_pos, dirent_to_overwritten_inode,
                            "dirent points to inode overwritten in snapshot {snapshot}:\n{}",
@@ -599,7 +599,7 @@ fn check_dirent<'t>(
         return Ok(());
     }
 
-    st.s.update(k.k.p)?;
+    st.s.update(k.k.p.into())?;
 
     if k.is::<Whiteout>() {
         return Ok(());

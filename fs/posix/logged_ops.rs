@@ -178,7 +178,7 @@ pub fn start(t: &TransAttempt<'_>, k: &mut BkeyI) -> Result<(), BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
     t.bkey_get_empty_slot(&mut iter, Btree::logged_ops, POS_MIN, pos(INUM, u64::MAX))?;
 
-    k.k.p = iter.pos();
+    k.k.p = iter.pos().into();
 
     t.update(&iter, t.bkey_copy(k)?, UpdateTriggerFlags::empty())
 }
@@ -236,7 +236,7 @@ pub fn finish(
     }
 
     trans.commit_do(None, flags.flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC),
-                    |t| t.delete(Btree::logged_ops, k.k.p, UpdateTriggerFlags::empty()))
+                    |t| t.delete(Btree::logged_ops, k.k.p.into(), UpdateTriggerFlags::empty()))
     .inspect_err(|e| {
         /*
          * This needs to be a fatal error because we've left an unfinished

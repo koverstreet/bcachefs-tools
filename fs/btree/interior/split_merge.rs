@@ -65,13 +65,13 @@ fn insert_fixup_btree_ptr(t: &TransAttempt<'_>, b: &mut LockedNode<'_, BtreeNode
     }
 
     if let Some(jk) = t.journal_keys() {
-        journal_key_overwrite(jk, b.c.at(insert.k().p));
+        journal_key_overwrite(jk, b.c.at(insert.k().p.into()));
     }
 
     let from = validate_from(&b, ValidateFlags::commit);
     let v = BkeyValidate::new(fs, k, &from);
     let d = b.contents().data();
-    if bkey_validate(&v).and_then(|()| bkey_in_btree_node(&v, &(d.min_key..=d.max_key))).is_err() {
+    if bkey_validate(&v).and_then(|()| bkey_in_btree_node(&v, &(d.min_key.into()..=d.max_key.into()))).is_err() {
         crate::fs_inconsistent!(fs, "insert_fixup_btree_ptr(): inserting invalid bkey");
         dump_stack();
     }
@@ -79,7 +79,7 @@ fn insert_fixup_btree_ptr(t: &TransAttempt<'_>, b: &mut LockedNode<'_, BtreeNode
     {
         let contents = b.contents();
         let node_keys = b.keys(contents);
-        while node_iter.peek_all().is_some_and(|i| node_keys.bkey_iter_pos_cmp(i, &insert.k().p).is_lt()) {
+        while node_iter.peek_all().is_some_and(|i| node_keys.bkey_iter_pos_cmp(i, &insert.k().p.into()).is_lt()) {
             node_iter.advance(&node_keys);
         }
     }
@@ -106,7 +106,7 @@ fn interior_insert_range(b: Node<'_>, node_iter: &mut KeyIter, list: &ParentKeys
         }
     }
 
-    b.key().k().p
+    b.key().k().p.into()
 }
 
 /// The keys at the front of @list that go in interior node @b - path @path's at
@@ -173,7 +173,7 @@ fn interior_insert_done(t: &TransAttempt<'_>, b: Node<'_>, list: &mut ParentKeys
 /// iterators to be fixed - @node_iter is fixed as at @pos, the split path's.
 pub(crate) fn split_insert_keys(t: &TransAttempt<'_>, pos: &Bpos, b: &mut LockedNode<'_, BtreeNode, Write>,
                                 list: &mut ParentKeys) -> Result<(), BchError> {
-    let Some(front) = list.front().map(|k| k.k().p) else { return Ok(()) };
+    let Some(front) = list.front().map(|k| Bpos::from(k.k().p)) else { return Ok(()) };
 
     let contents = b.contents();
     if front > contents.data().max_key {
@@ -204,7 +204,7 @@ fn topology_err(fs: &Fs, b: Node<'_>, out: &mut Printbuf) -> BchError {
 /// BkeyBuf::new()'s deleted key.
 fn prev_end(prev: &BkeyBuf) -> Option<Bpos> {
     let k: &BkeyI = prev.as_ref();
-    (!k.k().key_type().is_deleted()).then_some(k.k().p)
+    (!k.k().key_type().is_deleted()).then_some(k.k().p.into())
 }
 
 /*
@@ -244,14 +244,14 @@ pub(crate) fn check_topology_msg(t: &TransAttempt<'_>, b: Node<'_>, out: &mut Pr
 
     let mut node_iter = KeyIter::default();
     node_iter.init_from_start(&b.keys(contents));
-    let mut iter = BtreeAndJournalIter::new(t, b, node_iter, data.min_key);
+    let mut iter = BtreeAndJournalIter::new(t, b, node_iter, data.min_key.into());
     let mut prev = BkeyBuf::new();
 
     while let Some(k) = iter.peek(b) {
         let Some(bp) = k.arm::<BtreePtrV2>() else { return Ok(()) };
 
         let expected_min = match prev_end(&prev) {
-            None      => data.min_key,
+            None      => data.min_key.into(),
             Some(end) => end.successor(),
         };
         if expected_min != bp.v().min_key {
@@ -331,13 +331,14 @@ fn predict_split(t: &TransAttempt<'_>, srcs: &[Node<'_>], inserting: Option<&Int
         while let Some(i) = iter.peek(&keys) {
             let k = keys.key_at(i);
             let uk = keys.unpack(i);
+            let pos = Bpos::from(uk.p);
 
             let side = if n1_target_u64s != 0 {
                 let shifted = src.c.level.get() != 0 &&
                     u64s < n1_u64s &&
                     u64s + k.u64s() >= n1_u64s &&
-                    (key_deleted_in_journal(t, src.c.at(uk.p)) ||
-                     inserting.is_some_and(|u| u.parent_key_deleted(uk.p)));
+                    (key_deleted_in_journal(t, src.c.at(pos)) ||
+                     inserting.is_some_and(|u| u.parent_key_deleted(pos)));
                 if shifted {
                     n1_u64s += k.u64s();
                 }
@@ -345,11 +346,11 @@ fn predict_split(t: &TransAttempt<'_>, srcs: &[Node<'_>], inserting: Option<&Int
                 let side = usize::from(u64s >= n1_u64s);
                 u64s += k.u64s();
                 if side == 0 && !shifted {
-                    pivot = uk.p;
+                    pivot = pos;
                 }
                 side
             } else {
-                usize::from(uk.p > pivot)
+                usize::from(pos > pivot)
             };
 
             state[side].add_key(&uk);
@@ -362,10 +363,10 @@ fn predict_split(t: &TransAttempt<'_>, srcs: &[Node<'_>], inserting: Option<&Int
 
     let first = srcs[0].contents().data();
     let last = srcs[srcs.len() - 1].contents().data();
-    state[0].add_pos(first.min_key);
+    state[0].add_pos(first.min_key.into());
     state[0].add_pos(pivot);
     state[1].add_pos(pivot.successor());
-    state[1].add_pos(last.max_key);
+    state[1].add_pos(last.max_key.into());
 
     let format = [state[0].done(), state[1].done()];
     let size = [0, 1].map(|i| nr_keys[i] * usize::from(format[i].key_u64s) + val_u64s[i]);
@@ -424,7 +425,7 @@ fn merge_layout(t: &TransAttempt<'_>, srcs: &[Node<'_>]) -> Option<SplitLayout> 
          */
         Some(predict_split(t, srcs, None, 0, shard_pivot))
     } else {
-        let max_key = |b: Node<'_>| b.contents().data().max_key;
+        let max_key = |b: Node<'_>| Bpos::from(b.contents().data().max_key);
 
         let mut candidates: ArrayVec<Bpos, 3> = ArrayVec::new();
         candidates.push(max_key(srcs[0]));
@@ -593,7 +594,7 @@ fn replacement_nodes(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: P
     let mut nodes: ArrayVec<NewNode<'_>, 2> = if split {
         let layout = split_layout(update.t(), b, insert_parent_keys.then_some(update));
         let data = b.contents().data();
-        let mut dsts = layout.dsts(data.min_key, data.max_key).map(|l| alloc_dst(update, &[b], l));
+        let mut dsts = layout.dsts(data.min_key.into(), data.max_key.into()).map(|l| alloc_dst(update, &[b], l));
 
         pack_into_dsts(update.t(), &[b], &mut dsts);
         dsts.into_iter().collect()
@@ -834,7 +835,7 @@ fn merge_btree_node_one<'t>(t: &TransAttempt<'t>, progress: &Progress<'_>, iter:
     let (level, needs_merge, end) = {
         let paths = trans.paths();
         let Some(b) = paths[path].locked_btree_node(paths[path].level()) else { return Ok(true) };
-        (b.c.level(), b.needs_merge(b.contents(), t.fs(), 0), b.key().k.p)
+        (b.c.level(), b.needs_merge(b.contents(), t.fs(), 0), Bpos::from(b.key().k.p))
     };
 
     progress.update(t, iter.iter())?;
@@ -979,7 +980,7 @@ fn merge_push_pos(t: &TransAttempt<'_>, paths: &mut Paths<'_>, srcs: &mut ArrayV
     let fs = trans.fs();
     let pivot = paths[pivot_path].locked_btree_node(level).expect("a merge's pivot, held by its path");
     let data = pivot.contents().data();
-    let (min_key, max_key) = (data.min_key, data.max_key);
+    let (min_key, max_key) = (Bpos::from(data.min_key), Bpos::from(data.max_key));
 
     if (sib == btree_prev_sib && min_key == POS_MIN) ||
        (sib == btree_next_sib && max_key == SPOS_MAX) {
@@ -1072,11 +1073,11 @@ fn merge_u64s_and_format(paths: &Paths<'_>, level: Level, srcs: &[Src]) -> (usiz
     };
 
     let mut s = BkeyFormatState::new();
-    s.add_pos(nodes[0].contents().data().min_key);
+    s.add_pos(nodes[0].contents().data().min_key.into());
     for n in &nodes {
         n.format_add_keys(n.contents(), &mut s);
     }
-    s.add_pos(nodes[nodes.len() - 1].contents().data().max_key);
+    s.add_pos(nodes[nodes.len() - 1].contents().data().max_key.into());
     let new_f = s.done();
 
     let total_u64s = nodes.iter().map(|n| {
@@ -1163,8 +1164,8 @@ fn merge_layouts(t: &TransAttempt<'_>, paths: &mut Paths<'_>, level: Level, pivo
     let (nr_dsts, total_u64s, new_f) = merge_fits(t.trans(), paths, level, pivot, srcs)?;
     let paths = &*paths;
     let nodes = read_nodes(paths, level, srcs);
-    let min_key = nodes[0].contents().data().min_key;
-    let max_key = nodes[nodes.len() - 1].contents().data().max_key;
+    let min_key = Bpos::from(nodes[0].contents().data().min_key);
+    let max_key = Bpos::from(nodes[nodes.len() - 1].contents().data().max_key);
 
     if nr_dsts == 2 {
         if let Some(layout) = merge_layout(t, &nodes) {
@@ -1254,13 +1255,14 @@ fn merge_in(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: L
     let b = paths[path].locked_btree_node(level).expect("a merge's node, held by its path");
     let btree = b.c.btree();
     let data = b.contents().data();
+    let (min_key, max_key) = (Bpos::from(data.min_key), Bpos::from(data.max_key));
 
-    if data.min_key == POS_MIN ||
-       (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.min_key)) {
+    if min_key == POS_MIN ||
+       (level == Level::LEAF && key_is_shard_boundary(fs, btree, min_key)) {
         set_sib_u64s(b, btree_prev_sib, u16::MAX);
     }
-    if data.max_key == SPOS_MAX ||
-       (level == Level::LEAF && key_is_shard_boundary(fs, btree, data.max_key.successor())) {
+    if max_key == SPOS_MAX ||
+       (level == Level::LEAF && key_is_shard_boundary(fs, btree, max_key.successor())) {
         set_sib_u64s(b, btree_next_sib, u16::MAX);
     }
     let live_u64s = b.contents().nr.live_u64s;
@@ -1364,7 +1366,7 @@ fn merge_in(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: L
 
     let range = {
         let nodes = read_nodes(paths, level, srcs);
-        (nodes[0].contents().data().min_key, nodes[nodes.len() - 1].contents().data().max_key)
+        (nodes[0].contents().data().min_key.into(), nodes[nodes.len() - 1].contents().data().max_key.into())
     };
     let opts = StartOpts {
         split:  layouts.len() == 2,
@@ -1443,7 +1445,7 @@ fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathId
         assert!(n.fits_u64s(u64s), "a merged node of {u64s} u64s past its buffer:\n{}", n.to_text(fs));
     }
 
-    let src_pos: ArrayVec<Bpos, 3> = nodes.iter().map(|s| s.key().k.p).collect();
+    let src_pos: ArrayVec<Bpos, 3> = nodes.iter().map(|s| s.key().k.p.into()).collect();
     drop(nodes);
 
     for n in &mut dsts {

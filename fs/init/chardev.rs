@@ -61,7 +61,7 @@ use crate::c;
 use crate::os::kernel::PATH_MAX;
 use crate::data::moving::MoveStats;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{__uuid_t, Btree, DataType, MemberState, REPLICAS_MAX, SbCompat};
+use crate::format::{__uuid_t, Bpos, Btree, DataType, MemberState, REPLICAS_MAX, SbCompat};
 use crate::fs::{Fs, FsFlag, WriteRef};
 use crate::init::passes::RecoveryPass;
 use crate::journal::buckets::set_nr_journal_buckets;
@@ -416,9 +416,11 @@ fn query_btree_keys(fs: &Fs, arg: &mut IoctlQueryBtreeKeys) -> Result<(), BchErr
         flags |= BtreeIterFlags::NOT_EXTENTS;
     }
 
+    let (start, end) = (Bpos::from(arg.start), Bpos::from(arg.end));
+
     // an id past the last is what btree_iter_params_valid() refuses first
     let valid = Btree::from_raw(arg.btree)
-        .is_some_and(|btree| btree_iter_params_valid(btree, arg.level, arg.start, arg.end, flags));
+        .is_some_and(|btree| btree_iter_params_valid(btree, arg.level, start, end, flags));
     if !valid {
         return fs.throw(Errcode::EINVAL_ioctl_query_btree_keys_bad_params);
     }
@@ -435,14 +437,14 @@ fn query_btree_keys(fs: &Fs, arg: &mut IoctlQueryBtreeKeys) -> Result<(), BchErr
         let prev = flags.contains(BtreeIterFlags::PREV);
         let flags = flags - BtreeIterFlags::PREV;
         let mut iter = if arg.level == 0 {
-            BtreeIter::new(&*trans, arg.btree, arg.start, flags)
+            BtreeIter::new(&*trans, arg.btree, start, flags)
         } else {
-            BtreeIter::new_level(&*trans, arg.btree, arg.start, arg.level, flags)
+            BtreeIter::new_level(&*trans, arg.btree, start, arg.level, flags)
         };
-        let keys = if prev { Keys::Reverse(arg.end) } else { Keys::Max(arg.end, iter.iter_flags()) };
+        let keys = if prev { Keys::Reverse(end) } else { Keys::Max(end, iter.iter_flags()) };
         iter.walk(&trans, keys, |_, iter, k| {
             /* if the buffer fills before this key, resume at it: */
-            arg.start = iter.pos();
+            arg.start = iter.pos().into();
 
             let bytes = k.k.u64s as usize * size_of::<u64>();
             if out.len() + bytes > buf_size {
@@ -714,7 +716,7 @@ impl FileOps for DataJob {
         let mut p = IoctlDataProgress::default();
         p.data_type                 = data_type.0 as u8;
         p.btree_id                  = pos.btree.0 as u8;
-        p.pos                       = pos.pos;
+        p.pos                       = pos.pos.into();
         p.sectors_done              = stats.sectors_seen.load(Relaxed) as u64;
         p.sectors_error_corrected   = stats.sectors_error_corrected.load(Relaxed) as u64;
         p.sectors_error_uncorrected = stats.sectors_error_uncorrected.load(Relaxed) as u64;

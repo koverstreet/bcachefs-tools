@@ -214,11 +214,11 @@ impl<'a> NodeContentsView<'a> {
     }
 
     pub fn min_key(&self) -> Bpos {
-        self.header().min_key
+        self.header().min_key.into()
     }
 
     pub fn max_key(&self) -> Bpos {
-        self.header().max_key
+        self.header().max_key.into()
     }
 }
 

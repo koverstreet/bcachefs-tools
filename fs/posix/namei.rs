@@ -60,7 +60,7 @@ use crate::util::{alloc::{self, Vec}, errno::Errno, os_str::{OsStr, OsStrExt}, P
 use crate::types::Biased;
 use crate::{fs_inconsistent, fsck_err, fsck_err_on, prt};
 use core::ops::ControlFlow;
-use crate::format::{Btree, MetadataVersion};
+use crate::format::{Bpos, Btree, MetadataVersion};
 use crate::btree::iter::CommitOpts;
 use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::os::iattr::{ATTR_CTIME, ATTR_MTIME, ATTR_SIZE};
@@ -893,7 +893,7 @@ fn check_dirent_inode_dirent(
     in_fsck: bool,
 ) -> Result<bool, BchError> {
     let fs = t.fs();
-    let d_pos = d.k().k.p;
+    let d_pos = Bpos::from(d.k().k.p);
 
     if inode_points_to_dirent(target, d) {
         return Ok(true);
@@ -966,7 +966,7 @@ fn check_dirent_inode_dirent(
         if target.bi_subvol != 0 &&
            dirent_is_subvol_root_name(d, target) &&
            !dirent_is_subvol_root_name(Dirent::new(bp).expect("a dirent"), target) {
-            remove              = bp.k.p;
+            remove              = bp.k.p.into();
             repoint_backpointer = true;
 
             write!(buf, "\nremoving {}:{}: a subvolume root's name is its DT_SUBVOL dirent",
@@ -1035,7 +1035,7 @@ fn __check_dirent_target(
         if fsck_err!(t, dirent_to_subvol_root_by_inum,
                      "dirent points to a subvolume root by inode number:\n{}\n{}",
                      d.k().to_text(fs), target)? {
-            dirent::fsck_remove(t, d.k().k.p)?;
+            dirent::fsck_remove(t, d.k().k.p.into())?;
             return Ok(false);
         }
         return Ok(true);

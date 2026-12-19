@@ -168,7 +168,7 @@ impl SetKey {
     pub fn new(ty: BkeyType, pos: Bpos, val_bytes: usize) -> Self {
         let mut s = SetKey::default();
         s.k.set_key_type(ty);
-        s.k.p = pos;
+        s.k.p = pos.into();
         s.k.set_val_bytes(val_bytes.next_multiple_of(size_of::<u64>()));
         s
     }

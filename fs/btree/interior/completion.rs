@@ -254,7 +254,7 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
             None
         };
 
-        let deleted = BkeyI::<Deleted>::at(k.k().p);
+        let deleted = BkeyI::<Deleted>::at(k.k().p.into());
         let mut op = TriggerOp::new(btree, level + 1, BkeySC::from(deleted.as_ref()), k.reborrow(),
                                     UpdateTriggerFlags::INSERT | UpdateTriggerFlags::TRANSACTIONAL);
         key_trigger(t, &mut op)?;
@@ -266,7 +266,7 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
         // commit drops if it's unchanged; journaled above. Not for a node
         // another update is freeing, whose pointer is that update's to replace
         if !root && node.is_some() {
-            let mut parent = BtreeNodeIter::new(t, btree, k.k().p, 0, level + 1, BtreeIterFlags::INTENT);
+            let mut parent = BtreeNodeIter::new(t, btree, k.k().p.into(), 0, level + 1, BtreeIterFlags::INTENT);
             parent.iter().traverse(t)?;
             t.update(parent.iter(), t.bkey_reassemble(k.as_sc())?,
                      UpdateTriggerFlags::NORUN | UpdateTriggerFlags::NOJOURNAL)?;

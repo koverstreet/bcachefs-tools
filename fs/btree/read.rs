@@ -570,7 +570,7 @@ pub fn node_ondisk_to_text(out: &mut Printbuf, fs: &Fs, b: &BtreeNode, contents:
  */
 #[cold]
 pub fn drop_keys_outside_node(b: &BtreeNode, contents: &mut NodeContents) {
-    let (min_key, max_key) = (contents.data().min_key, contents.data().max_key);
+    let (min_key, max_key) = (contents.data().min_key.into(), contents.data().max_key.into());
 
     for set in 0..contents.sets().len() {
         b.set_mut(contents, set).drop_keys_outside(min_key, max_key);
@@ -700,7 +700,7 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
     }
 
     /* the first bset's header, as validate_bset() left it; the rest, the first's */
-    let range = n.node().map_or(header.min_key..=header.max_key, |bn| bn.min_key..=bn.max_key);
+    let range = n.node().map_or(header.min_key.into()..=header.max_key.into(), |bn| bn.min_key.into()..=bn.max_key.into());
     validate_bset_keys(v, contents, range, n)?;
 
     let i = n.bset_mut();

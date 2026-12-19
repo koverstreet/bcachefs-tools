@@ -65,7 +65,7 @@ fn get_key_or_hole<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>,
     let start = iter.pos();
 
     if let Some(leaf) = iter.node(t) {
-        let leaf_end = leaf.key().k.p;
+        let leaf_end = Bpos::from(leaf.key().k.p);
         if leaf_end != SPOS_MAX {
             end = bkey_min(end, leaf_end.nosnap_successor());
         }
@@ -192,11 +192,11 @@ fn check_alloc_key<'t>(
     last_flushed: &mut WbMaybeFlush,
 ) -> Result<(), BchError> {
     let fs = t.fs();
-    let bucket = alloc_k.k.p;
+    let bucket = Bpos::from(alloc_k.k.p);
 
     let ca = fs.dev_bucket_tryget_noerror(bucket);
     if fsck_err_on!(t, ca.is_none(), alloc_key_to_missing_dev_bucket,
-                    "alloc key for invalid device:bucket {}:{}", { bucket.inode }, { bucket.offset })? {
+                    "alloc key for invalid device:bucket {}:{}", bucket.inode, bucket.offset)? {
         t.delete_at(alloc_iter, UpdateTriggerFlags::empty())?;
     }
     let Some(ca) = ca else { return Ok(()) };
@@ -245,7 +245,7 @@ fn check_alloc_key<'t>(
             Some(g) => t.bkey_reassemble(g)?,
             None => {
                 let mut g = t.bkey_alloc_typed::<BucketGens>()?;
-                g.k_mut().p = gens_pos.key;
+                g.k_mut().p = gens_pos.key.into();
                 g
             }
         };
@@ -279,7 +279,7 @@ fn check_alloc_hole_freespace<'t>(
 
     freespace_iter.set_pos(start);
     let (freespace_iter, k) = freespace_iter.peek_slot_shared(t)?;
-    *end = bkey_min(k.k.p, *end);
+    *end = bkey_min(k.k.p.into(), *end);
 
     let p = freespace_iter.pos();
     if fsck_err_on!(t, !k.is::<Set>(), freespace_hole_missing,
@@ -288,7 +288,7 @@ fn check_alloc_hole_freespace<'t>(
         let size = (end.offset - p.offset).min(u32::MAX.into());
 
         let mut u = t.bkey_alloc_typed::<Set>()?;
-        u.k_mut().p = pos(p.inode, p.offset + size);
+        u.k_mut().p = pos(p.inode, p.offset + size).into();
         u.k_mut().size = size as u32;
         t.update(freespace_iter, u, UpdateTriggerFlags::empty())?;
     }
@@ -308,6 +308,7 @@ fn check_alloc_hole_bucket_gens<'t>(
 
     bucket_gens_iter.set_pos(start_pos.key);
     let (bucket_gens_iter, k) = bucket_gens_iter.peek_slot_shared(t)?;
+    let key = Bpos::from(k.k.p);
 
     let gens_end = if bkey_eq(start_pos.key, end_pos.key) {
         end_pos.idx
@@ -320,7 +321,7 @@ fn check_alloc_hole_bucket_gens<'t>(
         let mut need_update = false;
 
         for i in start_pos.idx..gens_end {
-            let b = BucketGensPos { key: k.k.p, idx: i }.bucket();
+            let b = BucketGensPos { key, idx: i }.bucket();
             if fsck_err_on!(t, gens[i] != 0, bucket_gens_hole_wrong,
                             "hole in alloc btree at {}:{} with nonzero gen in bucket_gens btree ({})",
                             { b.inode }, { b.offset }, gens[i])? {
@@ -336,7 +337,7 @@ fn check_alloc_hole_bucket_gens<'t>(
         }
     }
 
-    *end = bkey_min(*end, BucketGensPos { key: k.k.p.nosnap_successor(), idx: 0 }.bucket());
+    *end = bkey_min(*end, BucketGensPos { key: key.nosnap_successor(), idx: 0 }.bucket());
     Ok(())
 }
 
@@ -370,7 +371,7 @@ fn check_btree_alloc_iter<'t>(
         match k {
             KeyOrHole::Key(k) => {
                 check_alloc_key(t, k, alloc_iter, iters, last_flushed)?;
-                k.k.p.nosnap_successor()
+                Bpos::from(k.k.p).nosnap_successor()
             }
             KeyOrHole::Hole { start, end } => {
                 let mut next = end;
@@ -564,8 +565,9 @@ fn check_bucket_gens_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'
 {
     let fs = t.fs();
     let g = k.arm::<BucketGens>().expect("only bucket_gens keys in the bucket_gens btree");
-    let start = BucketGensPos { key: k.k.p, idx: 0 }.bucket().offset;
-    let end = BucketGensPos { key: k.k.p.nosnap_successor(), idx: 0 }.bucket().offset;
+    let key = Bpos::from(k.k.p);
+    let start = BucketGensPos { key, idx: 0 }.bucket().offset;
+    let end = BucketGensPos { key: key.nosnap_successor(), idx: 0 }.bucket().offset;
 
     let Some(ca) = fs.dev_get(k.k.p.inode as u32) else {
         if fsck_err!(t, bucket_gens_to_invalid_dev, "bucket_gens key for invalid device:\n{}",
@@ -725,7 +727,7 @@ fn dev_freespace_init_iter<'t>(t: &TransAttempt<'t>, ca: &Dev, iter: &mut BtreeI
         }
         KeyOrHole::Hole { start, end } => {
             let mut freespace = t.bkey_alloc_typed::<Set>()?;
-            freespace.k_mut().p = end;
+            freespace.k_mut().p = end.into();
             freespace.k_mut().size = (end.offset - start.offset) as u32;
 
             t.insert(Btree::freespace, freespace, UpdateTriggerFlags::empty())?;

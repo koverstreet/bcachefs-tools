@@ -116,11 +116,11 @@ impl LruPos {
 
     /// Any position in the lru btree decodes: an id is all of inode's top
     /// bits.
-    pub fn from_bpos(p: Bpos) -> Self {
+    pub fn from_bpos(p: impl BposFields) -> Self {
         Self {
-            id:     (p.inode >> LRU_TIME_BITS) as u16,
-            time:   p.inode & LRU_TIME_MAX,
-            target: p.offset,
+            id:     (p.inode() >> LRU_TIME_BITS) as u16,
+            time:   p.inode() & LRU_TIME_MAX,
+            target: p.offset(),
         }
     }
 

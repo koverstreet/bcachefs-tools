@@ -287,7 +287,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
         core::mem::swap(iter, slot);
     }
 
-    insert.k_mut().p = iter.pos();
+    insert.k_mut().p = iter.pos().into();
     Ok(None)
 }
 
@@ -306,7 +306,7 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
     if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, &mut insert, set_flags)?.is_some() {
         return Err(t.fs().err(Errcode::EEXIST_str_hash_set));
     }
-    let p = insert.k().p;
+    let p = insert.k().p.into();
     t.update(&iter, insert, update_flags)?;
     Ok(p)
 }
@@ -625,7 +625,7 @@ impl Repair<'_, '_> {
         let old_name = old_d.name();
         let dir = SubvolInum { subvol: 0, inum: old.k.p.inode };
 
-        let mut new = dirent::alloc_max(t, old.k.p)?;
+        let mut new = dirent::alloc_max(t, old.k.p.into())?;
         new.v_mut().set_target(old_d.target());
 
         // printed only if every name is taken, with a sample of the dirents
@@ -653,7 +653,7 @@ impl Repair<'_, '_> {
                                               SetFlags::MUST_CREATE)? {
                 None => {
                     *self.updated_before_k_pos |= new.k().p < old.k.p;
-                    self.update_backpointers::<Dirents>(t, old.k.p, new.as_ref())?;
+                    self.update_backpointers::<Dirents>(t, old.k.p.into(), new.as_ref())?;
                     return t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE);
                 }
                 // name taken - record a sample of the dirents that hold them
@@ -678,7 +678,7 @@ impl Repair<'_, '_> {
         let res = hash_pick_winner::<T>(t, k, dup)?;
         let rename = matches!(res, DupResolution::RenameK);
 
-        if !inode_fsck_err!(t, k.k.p, hash_table_key_duplicate,
+        if !inode_fsck_err!(t, k.k.p.into(), hash_table_key_duplicate,
                             "duplicate hash table keys{}\n{}\n{}",
                             if rename { ", both point to valid inodes" } else { "" },
                             k.to_text(fs), dup.to_text(fs))? {
@@ -727,15 +727,16 @@ impl Repair<'_, '_> {
                                                  SetFlags::MUST_CREATE)? {
             return self.dup_entries::<T>(t, k, dup);
         }
-        let new_pos = new.k().p;
-        self.update_backpointers::<T>(t, k.k.p, new.as_ref())?;
+        let new_pos = Bpos::from(new.k().p);
+        let k_pos = Bpos::from(k.k.p);
+        self.update_backpointers::<T>(t, k_pos, new.as_ref())?;
         t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
-        *self.updated_before_k_pos |= new_pos < k.k.p;
+        *self.updated_before_k_pos |= new_pos < k_pos;
 
-        t.insert_snapshot_whiteouts(btree, k.k.p, new_pos)?;
+        t.insert_snapshot_whiteouts(btree, k_pos, new_pos)?;
 
-        let mut k_iter = BtreeIter::new(t, btree, k.k.p, BtreeIterFlags::SLOTS);
+        let mut k_iter = BtreeIter::new(t, btree, k_pos, BtreeIterFlags::SLOTS);
         k_iter.traverse(t)?;
         delete_at::<T>(t, self.hash_info, &mut k_iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
@@ -773,7 +774,7 @@ impl Repair<'_, '_> {
         let mut new = dirent::create_key(t, self.hash_info, k.k.p.inode, d.name(), None, d.target())?;
         new.k_mut().p.snapshot = k.k.p.snapshot;
 
-        let mut iter = BtreeIter::new(t, Btree::dirents, k.k.p, BtreeIterFlags::SLOTS);
+        let mut iter = BtreeIter::new(t, Btree::dirents, k.k.p.into(), BtreeIterFlags::SLOTS);
         delete_at::<Dirents>(t, self.hash_info, &mut iter,
                              UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 

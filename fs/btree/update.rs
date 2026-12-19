@@ -9,8 +9,8 @@ use core::ops::Range;
 use core::ptr::NonNull;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};
 use crate::btree::bbpos::Blbpos;
-use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge,
-    bkey_val_to_text, lex_order, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, In, MutBkey, ValidatedVal};
+use crate::btree::bkey::{bkey_eq, bkey_gt, bkey_le, bkey_lt, bkey_maybe_mergable, bkey_merge, bkey_val_to_text,
+    lex_order, BKEY_U64S, BkeyI, BkeyS, BkeySC, BkeyV, BkeyWhole, BposFields, In, MutBkey, ValidatedVal};
 use sum_refinements::Form;
 use crate::btree::iter::{btree_id_cached, BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
     CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags, Watermark};
@@ -25,7 +25,7 @@ use crate::data::{durability::BkeyVDurability, extents::{cut_back_s, cut_front_s
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, JsetEntry, JsetEntryType, Level,
+use crate::format::{Bkey, BkeyType, Bpos, Btree, BtreeFlags, Deleted, DiskBpos, JsetEntry, JsetEntryType, Level,
     MetadataVersion, Set, Val, Whiteout};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
@@ -214,7 +214,7 @@ struct SortKey {
     sort_order: u8,
     cached:     bool,
     level:      Level,
-    pos:        Bpos,
+    pos:        DiskBpos,
 }
 
 lex_order!(SortKey, |k| k.sort_order, k.cached, Reverse(k.level.get()), k.pos);
@@ -239,7 +239,7 @@ pub(crate) fn peek_slot_exact(path: &BtreePath, u: &mut Bkey) -> NonNull<Val> {
         Some(KeyVal(v)) if u.p == path.pos => v,
         _ => {
             *u = Bkey::new();
-            u.p = path.pos;
+            u.p = path.pos.into();
             KeyVal::HOLE.0
         }
     }
@@ -664,7 +664,7 @@ impl<'a, 't> TransAttempt<'t> {
 
             if btree.has_snapshots() &&
                 (new.k.p.snapshot != old.k.p.snapshot ||
-                 self.need_whiteout_for_snapshot(btree, update.k().p)?) {
+                 self.need_whiteout_for_snapshot(btree, update.k().p.into())?) {
                 update.k_mut().set_key_type(extent_whiteout_type(self.fs(), iter.btree(), new.k));
             }
 
@@ -714,7 +714,7 @@ impl<'a, 't> TransAttempt<'t> {
 
             cut_back_s(new_start, update.reborrow());
 
-            self.insert_snapshot_whiteouts(btree, old.k.p, update.k().p)?;
+            self.insert_snapshot_whiteouts(btree, old.k.p.into(), update.k().p.into())?;
             self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
         }
 
@@ -723,9 +723,9 @@ impl<'a, 't> TransAttempt<'t> {
             let mut update = self.bkey_make_mut_noupdate(old)?;
 
             cut_front_s(fs, new_start, update.reborrow());
-            cut_back_s(new.k.p, update.reborrow());
+            cut_back_s(new.k.p.into(), update.reborrow());
 
-            self.insert_snapshot_whiteouts(btree, old.k.p, update.k().p)?;
+            self.insert_snapshot_whiteouts(btree, old.k.p.into(), update.k().p.into())?;
             self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
 
             /*
@@ -747,7 +747,7 @@ impl<'a, 't> TransAttempt<'t> {
         if back_split {
             let mut update = self.bkey_make_mut_noupdate(old)?;
 
-            cut_front_s(fs, new.k.p, update.reborrow());
+            cut_front_s(fs, new.k.p.into(), update.reborrow());
 
             self.update_by_path(&mut self.trans().paths(), iter.path, QueuedKey::from(&mut update),
                                 UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags, crate::ret_ip!());
@@ -760,7 +760,7 @@ impl<'a, 't> TransAttempt<'t> {
                      flags: UpdateTriggerFlags) -> Result<(), BchError> {
         let fs = self.fs();
         let btree = orig_iter.btree();
-        let end = Bpos { inode: insert.k().p.inode, offset: u64::MAX, snapshot: 0 };
+        let end = Bpos::new(insert.k().p.inode, u64::MAX, 0);
 
         let mut iter = BtreeIter::new(self, btree, insert.k().start_pos(),
                                       BtreeIterFlags::INTENT | BtreeIterFlags::NOT_EXTENTS |
@@ -847,8 +847,8 @@ impl<'a, 't> TransAttempt<'t> {
             return Ok(());
         }
 
-        if self.key_has_snapshot_overwrites(iter.btree(), k.k.p)? ||
-            self.key_has_snapshot_overwrites(iter.btree(), insert.k().p)? {
+        if self.key_has_snapshot_overwrites(iter.btree(), k.k.p.into())? ||
+            self.key_has_snapshot_overwrites(iter.btree(), insert.k().p.into())? {
             return Ok(());
         }
 
@@ -865,8 +865,8 @@ impl<'a, 't> TransAttempt<'t> {
             return Ok(());
         }
 
-        if self.key_has_snapshot_overwrites(iter.btree(), insert.k().p)? ||
-            self.key_has_snapshot_overwrites(iter.btree(), k.k.p)? {
+        if self.key_has_snapshot_overwrites(iter.btree(), insert.k().p.into())? ||
+            self.key_has_snapshot_overwrites(iter.btree(), k.k.p.into())? {
             return Ok(());
         }
 
@@ -921,7 +921,7 @@ impl<'a, 't> TransAttempt<'t> {
         if key.k().key_type().is_deleted() &&
             !flags.contains(UpdateTriggerFlags::KEY_CACHE_RECLAIM) &&
             iter.flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) &&
-            self.need_whiteout_for_snapshot(iter.btree(), key.k().p)? {
+            self.need_whiteout_for_snapshot(iter.btree(), key.k().p.into())? {
             key.k_mut().set_key_type(BkeyType::whiteout);
         }
 
@@ -936,7 +936,7 @@ impl<'a, 't> TransAttempt<'t> {
                 assert!(iter.flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS),
                         "update at {}, path at {}, not filtering snapshots", p, path_pos);
                 assert!(bkey_eq(p, path_pos), "update at {}, path at {}", p, path_pos);
-                assert!(is_ancestor(self, p.snapshot, path_pos.snapshot),
+                assert!(is_ancestor(self, p.snapshot, path_pos.snapshot()),
                         "update at {}, path at {}: not its ancestor", p, path_pos);
             }
         }
@@ -984,7 +984,7 @@ impl<'a, 't> TransAttempt<'t> {
         let path = &paths[path_idx];
         let (btree, level) = (path.btree_id(), path.level().expect("an update's path, at a node"));
         let n = BtreeInsertEntry::new(key, path_idx, btree, level, path.cached(), flags, ip);
-        let k_p = n.key().k.p;
+        let k_p = Bpos::from(n.key().k.p);
 
         ebug_assert!(path.should_be_locked(), "update by path {path_idx}, which isn't locked");
         ebug_assert!((t.nr_updates.get() as usize) < t.nr_paths.get() as usize,
@@ -1061,7 +1061,7 @@ impl<'a, 't> TransAttempt<'t> {
         let (btree, pos) = {
             let paths = t.paths();
             let u = &paths.updates()[i];
-            (u.bits.btree_id(), u.old_k.p)
+            (u.bits.btree_id(), u.old_k.p.into())
         };
 
         let mut iter = BtreeIter::new(self, btree, pos, BtreeIterFlags::INTENT);
@@ -1128,13 +1128,13 @@ impl<'a, 't> TransAttempt<'t> {
      * something in an ancestor snapshot)
      */
     fn need_whiteout_for_snapshot(&'a self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
-        let snapshot = pos.snapshot;
+        let snapshot = pos.snapshot();
 
-        if self.fs().snapshots.parent(pos.snapshot).is_none_or(|p| p == 0) {
+        if self.fs().snapshots.parent(pos.snapshot()).is_none_or(|p| p == 0) {
             return Ok(false);
         }
 
-        let pos = Bpos { snapshot: pos.snapshot + 1, ..pos };
+        let pos = pos.with_snapshot(pos.snapshot() + 1);
 
         let mut iter = BtreeIter::new(self, btree, pos, BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::NOPRESERVE);
         while let Some(k) = iter.peek(self)? {
@@ -1185,7 +1185,7 @@ impl<'a, 't> TransAttempt<'t> {
     }
 
     fn key_has_snapshot_overwrites(&'a self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
-        if !btree.has_snapshots() || self.fs().snapshots.is_leaf(pos.snapshot) == Ok(true) {
+        if !btree.has_snapshots() || self.fs().snapshots.is_leaf(pos.snapshot()) == Ok(true) {
             return Ok(false);
         }
 
@@ -1198,7 +1198,7 @@ impl<'a, 't> TransAttempt<'t> {
     pub fn insert_snapshot_whiteouts(&'a self, btree: Btree, old_pos: Bpos, new_pos: Bpos)
         -> Result<(), BchError>
     {
-        assert_eq!(old_pos.snapshot, new_pos.snapshot);
+        assert_eq!(old_pos.snapshot(), new_pos.snapshot());
 
         if !btree.has_snapshots() || bkey_eq(old_pos, new_pos) {
             return Ok(());
@@ -1219,7 +1219,7 @@ impl<'a, 't> TransAttempt<'t> {
                 self.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
             }
 
-            let pos = Bpos { snapshot: id, ..new_pos };
+            let pos = new_pos.with_snapshot(id);
 
             let mut iter = BtreeIter::new(self, btree, pos, BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::INTENT);
             let Some((it, k)) = iter.peek_with(self, &mut self.trans().paths(), |i, t, p| i.peek_slot_in(t, p))? else {
@@ -1230,7 +1230,7 @@ impl<'a, 't> TransAttempt<'t> {
                 let mut update = self.bkey_alloc(BKEY_U64S as u32)?;
                 let k = update.k_mut();
                 *k = Bkey::new();
-                k.p = pos;
+                k.p = pos.into();
                 k.set_key_type(BkeyType::whiteout);
 
                 self.update(it, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
@@ -1290,7 +1290,7 @@ impl<'a, 't> TransAttempt<'t> {
         let h = k.k_mut();
         *h = Bkey::new();
         h.set_key_type(if set { BkeyType::set } else { BkeyType::deleted });
-        h.p = iter.pos();
+        h.p = iter.pos().into();
         if iter.is_extents() {
             h.resize(1);
         }
@@ -1353,7 +1353,7 @@ impl<'a, 't> TransAttempt<'t> {
     fn insert_raw(&'a self, btree: Btree, k: TransBkey<'a, 't>, iter_flags: BtreeIterFlags, flags: UpdateTriggerFlags)
         -> Result<(), BchError>
     {
-        let mut iter = BtreeIter::new(self, btree, k.k().p,
+        let mut iter = BtreeIter::new(self, btree, k.k().p.into(),
                                       BtreeIterFlags::INTENT | iter_flags);
         iter.traverse(self)?;
         self.update_ip(&iter, k, flags, crate::ret_ip!())
@@ -1371,7 +1371,7 @@ impl<'a, 't> TransAttempt<'t> {
     fn insert_nonextent_raw(&'a self, btree: Btree, k: TransBkey<'a, 't>, flags: UpdateTriggerFlags)
         -> Result<(), BchError>
     {
-        let mut iter = BtreeIter::new(self, btree, k.k().p,
+        let mut iter = BtreeIter::new(self, btree, k.k().p.into(),
                                       BtreeIterFlags::CACHED | BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::INTENT);
         iter.traverse(self)?;
         self.update_ip(&iter, k, flags, crate::ret_ip!())
@@ -1384,7 +1384,7 @@ impl<'a, 't> TransAttempt<'t> {
     ) -> Result<(), BchError> {
         let mut k = self.bkey_alloc(BKEY_U64S as u32)?;
         *k.k_mut() = Bkey::new();
-        k.k_mut().p = iter.pos();
+        k.k_mut().p = iter.pos().into();
         self.update(iter, k, flags)
     }
 
@@ -1463,10 +1463,10 @@ fn delete_range_one<'t>(t: &TransAttempt<'t>, iter: &mut BtreeIter<'t>, end: Bpo
      * bkey_start_pos(k.k)).
      */
     let mut delete = t.bkey_alloc_typed::<Deleted>()?;
-    delete.k_mut().p = it.pos();
+    delete.k_mut().p = it.pos().into();
 
     if it.is_extents() {
-        delete.k_mut().resize((end.min(k.k.p).offset - it.pos().offset) as u32);
+        delete.k_mut().resize((end.min(k.k.p.into()).offset - it.pos().offset) as u32);
     }
 
     t.update(it, delete, flags)?;

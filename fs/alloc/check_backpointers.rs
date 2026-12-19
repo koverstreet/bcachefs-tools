@@ -105,7 +105,7 @@ fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_>, k: BkeySC<'_>,
 
         if fsck_err!(t, backpointer_to_missing_device, "backpointer for missing device:\n{}",
                      k.to_text(fs))? {
-            backpointer_del(t, Btree::backpointers, k.k.p)?;
+            backpointer_del(t, Btree::backpointers, k.k.p.into())?;
         }
         return Ok(());
     };
@@ -119,7 +119,7 @@ fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_>, k: BkeySC<'_>,
         let p = alloc_iter.pos();
         if fsck_err!(t, backpointer_to_missing_alloc, "backpointer for nonexistent alloc key: {}:{}:0\n{}",
                      { p.inode }, { p.offset }, k.to_text(fs))? {
-            backpointer_del(t, Btree::backpointers, k.k.p)?;
+            backpointer_del(t, Btree::backpointers, k.k.p.into())?;
         }
     }
     Ok(())
@@ -201,7 +201,7 @@ fn extents_to_reflink(t: &TransAttempt<'_>, [e1, e2]: [&Claim<'_>; 2], starts: [
 {
     let fs = t.fs();
 
-    let p1 = e1.k.k.p;
+    let p1 = Bpos::from(e1.k.k.p);
     let mut iter1 = BtreeIter::new_level(t, e1.btree, p1, e1.level.into(), BtreeIterFlags::INTENT);
     iter1.traverse(t)?;
 
@@ -209,19 +209,19 @@ fn extents_to_reflink(t: &TransAttempt<'_>, [e1, e2]: [&Claim<'_>; 2], starts: [
     let mut k1_mut = t.bkey_reassemble_room(e1.k.into(), size_of::<BkeyI<ReflinkP>>())?;
     {
         let mut e = k1_mut.reborrow().arm::<Extents>().expect("an extent");
-        e.cut_front_in_place(fs, spos(p1.inode, starts[0], p1.snapshot));
-        e.cut_back_in_place(spos(p1.inode, starts[0] + u64::from(len), p1.snapshot));
+        e.cut_front_in_place(fs, p1.with_offset(starts[0]));
+        e.cut_back_in_place(p1.with_offset(starts[0] + u64::from(len)));
     }
 
     let r_v_idx = make_extent_indirect(t, &iter1, k1_mut, false)?.v.idx();
 
-    let p2 = e2.k.k.p;
+    let p2 = Bpos::from(e2.k.k.p);
     let mut iter2 = BtreeIter::new_level(t, e2.btree, p2, e2.level.into(), BtreeIterFlags::INTENT);
     iter2.traverse(t)?;
 
     let mut rp = t.bkey_alloc_typed::<ReflinkP>()?;
     let k = rp.k_mut();
-    k.p = spos(p2.inode, starts[1] + u64::from(len), p2.snapshot);
+    k.p = p2.with_offset(starts[1] + u64::from(len)).into();
     k.size = len;
     k.bversion = e2.k.k.bversion;
     rp.v_mut().set_idx(r_v_idx);
@@ -329,8 +329,8 @@ fn check_bp_dup(t: &TransAttempt<'_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<B
         // of them reads the other's bytes. The pos-ful report records against
         // the first inode; record the second explicitly (KEY_TYPE_extent only
         // lives in the extents btree, so both attribute):
-        if inode_fsck_err!(t, me.k.k.p, dup_extents_to_reflink, "{}", buf)? {
-            damage::record(t, other.k.k.p, id::dup_extents_to_reflink)?;
+        if inode_fsck_err!(t, me.k.k.p.into(), dup_extents_to_reflink, "{}", buf)? {
+            damage::record(t, other.k.k.p.into(), id::dup_extents_to_reflink)?;
             extents_to_reflink(t, [&me, &other], starts, len)?;
         }
         return Ok(());
@@ -346,7 +346,7 @@ fn check_bp_dup(t: &TransAttempt<'_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<B
 /// one that's someone else's.
 pub fn check_bp_exists(t: &TransAttempt<'_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<Backpointer>,
                        mut last_flushed: WbFlush<'_>) -> Result<(), BchError> {
-    let mut bp_iter = BtreeIter::new(t, bp.v.bp_btree(), bp.k.p, BtreeIterFlags::empty());
+    let mut bp_iter = BtreeIter::new(t, bp.v.bp_btree(), bp.k.p.into(), BtreeIterFlags::empty());
     let bp_found = bp_iter.peek_slot(t)?.expect("a slot always has a key");
 
     match bp_found.arm::<Backpointer>() {
@@ -378,8 +378,9 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
         return Ok(false);
     }
 
-    let Some(ca) = fs.dev_bucket_tryget_noerror(alloc_k.k.p) else { return Ok(false) };
-    let bp_range = BackpointerPos::bucket_range(&ca, alloc_k.k.p);
+    let bucket = Bpos::from(alloc_k.k.p);
+    let Some(ca) = fs.dev_bucket_tryget_noerror(bucket) else { return Ok(false) };
+    let bp_range = BackpointerPos::bucket_range(&ca, bucket);
     let before_bucket_gen = fs.version_upgrade_complete() <
         MetadataVersion::backpointer_bucket_gen;
 
@@ -393,7 +394,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
         let v = *bp.v();
 
         if before_bucket_gen && (v.bucket_gen != a.generation || v.flags.into_bits() != 0) {
-            backpointer_del(t, Btree::backpointers, bp_k.k.p)?;
+            backpointer_del(t, Btree::backpointers, bp_k.k.p.into())?;
             nr_deletes += 1;
 
             if nr_deletes > 256 {
@@ -424,19 +425,18 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
     let stripes_mismatch = want.stripes.is_some_and(|n| nr_stripe_bps != n);
 
     if sectors_over || stripes_over {
-        if *checked_bad != alloc_k.k.p {
-            *checked_bad = alloc_k.k.p;
+        if *checked_bad != bucket {
+            *checked_bad = bucket;
             return Err(t.owner_and_restart(|trans| {
-                check_bucket_backpointers_to_extents(trans, &ca, alloc_k.k.p, last_flushed)
+                check_bucket_backpointers_to_extents(trans, &ca, bucket, last_flushed)
             }));
         }
 
         backpointers_maybe_flush(t, alloc_k, last_flushed.reborrow())?;
 
-        let p = alloc_k.k.p;
         let mut msg = fs.log().msg();
         prt!(&mut msg, "more backpointers than the bucket accounts for, but found no bad backpointers\n\
-                        bucket {}:{} data type ", { p.inode }, { p.offset });
+                        bucket {}:{} data type ", bucket.inode, bucket.offset);
         a.data_type().to_text(&mut msg);
         prt!(&mut msg, ", counters\n");
         if sectors.dirty > have.dirty {
@@ -693,7 +693,7 @@ fn backpointer_node_has_missing(fs: &Fs, k: BkeySC<'_>) -> bool {
     match k.k.key_type() {
         BkeyType::btree_ptr_v2 => {
             let rcu = read_lock();
-            let mut p = k.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v().min_key;
+            let mut p = Bpos::from(k.arm::<BtreePtrV2>().expect("a btree_ptr_v2").v().min_key);
 
             while p.inode <= k.k.p.inode && p.inode < u64::from(fs.sb.nr_devices.get()) {
                 if let Some(ca) = fs.dev_rcu(p.inode as u32, &rcu) {
@@ -766,11 +766,12 @@ fn pin_backpointer_nodes_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &Bt
 
     let mut pinned = SPOS_MAX;
     let ran_out = for_each_node_with_missing(fs, trans, pins, start, |t, _, k| {
-        let mut iter = BtreeIter::new_level(t, Btree::backpointers, k.k.p, 0, BtreeIterFlags::empty());
+        let p = Bpos::from(k.k.p);
+        let mut iter = BtreeIter::new_level(t, Btree::backpointers, p, 0, BtreeIterFlags::empty());
         if let Some(n) = iter.peek_node(t)? {
             pins.node(n.node().node());
         }
-        pinned = k.k.p;
+        pinned = p;
         Ok(())
     })?;
 

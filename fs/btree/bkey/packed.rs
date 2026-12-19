@@ -188,7 +188,7 @@ impl BkeyP {
             b.format.unpack_pos(self.into())
         } else {
             let Ok(k) = self.try_unpacked_header();
-            k.p
+            k.p.into()
         }
     }
 

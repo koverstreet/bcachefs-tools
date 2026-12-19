@@ -39,7 +39,7 @@ pub(crate) struct Delta<'a> {
 
 impl<'a> From<BkeySC<'a, Accounting<Validated>>> for Delta<'a> {
     fn from(k: BkeySC<'a, Accounting<Validated>>) -> Self {
-        Delta { p: k.k.p, d: &k.v().d }
+        Delta { p: k.k.p.into(), d: &k.v().d }
     }
 }
 
@@ -364,7 +364,7 @@ fn read_key(fs: &Fs, entries: &mut Vec<Entry>, k: BkeySC<'_>) -> Result<(), BchE
         return Ok(());
     }
 
-    let mut e = Entry::new(k.k.p, pos.nr_counters(), false)
+    let mut e = Entry::new(k.k.p.into(), pos.nr_counters(), false)
         .map_err(|_| fs.err(Errcode::ENOMEM_disk_accounting))?;
     e.live.set(d);
     entries.push(e).map_err(|_| fs.err(Errcode::ENOMEM_disk_accounting))
@@ -459,21 +459,22 @@ fn read_walk(trans: &TransGuard<'_>, journal_keys: &JournalKeys, not_rw: &mut No
             return Ok(LoopFlow::Continue);
         }
 
-        while jk < end && cmp(k.k.p, jk).is_gt() {
+        let p = Bpos::from(k.k.p);
+        while jk < end && cmp(p, jk).is_gt() {
             jk = accumulate_and_read(t, fs, journal_keys, not_rw, entries, jk)?;
         }
 
-        while jk < end && cmp(k.k.p, jk).is_eq() &&
+        while jk < end && cmp(p, jk).is_eq() &&
               { journal_keys.key(&keys[jk]).k.bversion } <= { k.k.bversion } {
             journal_keys.mark_overwritten(jk);
             jk += 1;
         }
 
-        if jk < end && cmp(k.k.p, jk).is_eq() {
+        if jk < end && cmp(p, jk).is_eq() {
             jk = accumulate_and_read(t, fs, journal_keys, not_rw, entries, jk)?;
         }
 
-        let acc_k = DiskAccountingPos::from_bpos(k.k.p);
+        let acc_k = DiskAccountingPos::from_bpos(p);
         if matches!(acc_k.get(), Err(ArmError::Unknown(_))) {
             return Ok(LoopFlow::Break(()));
         }
@@ -831,7 +832,7 @@ pub(crate) fn trans_commit_hook(t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, r
     ebug_assert!(k.bversion != Bversion::default());
 
     if applies(flags) {
-        t.fs_usage_delta_add(mem_add(t.fs(), Delta { p: k.p, d }, false, mark)?);
+        t.fs_usage_delta_add(mem_add(t.fs(), Delta { p: k.p.into(), d }, false, mark)?);
     }
     Ok(())
 }

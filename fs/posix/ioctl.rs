@@ -255,7 +255,7 @@ where
             let Some(next) = s.checked_add(1) else { break };
             (subvol, from) = (next, bkey::POS_MIN);
         }
-        Ok([from.offset, (subvol as u64) << 32 | from.snapshot as u64])
+        Ok([from.offset, (subvol as u64) << 32 | u64::from(from.snapshot())])
     }
 
     fn next_damaged_subvol(&mut self, trans: &BtreeTrans<'_>, from: u32) -> Result<Option<(u32, Subvolume)>, BchError> {
@@ -285,9 +285,9 @@ where
         let mut iter = BtreeIter::new(trans, Btree::damage, cursor,
                                       BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
         let full_at = iter.for_each(trans, |t, _, k| {
-            let (p, inum) = (k.k.p, k.k.p.offset);
+            let (p, inum) = (Bpos::from(k.k.p), k.k.p.offset);
 
-            if inum != last_handled && snapshot::is_ancestor(t, view, p.snapshot) {
+            if inum != last_handled && snapshot::is_ancestor(t, view, p.snapshot()) {
                 if !k.is::<crate::init::damage_format::Damage>() {
                     last_handled = inum;
                 } else {

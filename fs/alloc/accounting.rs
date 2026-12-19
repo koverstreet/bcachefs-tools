@@ -78,11 +78,11 @@ const BPOS_SIZE: usize = size_of::<format::DiskBpos>();
 /// big-endian: inode, offset, snapshot - so its first byte, the inode's top
 /// one, is the type.
 impl DiskAccountingPos<Unvalidated> {
-    pub fn from_bpos(p: Bpos) -> Self {
+    pub fn from_bpos(p: impl BposFields) -> Self {
         let mut b = [0u8; BPOS_SIZE];
-        b[..8].copy_from_slice(&{ p.inode }.to_be_bytes());
-        b[8..16].copy_from_slice(&{ p.offset }.to_be_bytes());
-        b[16..].copy_from_slice(&{ p.snapshot }.to_be_bytes());
+        b[..8].copy_from_slice(&p.inode().to_be_bytes());
+        b[8..16].copy_from_slice(&p.offset().to_be_bytes());
+        b[16..].copy_from_slice(&p.snapshot().to_be_bytes());
         Self::from_bytes(&b)
     }
 }
@@ -92,11 +92,7 @@ impl<S> DiskAccountingPos<S> {
         let (inode, b) = self.as_bytes().split_first_chunk().expect("a position's inode");
         let (offset, b) = b.split_first_chunk().expect("a position's offset");
         let snapshot = b.first_chunk().expect("a position's snapshot");
-        Bpos {
-            inode:    u64::from_be_bytes(*inode),
-            offset:   u64::from_be_bytes(*offset),
-            snapshot: u32::from_be_bytes(*snapshot),
-        }
+        Bpos::new(u64::from_be_bytes(*inode), u64::from_be_bytes(*offset), u32::from_be_bytes(*snapshot))
     }
 
     pub fn nr_counters(&self) -> usize {
@@ -196,7 +192,7 @@ macro_rules! acct_counters {
 pub(crate) use acct_counters;
 
 pub(crate) fn accounting_bkey(p: Bpos, nr_counters: usize) -> format::Bkey {
-    let mut k = format::Bkey { type_: <Accounting as BkeyTag>::TYPE.0 as u8, p, ..format::Bkey::new() };
+    let mut k = format::Bkey { type_: <Accounting as BkeyTag>::TYPE.0 as u8, p: p.into(), ..format::Bkey::new() };
     k.set_val_bytes(nr_counters * size_of::<u64>());
     k
 }

@@ -185,7 +185,7 @@ fn reattach_via_descendant_dirent<'a, 't>(
     mut new: TransBkey<'a, 't>,
 ) -> Result<(), BchError> {
     new.k_mut().p.snapshot = inode.bi_snapshot;
-    let pos = new.k().p;
+    let pos = Bpos::from(new.k().p);
 
     // Again, under the intent lock: fsck_err() may have dropped locks, and
     // this pass can run online
@@ -198,7 +198,7 @@ fn reattach_via_descendant_dirent<'a, 't>(
             t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
             if inode.is_subdir_for_nlink() {
-                check_dirents::subdir_linked(t, pos.inode, pos.snapshot)?;
+                check_dirents::subdir_linked(t, pos.inode, pos.snapshot())?;
             }
         }
         DstSlot::Taken => {

@@ -120,9 +120,9 @@ pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated
                 return Ok(());
             }
             if count {
-                damage::record_data_loss(t, Btree::extents, k.k.p, err)
+                damage::record_data_loss(t, Btree::extents, k.k.p.into(), err)
             } else {
-                damage::record_key(t, Btree::extents, k.k.p, err)
+                damage::record_key(t, Btree::extents, k.k.p.into(), err)
             }
         });
 
@@ -176,7 +176,7 @@ fn drop_block_extent(t: &TransAttempt<'_>, idx: u64, block: u32, bp: BkeySC<'_, 
 
     // reflink extents name no inode to record against
     if !readable_now(fs, n.as_sc()) && bp.v().target().btree == Btree::extents {
-        damage::record_key(t, Btree::extents, k.k.p, SbErrorId::stripe_reconstruct_failed)?;
+        damage::record_key(t, Btree::extents, k.k.p.into(), SbErrorId::stripe_reconstruct_failed)?;
     }
 
     t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
@@ -388,7 +388,7 @@ fn stripe_repair_unrebuildable<'f>(r: &RepairRound<'_, '_>, h: OpenStripe<'f>, s
     }
 
     let mut key = BkeyBuf::new();
-    trans.lockrestart_do(|t| stripe_repair_reload(t, &mut key, s.k.p))?;
+    trans.lockrestart_do(|t| stripe_repair_reload(t, &mut key, s.k.p.into()))?;
     let s = BkeySC::from(&key).arm::<Stripe>().expect("a stripe, as reloaded");
     let b = StripeBlocks::get(fs, s)?;
 

@@ -11,7 +11,7 @@ use crate::btree::trans::BtreeTrans;
 use crate::btree::update::BtreeInsertEntry;
 use crate::data_structures::sort::heapsort_by;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Level};
+use crate::format::{Bpos, Btree, Level};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_key_cache, PinHolder};
@@ -33,7 +33,7 @@ fn bkey_cached_pin_warn(fs: &Fs, ck: LockedNode<'_, BkeyCached>, what: &str) {
     let mut buf = fs.log().msg();
     let key = ck.key.get();
     prt!(buf, "{} {}: dirty {} seq {} pin seq {}, journal last_seq {}",
-         Btree(key.btree_id), { key.pos }, ck.dirty() as u32,
+         Btree(key.btree_id), Bpos::from(key.pos), ck.dirty() as u32,
          ck.contents().seq, ck.journal.seq(), fs.journal.lock.last_seq.get());
     crate::warn_once!(true, fs, "cached key {what}: {}", buf.as_str());
 }
@@ -65,7 +65,7 @@ fn btree_key_cache_flush_pos(t: &TransAttempt<'_>, key: BkeyCachedKey, journal_s
     let fs = t.fs();
     let bc = &fs.btree.key_cache;
     let j = &fs.journal;
-    let (btree, pos) = (Btree(key.btree_id), { key.pos });
+    let (btree, pos) = (Btree(key.btree_id), Bpos::from(key.pos));
 
     let mut b_iter = BtreeIter::new(t, btree, pos,
                                     BtreeIterFlags::SLOTS |

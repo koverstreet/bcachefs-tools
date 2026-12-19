@@ -363,7 +363,7 @@ pub fn acl_chmod(
     chmod_masq(&mut acl, mode).map_err(|err| invalid(t, err))?;
 
     let mut new = xattr_of(t, AclType::Access, &acl)?;
-    new.k_mut().p = iter.pos();
+    new.k_mut().p = iter.pos().into();
     t.update(&iter, new, UpdateTriggerFlags::empty())?;
     Ok(Some(acl))
 }

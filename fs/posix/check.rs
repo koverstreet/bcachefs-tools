@@ -46,8 +46,8 @@ impl SnapshotsSeen {
         }
         self.pos = pos;
 
-        if !self.has_id(pos.snapshot) {
-            self.ids.push(pos.snapshot)?;
+        if !self.has_id(pos.snapshot()) {
+            self.ids.push(pos.snapshot())?;
         }
         Ok(())
     }
@@ -202,7 +202,7 @@ impl InodeWalker {
             Err(e) => {
                 // Keep last_pos on this inode: a retry that saw a new inode
                 // would have the caller check this one's sums half counted
-                self.last_pos = k.k.p;
+                self.last_pos = k.k.p.into();
                 self.invalidate();
                 return Err(e);
             }
@@ -230,7 +230,7 @@ impl InodeWalker {
             self.recalculate_sums = true;
         }
 
-        self.last_pos = k.k.p;
+        self.last_pos = k.k.p.into();
 
         let i = self.lookup_inode_for_snapshot(t, k)?;
         self.check_key_has_inode(t, iter, i, k)?;
@@ -385,7 +385,7 @@ impl InodeWalker {
                 } else if let (Some(_), Some(i)) = (good_ancestor, i) {
                     spos(0, k.k.p.inode, self.inodes()[i].inode.bi_snapshot)
                 } else {
-                    k.k.p
+                    k.k.p.into()
                 };
 
                 if !inode_fsck_err!(t, damage_at, key_in_missing_inode, "{buf}")? {
@@ -440,7 +440,7 @@ impl InodeWalker {
                     writeln!(buf, "inode has no keys of its own type: changing its type to match");
                 }
 
-                if !inode_fsck_err!(t, k.k.p, key_in_wrong_inode_type, "{buf}")? {
+                if !inode_fsck_err!(t, k.k.p.into(), key_in_wrong_inode_type, "{buf}")? {
                     return Ok(());
                 }
 
@@ -501,7 +501,7 @@ impl InodeWalker {
         inum:  u64,
     ) -> Result<(), BchError> {
         let fs = t.fs();
-        let snapshot = s.pos.snapshot;
+        let snapshot = s.pos.snapshot();
 
         self.inodes.clear();
         self.deletes.clear();
@@ -805,7 +805,7 @@ pub fn reconstruct_subvol(
         message!("getting snapshot tree {tree}"))?;
 
     let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-    k.k_mut().p = pos(0, subvol as u64);
+    k.k_mut().p = pos(0, subvol as u64).into();
     let v = k.v_mut();
     v.snapshot       = snapshot.into();
     v.inode          = root.into();

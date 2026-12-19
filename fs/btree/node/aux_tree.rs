@@ -84,7 +84,7 @@ use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, LastBsetMut, NodeContentsView, NodeMeta};
 use crate::data_structures::eytzinger::Eytzinger1;
-use crate::format::{Bkey, Bpos, KEY_PACKED_BITS_START};
+use crate::format::{Bkey, Bpos, DiskBpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
 use crate::util::thin::ThinRef;
@@ -108,7 +108,7 @@ const BKEY_MANTISSA_BITS: u32 = 16;
 pub struct RwAuxEntry {
     pub(super) offset: u16,
     _pad:              u16,
-    pub(super) k:      Bpos,
+    pub(super) k:      DiskBpos,
 }
 
 /// A set's lookup table, as its extra says.
@@ -261,7 +261,7 @@ fn rw_aux_tree_entry(keys: &BsetTree<'_>, k: u16) -> RwAuxEntry {
     RwAuxEntry {
         offset: k,
         _pad:   0,
-        k:      keys.unpack_pos(k),
+        k:      keys.unpack_pos(k).into(),
     }
 }
 

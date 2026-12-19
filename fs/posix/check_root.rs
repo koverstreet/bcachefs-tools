@@ -58,7 +58,7 @@ fn check_root_trans(t: &TransAttempt<'_>) -> Result<(), BchError> {
             let inum = BCACHEFS_ROOT_INO as u64;
 
             let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-            k.k_mut().p = pos(0, BCACHEFS_ROOT_SUBVOL as u64);
+            k.k_mut().p = pos(0, BCACHEFS_ROOT_SUBVOL as u64).into();
             let v = k.v_mut();
             v.flags    = Default::default();
             v.snapshot = snapshot.into();

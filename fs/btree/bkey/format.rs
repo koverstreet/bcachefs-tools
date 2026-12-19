@@ -167,7 +167,7 @@ impl BkeyFormatState {
     pub fn add_pos(&mut self, p: Bpos) {
         self.add(BKEY_FIELD_INODE,    p.inode);
         self.add(BKEY_FIELD_OFFSET,   p.offset);
-        self.add(BKEY_FIELD_SNAPSHOT, p.snapshot as u64);
+        self.add(BKEY_FIELD_SNAPSHOT, p.snapshot().into());
     }
 
     /*

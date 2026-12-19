@@ -1,6 +1,6 @@
 
 use anyhow::{anyhow, bail, Result};
-use bcachefs_kernel::btree::{bkey::BkeyI, bbpos::Bbpos};
+use bcachefs_kernel::btree::{bkey::{BkeyI, BposFields}, bbpos::Bbpos};
 use bcachefs_kernel::{BbposRange, bbpos_range_parse};
 use bcachefs_kernel::journal::read::{
     entry_type, entry_btree_id, entry_log_str_eq,
@@ -144,11 +144,11 @@ fn bkey_matches_range(
     // (it reads `true || !k.k.size`, so the extent start pos is unused)
     let mut pos = Bbpos {
         btree,
-        pos: k.k.p,
+        pos: k.k.p.into(),
     };
 
-    if range.start.pos.snapshot == 0 && range.end.pos.snapshot == 0 {
-        pos.pos.snapshot = 0;
+    if range.start.pos.snapshot() == 0 && range.end.pos.snapshot() == 0 {
+        pos.pos = pos.pos.with_snapshot(0);
     }
 
     pos >= range.start && pos <= range.end

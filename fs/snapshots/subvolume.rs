@@ -441,7 +441,7 @@ pub fn create(
     }
 
     let mut k = t.bkey_alloc_typed::<Subvolume>()?;
-    k.k_mut().p = dst_iter.pos();
+    k.k_mut().p = dst_iter.pos().into();
     let v = k.v_mut();
     v.flags           = Default::default();
     v.snapshot        = new_nodes[0].into();
@@ -942,8 +942,7 @@ fn fs_upgrade_for_subvolumes(fs: &Fs) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
     trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
         let mut iter = BtreeIter::new(t, Btree::inodes,
-                                      Bpos { inode: 0, offset: BCACHEFS_ROOT_INO as u64,
-                                                snapshot: u32::MAX },
+                                      Bpos::new(0, BCACHEFS_ROOT_INO as u64, u32::MAX),
                                       BtreeIterFlags::empty());
         let k = iter.peek_slot(t)?.expect("a slot always has a key");
 

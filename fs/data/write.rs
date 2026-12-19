@@ -1055,7 +1055,7 @@ fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
 fn log_write_error_start(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>, offset: u64) {
     prt!(out, "error writing data at ");
 
-    let pos = Bpos { offset, ..op.pos };
+    let pos = op.pos.with_offset(offset);
 
     let trans = btree_trans!(fs);
     let _ = trans.lockrestart_do(|t| crate::init::error::inum_offset_err_msg(t, out, op.subvol, pos));
@@ -1460,8 +1460,8 @@ fn write_data_inline(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut Wr
     };
 
     let sectors = data.len() >> 9;
-    let p = Bpos { offset: st.pos.offset + u64::from(sectors), ..st.pos };
-    let k = Bkey { type_: ty.0 as u8, p, size: sectors, bversion: op.version, ..Bkey::new() };
+    let p = st.pos.with_offset(st.pos.offset + u64::from(sectors));
+    let k = Bkey { type_: ty.0 as u8, p: p.into(), size: sectors, bversion: op.version, ..Bkey::new() };
 
     let len = data_len as usize;
     // the data starts past the type's head, its shortest value

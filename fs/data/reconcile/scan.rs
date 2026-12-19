@@ -163,7 +163,7 @@ impl ScanCookie {
     /// Cookie key @k's - None for a key that isn't one.
     pub fn from_key(fs: &Fs, k: BkeySC<'_>) -> Option<Self> {
         let generation = k.arm::<Cookie>()?.v().cookie.get();
-        Some(ScanCookie { scan: ReconcileScan::at_cookie(fs, k.k.p.offset), pos: k.k.p, generation })
+        Some(ScanCookie { scan: ReconcileScan::at_cookie(fs, k.k.p.offset), pos: k.k.p.into(), generation })
     }
 
     /// The scan's done: delete its cookie, unless it's been requested again
@@ -388,7 +388,7 @@ fn scan_device(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, dev: u32, last_flush
     let mut bps = BpScanIter::new(Btree::backpointers, pos(dev.into(), 0), None);
 
     bps.for_each(trans, pos(dev.into(), u64::MAX), last_flushed.borrow(), |t, bp, last_flushed| {
-        ctxt.stats().set_pos(Bbpos { btree: Btree::backpointers, pos: bp.k.p });
+        ctxt.stats().set_pos(Bbpos { btree: Btree::backpointers, pos: bp.k.p.into() });
         stop(fs)?;
         scan_bp(t, scan, bp, last_flushed)?;
         t.commit(Some(&DiskReservation::new(fs)), NO_ENOSPC)

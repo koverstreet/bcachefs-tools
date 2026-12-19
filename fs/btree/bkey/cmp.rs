@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Comparing positions: a position's Eq and Ord - every field, as its Hash -
-//! and bkey_*() - inode and offset, the snapshot field ignored.
+//! and bkey_*() - inode and offset, the snapshot field ignored. A position of
+//! either layout compares with one of the other, as Bpos.
 //!
 //! lex_order!(T, |s| fields): T ordered by its fields in turn, as C's ?:
 //! chains of cmp_int() are - compares and branches, stopping at the first
@@ -9,10 +10,10 @@
 //! None if it's equal, else whether it's less: so a field that's itself
 //! lex_order!'d, a position in a sort key, continues the one chain.
 
-use core::cmp::Reverse;
+use core::cmp::{Ordering, Reverse};
 use core::hash::{Hash, Hasher};
 use crate::btree::bkey::BposFields;
-use crate::format::DiskBpos;
+use crate::format::{Bpos, DiskBpos};
 
 pub trait LexLt: Eq {
     fn lex_lt(&self, o: &Self) -> Option<bool>;
@@ -103,7 +104,32 @@ macro_rules! bpos_cmp {
     };
 }
 
+macro_rules! bpos_partial_cmp {
+    ($l:ty, $r:ty) => {
+        impl PartialEq<$r> for $l {
+            #[inline(always)]
+            fn eq(&self, o: &$r) -> bool { Bpos::from(*self) == Bpos::from(*o) }
+        }
+
+        impl PartialOrd<$r> for $l {
+            #[inline(always)]
+            fn partial_cmp(&self, o: &$r) -> Option<Ordering> { Bpos::from(*self).partial_cmp(&Bpos::from(*o)) }
+            #[inline(always)]
+            fn lt(&self, o: &$r) -> bool { Bpos::from(*self) < Bpos::from(*o) }
+            #[inline(always)]
+            fn le(&self, o: &$r) -> bool { Bpos::from(*self) <= Bpos::from(*o) }
+            #[inline(always)]
+            fn gt(&self, o: &$r) -> bool { Bpos::from(*self) > Bpos::from(*o) }
+            #[inline(always)]
+            fn ge(&self, o: &$r) -> bool { Bpos::from(*self) >= Bpos::from(*o) }
+        }
+    };
+}
+
+bpos_cmp!(Bpos);
 bpos_cmp!(DiskBpos);
+bpos_partial_cmp!(Bpos, DiskBpos);
+bpos_partial_cmp!(DiskBpos, Bpos);
 
 #[inline(always)]
 pub fn bpos_eq(l: &impl BposFields, r: &impl BposFields) -> bool {

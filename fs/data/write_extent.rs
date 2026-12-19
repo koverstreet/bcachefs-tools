@@ -36,7 +36,7 @@ fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys,
 
     let (pos, cached) = (st.pos, op.has(w::cached));
     keys.push_with(WRITE_EXTENT_U64s_MAX, |e| {
-        e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, bversion: version,
+        e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), bversion: version,
                             ..Bkey::new() };
         e.k.size = crc.live_size;
 

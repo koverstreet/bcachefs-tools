@@ -731,7 +731,7 @@ impl<'t> InteriorUpdate<'t> {
             let b = paths[path].locked_btree_node(level_start).expect("an interior update's node");
             let contents = b.contents();
             let data = contents.data();
-            let (start, end) = range.unwrap_or((data.min_key, data.max_key));
+            let (start, end) = range.unwrap_or((data.min_key.into(), data.max_key.into()));
             StartNode {
                 start,
                 end,

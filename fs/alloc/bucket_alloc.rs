@@ -253,7 +253,7 @@ impl TransAttempt<'_> {
 
         loop {
             let Some(k) = iter.peek_slot(self)? else { return Ok(None) };
-            let (p, free) = (k.k.p, alloc_to_v4(k).data_type() == DataType::free);
+            let (p, free) = (Bpos::from(k.k.p), alloc_to_v4(k).data_type() == DataType::free);
             let b = p.offset;
             *alloc_cursor = b;
 

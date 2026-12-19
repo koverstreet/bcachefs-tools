@@ -249,7 +249,7 @@ impl Bkey {
     }
 
     pub fn start_pos(&self) -> Bpos {
-        Bpos { offset: self.start_offset(), ..self.p }
+        Bpos::from(self.p).with_offset(self.start_offset())
     }
 
     pub fn start_offset(&self) -> u64 {

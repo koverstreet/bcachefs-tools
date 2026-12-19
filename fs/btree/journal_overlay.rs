@@ -291,7 +291,7 @@ impl JournalKeys {
 
     #[inline]
     pub(crate) fn key_pos(&self, k: &JournalKey) -> Bpos {
-        self.key(k).k.p
+        self.key(k).k.p.into()
     }
 
     /// Where key @k is.
@@ -643,7 +643,7 @@ fn insert_take(not_rw: &mut NotRw<'_>, btree: Btree, level: u32, mut k: KeyBox) 
             .map_err(|_| fs.err(Errcode::ENOMEM_journal_key_insert));
     }
 
-    let at = Blbpos { btree, level, pos: k.k.p };
+    let at = Blbpos { btree, level, pos: k.k.p.into() };
     let idx = jk.search(at);
 
     let keys = not_rw.get_mut_of(&jk.keys);
@@ -772,7 +772,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
             node_iter,
             unpacked: Bkey::new(),
             journal: JournalIter::default(),
-            pos: b.contents().data().min_key,
+            pos: b.contents().data().min_key.into(),
             at_end: false,
             fail_if_too_many_whiteouts: false,
         };
@@ -859,7 +859,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
                 return None;
             };
 
-            self.pos = k.k.p;
+            self.pos = k.k.p.into();
             if !k.is::<Deleted>() {
                 return Some(unsafe { polonius_key(k) });
             }

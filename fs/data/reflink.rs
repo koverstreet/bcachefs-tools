@@ -60,7 +60,7 @@ use core::mem::size_of;
 use core::ops::{Index, Range};
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use cstruct_macros::MaybeZeroable;
-use crate::format::{Btree, BkeyType, MetadataVersion, SbFeature,
+use crate::format::{Bpos, Btree, BkeyType, MetadataVersion, SbFeature,
     REPLICAS_MAX, Bkey};
 
 /// An indirect extent's value, of any type, in any state: what makes its key
@@ -544,7 +544,7 @@ fn indirect_extent_missing_error(
     prt!(&mut buf, "{}", p.to_text(fs));
     write!(buf, "\nmissing reflink btree range {}-{}", missing.start, missing.end);
 
-    if inode_fsck_err!(t, p.k.p, reflink_p_to_missing_reflink_v, "{}", buf.as_str())? {
+    if inode_fsck_err!(t, p.k.p.into(), reflink_p_to_missing_reflink_v, "{}", buf.as_str())? {
         let mut new = t.bkey_make_mut_noupdate(p)?;
 
         /*
@@ -561,7 +561,7 @@ fn indirect_extent_missing_error(
             new.v_mut().back_pad = ((missing.start - live.end) as u32).into();
         } else {
             let mut new_start = new.k().start_pos();
-            let mut new_end   = new.k().p;
+            let mut new_end   = Bpos::from(new.k().p);
 
             new_start.offset += missing.start.saturating_sub(live.start);
             new_end.offset   -= live.end.saturating_sub(missing.end);
@@ -803,7 +803,7 @@ pub fn make_extent_indirect<'a, 't>(
     let k = r_v.k_mut();
     *k = Bkey::new();
     k.type_    = orig.k().indirect_type().0 as u8;
-    k.p        = reflink_iter.pos();
+    k.p        = reflink_iter.pos().into();
     k.resize(orig.k().size);
     k.bversion = orig.k().bversion;
     k.set_val_bytes(size_of::<Le64>() + orig.k().val_bytes());
@@ -934,7 +934,7 @@ pub fn remap_range(
                 dst_p.v_mut().set_may_update_options(true);
             }
 
-            dst_p.k_mut().p = dst_iter.pos();
+            dst_p.k_mut().p = dst_iter.pos().into();
             dst_p.k_mut().resize((src_p.k.p.offset - src_want.offset)
                                  .min(dst_end.offset - dst_iter.pos().offset) as u32);
 

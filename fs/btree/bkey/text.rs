@@ -11,13 +11,19 @@ use crate::btree::bkey::{bkey_to_text, bkey_val_to_text, AnyKeySC};
 use crate::btree::bkey::{POS_MAX, POS_MIN, SPOS_MAX};
 #[cfg(feature = "std")]
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, Bpos};
+use crate::format::{Bkey, Bpos, DiskBpos};
 use crate::fs::Fs;
 use crate::util::{Printbuf, ToText};
 use crate::util::vstructs::Unvalidated;
 
 /// As Display.
 impl fmt::Debug for Bpos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl fmt::Debug for DiskBpos {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
@@ -74,11 +80,7 @@ impl FromStr for Bpos {
             .transpose()?
             .unwrap_or(0);
 
-        Ok(Bpos {
-            inode:    ino,
-            offset:   off,
-            snapshot: snp,
-        })
+        Ok(Bpos::new(ino, off, snp))
     }
 }
 

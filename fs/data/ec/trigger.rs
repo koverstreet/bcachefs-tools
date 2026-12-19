@@ -394,14 +394,14 @@ fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchEr
         // the key cache's flush and trip the commit's assert. The btree's
         // delete runs this trigger again, which cleans up after it.
         if unlikely(new_lru == STRIPE_LRU_POS_EMPTY) && !fs.stripe_is_open(idx) {
-            return t.delete(Btree::stripes, op.new.k().p, F::OVERWRITE_TRIGGERED);
+            return t.delete(Btree::stripes, op.new.k().p.into(), F::OVERWRITE_TRIGGERED);
         }
 
         lru_change(t, LruId::StripeFragmentation, idx, old_lru, new_lru)?;
         lru_change(t, LruId::StripeReuse, idx, reuse_lru_pos(old), reuse_lru_pos(new))?;
 
         if needs_reconcile_delta != 0 {
-            t.bit_mod_buffered(Btree::reconcile_hipri, data_to_rb_work_pos(Btree::stripes, op.new.k().p),
+            t.bit_mod_buffered(Btree::reconcile_hipri, data_to_rb_work_pos(Btree::stripes, op.new.k().p.into()),
                                needs_reconcile_delta > 0)?;
         }
     }

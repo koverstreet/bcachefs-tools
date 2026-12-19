@@ -194,7 +194,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'t>, op: &WriteArgs, u: &DataUpdateIndex, old
 
         if conflicted && new.as_sc().val_bytes().is_empty() {
             count_key_fail(fs, op, u, k, front, insert.as_sc(), "new replicas conflicted:");
-            return Ok(ControlFlow::Break(k.k.p));
+            return Ok(ControlFlow::Break(k.k.p.into()));
         }
     }
 
@@ -289,12 +289,12 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
     let pos = iter.pos();
     extents_mut(fs, &mut new).cut_front_in_place(fs, pos);
     extents_mut(fs, &mut insert).cut_front_in_place(fs, pos);
-    let end = new.k().p;
+    let end = Bpos::from(new.k().p);
     extents_mut(fs, &mut insert).cut_back_in_place(end);
-    let end = insert.k().p;
+    let end = Bpos::from(insert.k().p);
     extents_mut(fs, &mut new).cut_back_in_place(end);
 
-    let next_pos = insert.k().p;
+    let next_pos = end;
 
     if !extents_match(fs, k.as_sc(), old) {
         count_key_fail(fs, op, u, k.as_sc(), new.as_sc(), insert.as_sc(), "no match:");
@@ -321,7 +321,7 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
     t.log_bkey(u.btree_id, 0, u.k.as_ref())?;
 
     /* needs k.k->p, the whole key's end - see index_update(): */
-    t.insert_snapshot_whiteouts(u.btree_id, k.k().p, insert.k().p)?;
+    t.insert_snapshot_whiteouts(u.btree_id, k.k().p.into(), insert.k().p.into())?;
 
     /*
      * This set_needs_reconcile call is only for verifying that the data we
@@ -432,7 +432,7 @@ where
 {
     let old = BkeySC::from(u.k.as_ref());
     let mut iter = BtreeIter::new(trans, u.btree_id, old.k.start_pos(), BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
-    iter.for_each_max_commit(trans, old.k.p, BtreeIterFlags::SLOTS, res,
+    iter.for_each_max_commit(trans, old.k.p.into(), BtreeIterFlags::SLOTS, res,
                              CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC, |t, iter, k| {
         // the slot at @old's end: where C's loop breaks
         if bkey_le(old.k.p, k.k.start_pos()) {

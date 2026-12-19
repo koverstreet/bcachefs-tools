@@ -28,7 +28,7 @@ use crate::data::ptrs::BtreePtrs;
 use crate::data_structures::{dst_room::DstRoomIn, enum_array::EnumArray};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, Bpos, Btree, BtreeFlags};
+use crate::format::{Bkey, Btree, BtreeFlags, DiskBpos};
 use crate::fs::{Fs, FsFlag as Flag};
 use crate::journal::pins::{JournalPinType::JOURNAL_PIN_TYPE_other, Pin, PinHolder};
 use crate::locking::{ExclusiveGuard, Locked, MemallocFlags, Mutex};
@@ -90,7 +90,7 @@ pub const BTREE_WRITE_BUFERED_VAL_U64s_MAX: u32 = 4;
 pub struct WbKeyRef {
     #[cfg(target_endian = "little")]
     idx: u32,
-    pos: Bpos,
+    pos: DiskBpos,
     #[cfg(target_endian = "big")]
     idx: u32,
 }
@@ -114,7 +114,7 @@ struct Words {
 }
 
 impl WbKeyRef {
-    pub(super) fn new(idx: usize, pos: Bpos) -> Self {
+    pub(super) fn new(idx: usize, pos: DiskBpos) -> Self {
         WbKeyRef { idx: u32::try_from(idx).expect("a write buffer key's index, in 32 bits"), pos }
     }
 

@@ -95,7 +95,7 @@ impl BtreeTrans<'_> {
 
         ck.c.level.set(0);
         ck.c.btree_id.set(btree.0 as u8);
-        ck.key.set(BkeyCachedKey { btree_id: btree.0, pos });
+        ck.key.set(BkeyCachedKey { btree_id: btree.0, pos: pos.into() });
         // never dirty: eviction, which freed or reuses it, leaves dirty ones be
         ck.flags.set(BkeyCachedFlag::accessed, true);
         ck.flags.set(BkeyCachedFlag::immediate_flush, false);
@@ -242,7 +242,7 @@ impl BtreeTrans<'_> {
 
             let held = self.node_lock(paths, idx, &ck.c, Level::LEAF, lock_want)?;
 
-            if ck.key.get() != (BkeyCachedKey { btree_id: btree.0, pos }) {
+            if ck.key.get() != (BkeyCachedKey { btree_id: btree.0, pos: pos.into() }) {
                 drop(held);
                 continue;
             }

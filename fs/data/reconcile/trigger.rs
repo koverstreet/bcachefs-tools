@@ -243,7 +243,7 @@ pub(crate) fn add_reconcile_bp(t: &TransAttempt<'_>, btree: Btree, level: u32, k
     t.bkey_get_empty_slot(&mut iter, Btree::reconcile_scan, pos(work, 1), pos(work, u64::MAX))?;
 
     let mut bp = t.bkey_alloc_typed::<Backpointer>()?;
-    bp.k_mut().p = iter.pos();
+    bp.k_mut().p = iter.pos().into();
     *bp.v_mut() = rb_bp(btree, level, k);
     t.update(&iter, bp, UpdateTriggerFlags::empty())?;
     Ok(iter.pos())
@@ -311,7 +311,7 @@ pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_>, op: &mut TriggerOp<
         if op.level == 0 {
             if old_work != new_work {
                 // the work btrees index reflink and stripes ahead of extents
-                let pos = data_to_rb_work_pos(op.btree, op.new.k().p);
+                let pos = data_to_rb_work_pos(op.btree, op.new.k().p.into());
                 for (w, set) in [(old_work, false), (new_work, true)] {
                     if let Some(btree) = w.btree() {
                         t.bit_mod_buffered(btree, pos, set)?;
@@ -465,9 +465,9 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &'t TransAttempt<'_>, iter: &mut Btree
         return Ok(None);
     }
 
-    *iter = BtreeIter::new_level(t, btree, v.pos, v.level.into(), BtreeIterFlags::empty());
+    *iter = BtreeIter::new_level(t, btree, v.pos.into(), v.level.into(), BtreeIterFlags::empty());
 
-    let mut node_iter = BtreeIter::new_level(t, btree, v.pos, u32::from(v.level) - 1, BtreeIterFlags::empty());
+    let mut node_iter = BtreeIter::new_level(t, btree, v.pos.into(), u32::from(v.level) - 1, BtreeIterFlags::empty());
     /* a copy: the fsck error unlocks */
     let b = match node_iter.peek_node(t)? {
         Some(n) => {
@@ -496,6 +496,6 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &'t TransAttempt<'_>, iter: &mut Btree
 }
 
 fn delete_bp(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
-    t.delete(Btree::reconcile_scan, bp.k.p, UpdateTriggerFlags::empty())?;
+    t.delete(Btree::reconcile_scan, bp.k.p.into(), UpdateTriggerFlags::empty())?;
     t.commit(None, CommitFlags::NO_ENOSPC)
 }

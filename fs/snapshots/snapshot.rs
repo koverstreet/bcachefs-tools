@@ -334,7 +334,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting::{self, KeyType, SnapshotCounters};
 use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
-    BkeyVal, BkeyValidateFrom, BkeyWhole, POS_MAX, POS_MIN};
+    BkeyVal, BkeyValidateFrom, BkeyWhole, BposFields, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::trigger::{Trigger, TriggerOp};
@@ -1117,7 +1117,7 @@ pub fn tree_create<'a, 't, R>(t: &'a TransAttempt<'t>,
     }
 
     let mut k = t.bkey_alloc_typed::<SnapshotTree>()?;
-    k.k_mut().p = iter.pos();
+    k.k_mut().p = iter.pos().into();
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), fill)
 }
 
@@ -1333,15 +1333,15 @@ pub fn overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
 {
     let mut ids = Vec::new();
 
-    if !t.fs().snapshots.has_children(pos.snapshot) {
+    if !t.fs().snapshots.has_children(pos.snapshot()) {
         return Ok(ids);
     }
 
-    let mut iter = BtreeIter::new(t, btree, spos(pos.inode, pos.offset, pos.snapshot - 1),
+    let mut iter = BtreeIter::new(t, btree, pos.with_snapshot(pos.snapshot() - 1),
                                   BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_reverse_norestart(t, spos(pos.inode, pos.offset, 0), |_, k| {
         let id = k.k.p.snapshot;
-        if is_ancestor(t, id, pos.snapshot) &&
+        if is_ancestor(t, id, pos.snapshot()) &&
            !ids.iter().any(|&i| is_ancestor(t, id, i)) {
             ids.push(id)?;
         }
@@ -1353,12 +1353,12 @@ pub fn overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
 pub fn has_overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
     -> Result<bool, BchError>
 {
-    let Some(below) = pos.snapshot.checked_sub(1) else { return Ok(false) };
+    let Some(below) = pos.snapshot().checked_sub(1) else { return Ok(false) };
 
     let mut iter = BtreeIter::new(t, btree, spos(pos.inode, pos.offset, below),
                                   BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_reverse_norestart(t, spos(pos.inode, pos.offset, 0), |_, k| {
-        Ok(if is_ancestor(t, k.k.p.snapshot, pos.snapshot) {
+        Ok(if is_ancestor(t, k.k.p.snapshot, pos.snapshot()) {
             ControlFlow::Break(true)
         } else {
             ControlFlow::Continue(())

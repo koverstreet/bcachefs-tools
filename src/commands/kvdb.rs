@@ -267,7 +267,7 @@ fn parse_pos_ctx(s: &str, snapshot: Option<u32>) -> Result<Bpos> {
     let mut pos = parse_pos(s)?;
     if let Some(snap) = snapshot {
         if s.matches(':').count() == 1 {
-            pos.snapshot = snap;
+            pos = pos.with_snapshot(snap);
         }
     }
     Ok(pos)
@@ -744,7 +744,7 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
             };
 
             let mut new = SetKey::of(k);
-            new.k.p = new_pos;
+            new.k.p = new_pos.into();
             set_fields(fs, &mut new, assigns, true, err)?;
             return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy_unchecked(&new)?) };
         }
@@ -760,7 +760,7 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
         }
 
         let mut new = t.bkey_reassemble(k)?;
-        new.k_mut().p = new_pos;
+        new.k_mut().p = new_pos.into();
 
         t.update(&new_iter, new, raw_flags(UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE, raw))
     })
@@ -1157,7 +1157,7 @@ fn h_read(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
     let ctx = repl.ctx(btree).filter(|_| !pos_has_explicit_snapshot(pos));
     let mut pos = parse_pos(pos)?;
     if let Some(snap) = ctx {
-        pos.snapshot = snap;
+        pos = pos.with_snapshot(snap);
     }
     let filtered = ctx.is_some();
     let op = match cmd.name {
@@ -1186,7 +1186,7 @@ fn h_list(repl: &mut Repl, cmd: &Cmd, args: &[&str]) -> Result<ControlFlow<(), S
     // view - so it must carry the context whether the start was given,
     // defaulted, or POS_MIN (snapshot 0 is never a valid view):
     if let Some(snap) = ctx {
-        start.snapshot = snap;
+        start = start.with_snapshot(snap);
     }
     let filtered = ctx.is_some();
     Ok(ControlFlow::Continue(repl.fs.list(btree, start, end, level, filtered, key_only)?))

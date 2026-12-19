@@ -182,7 +182,7 @@ fn next_mapping(t: &TransAttempt<'_>, inode: &InodeInfo, start: u64, end: u64)
         .cut_front_in_place(fs, cut);
     let k = buf.as_mut();
     k.k.resize(sectors);
-    k.k.p = spos(inum.inum, start + sectors as u64, snapshot);
+    k.k.p = spos(inum.inum, start + sectors as u64, snapshot).into();
     Ok(Mapping::Extent(buf))
 }
 

@@ -31,7 +31,7 @@ use crate::util::errno::Errno;
 use crate::data_structures::{cuckoo::{Cuckoo, Entry}, dst_room::DstRoomIn, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet,
                              fast_list::{FastList, Listed}};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bpos, Btree};
+use crate::format::{Bpos, Btree, DiskBpos};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::pins::JournalEntryPin;
 use crate::locking::six::SixLockType::{SIX_LOCK_intent, SIX_LOCK_write};
@@ -112,7 +112,7 @@ pub(crate) type KeyTable = Cuckoo<Entry<BkeyCached>>;
 #[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain)]
 pub struct BkeyCachedKey {
     pub btree_id: u32,
-    pub pos: Bpos,
+    pub pos: DiskBpos,
 }
 
 // Torn, a mix of two keys: a lookup that matches one locks the entry and
@@ -299,7 +299,7 @@ impl BtreeTrans<'_> {
     /// @pos's entry, found unlocked: for as long as the transaction holds the
     /// btree trans SRCU, which an entry is freed a grace period of.
     pub(crate) fn btree_key_cache_find(&self, btree: Btree, pos: Bpos) -> Option<&BkeyCached> {
-        let key = BkeyCachedKey { btree_id: btree.0, pos };
+        let key = BkeyCachedKey { btree_id: btree.0, pos: pos.into() };
 
         self.fs().btree.key_cache.table.get_entry(&key, &read_lock()).map(|ck| unsafe { &*ptr::from_ref(ck) })
     }
@@ -320,7 +320,7 @@ impl FsBtreeKeyCache {
         let ret = self.table.remove_entry(&ck.key.get(), NonNull::from(ck.ck.node()));
         if ret {
             ck.ck.node().listed.unlist();
-            ck.key.set(BkeyCachedKey { btree_id: !0, pos: SPOS_MAX });
+            ck.key.set(BkeyCachedKey { btree_id: !0, pos: SPOS_MAX.into() });
             self.nr_keys.fetch_sub(1, Relaxed);
         }
 

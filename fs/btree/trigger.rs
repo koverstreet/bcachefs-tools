@@ -63,7 +63,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
     fn grow(&mut self, t: &TransAttempt<'_>, needed_u64s: u32) -> Result<(), BchError> {
         assert!(!self.flags.contains(UpdateTriggerFlags::ATOMIC), "growing a trigger's key in the atomic phase");
 
-        let k = t.update_grow(self.btree, self.level, self.new.k().p, needed_u64s)?;
+        let k = t.update_grow(self.btree, self.level, self.new.k().p.into(), needed_u64s)?;
         // SAFETY: the update's key now, @needed_u64s long, the trigger's to
         // edit while the attempt runs
         self.new = unsafe { TransBkey::from_raw_room(t, k, needed_u64s) };
@@ -142,7 +142,7 @@ pub(crate) fn verify_update_old_key(t: &TransAttempt<'_>, paths: &Paths<'_>, i: 
     let mut k = &u;
 
     if let Some(jk) = t.journal_keys() {
-        let at = Blbpos { btree: i.bits.btree_id(), level: i.bits.level().into(), pos: i.key().k.p };
+        let at = Blbpos { btree: i.bits.btree_id(), level: i.bits.level().into(), pos: i.key().k.p.into() };
         if let Some(j) = journal_overlay::peek_slot(jk, at) {
             k = &j.k;
             v = NonNull::from(&j.v).cast();
@@ -181,7 +181,7 @@ unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'t>, i: &BtreeInsertEntry, old_k
 /// A deletion at @p: an op's new key, where it has none.
 pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
     let mut room = DstRoomIn::<BkeyI, [u64; BKEY_U64S]>::default();
-    room.k.p = p;
+    room.k.p = p.into();
     room
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
 pub(crate) fn key_delete_trigger(t: &TransAttempt<'_>, btree: Btree, level: u32, k: &BkeyI)
     -> Result<(), BchError>
 {
-    let mut deleted = deleted_room(k.k.p);
+    let mut deleted = deleted_room(k.k.p.into());
     let mut op = TriggerOp::new(btree, level, BkeySC::from(k), TransBkey::from_cursor(deleted.reborrow()),
                                 UpdateTriggerFlags::OVERWRITE | UpdateTriggerFlags::TRANSACTIONAL);
     key_trigger(t, &mut op)
@@ -204,8 +204,8 @@ fn run_one_mem_trigger(t: &TransAttempt<'_>, paths: &Paths<'_>, i: &BtreeInsertE
 {
     verify_update_old_key(t, paths, i);
 
-    let p = i.key().k.p;
-    let (no_old, mut no_new) = (BkeyI::<Deleted>::at(p), deleted_room(p));
+    let p = Bpos::from(i.key().k.p);
+    let (no_old, mut no_new) =(BkeyI::<Deleted>::at(p), deleted_room(p));
     let old_k = i.old_k;
     let mut op = unsafe { update_op(t, i, &old_k, flags) };
     let old = op.old;
@@ -244,7 +244,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: usize
     verify_update_old_key(t, paths, &paths.updates()[idx]);
 
     let i = paths.update_mut(idx);
-    let mut deleted = deleted_room(i.key().k.p);
+    let mut deleted = deleted_room(i.key().k.p.into());
     let old_k = i.old_k;
     let mut flags = i.flags | UpdateTriggerFlags::TRANSACTIONAL;
     let mut op = unsafe { update_op(t, i, &old_k, flags) };
@@ -367,7 +367,7 @@ fn run_gc_triggers(t: &TransAttempt<'_>, paths: &Paths<'_>) -> Result<(), BchErr
         let flags = i.flags;
 
         if i.has_triggers() && !flags.contains(UpdateTriggerFlags::NORUN) &&
-           gc.visited(GcPos::in_btree(i.bits.btree_id(), i.bits.level().into(), i.key().k.p)) {
+           gc.visited(GcPos::in_btree(i.bits.btree_id(), i.bits.level().into(), i.key().k.p.into())) {
             run_one_mem_trigger(t, paths, i, flags | UpdateTriggerFlags::GC)?;
         }
     }

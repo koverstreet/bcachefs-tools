@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use crate::alloc::replicas_format::ReplicasEntryV1;
-use crate::format::{Bpos, Val};
+use crate::format::{DiskBpos, Val};
 use crate::types::Le8;
 use crate::util::vstructs::Head;
 use cstruct_macros::{stable_enum, counters, tagged_union, whole, MaybeZeroable, Plain, TypeInfo};
@@ -88,7 +88,7 @@ tagged_union! {
     #[derive(TypeInfo)]
     #[tag(type_: u8)]
     #[tag_enum(DiskAccountingType: u32, nr, mask(DiskAccountingTypes: u32))]
-    #[pad(Bpos)]
+    #[pad(DiskBpos)]
     #[size(pad)]
     #[packed]
     pub enum DiskAccountingPos {

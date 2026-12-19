@@ -241,7 +241,7 @@ impl ProgressIndicator {
         let Some((b, end)) = iter.node(t).map(|l| (BtreeNodeRef::from(l.node()), l.key().k.p)) else {
             return Ok(());
         };
-        let pos = Bbpos { btree: iter.btree(), pos: end };
+        let pos = Bbpos { btree: iter.btree(), pos: end.into() };
 
         let print = self.state.write(|s| {
             s.seen += (b.addr() != s.last_node && pos > s.pos) as u64;

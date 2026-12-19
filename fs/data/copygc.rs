@@ -488,7 +488,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         let added = iter.for_each_max(trans, end, |t, _, k| {
             let lru = LruPos::from_bpos(k.k.p);
             let added = self.try_add(t, batch, u64_to_bucket(lru.target), lru.time)?;
-            d.pos = k.k.p.successor();
+            d.pos = Bpos::from(k.k.p).successor();
             Ok(if added { LoopFlow::Break(true) } else { LoopFlow::Continue })
         })?;
 
@@ -537,7 +537,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// The stripe at @lru_k's lru entry, if it's still there and its entry's
     /// current - the lru is updated through the write buffer - and it has a
     /// block, data or parity, on a device of @on: evacuating it frees them all.
-    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>, lru_k: Bpos, on: &DevsMask)
+    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>, lru_k: impl BposFields, on: &DevsMask)
         -> Result<Option<StripeK<'k>>, BchError>
     {
         let lru = LruPos::from_bpos(lru_k);
@@ -622,7 +622,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
             let end = lru.end().to_bpos();
             let mut iter = BtreeIter::new(trans, Btree::lru, lru.start().to_bpos(), BtreeIterFlags::empty());
 
-            trans.lockrestart_do(|t| Ok(iter.peek_max(t, end)?.map(|k| k.k.p))).ok().flatten()
+            trans.lockrestart_do(|t| Ok(iter.peek_max(t, end)?.map(|k| Bpos::from(k.k.p)))).ok().flatten()
                 .map(|p| LruPos::from_bpos(p).time)
         }).min().unwrap_or(0);
 

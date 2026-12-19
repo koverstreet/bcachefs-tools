@@ -658,7 +658,7 @@ fn recreate(t: &TransAttempt<'_>, id: u32, place: Place) -> Result<(), BchError>
     let fs = t.fs();
 
     let mut n = t.bkey_alloc_typed::<Snapshot>()?;
-    n.k_mut().p = pos(0, id as u64);
+    n.k_mut().p = pos(0, id as u64).into();
 
     let v = n.v_mut();
     v.parent    = place.parent.into();
@@ -1360,7 +1360,7 @@ impl TreeReconstruct {
             self.next()?;
         }
         self.cur_pos = pos;
-        add_nodup(&mut self.cur_ids, pos.snapshot)
+        add_nodup(&mut self.cur_ids, pos.snapshot())
     }
 }
 
@@ -1445,7 +1445,7 @@ fn reconstruct_snapshots(fs: &Fs) -> Result<(), BchError> {
                                       BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::PREFETCH);
         iter.for_each_attempt(&trans, |t, iter, k| {
             progress.update(t, iter)?;
-            r.add(k.k.p)
+            r.add(k.k.p.into())
         })?;
 
         r.next()?;
@@ -1560,7 +1560,7 @@ pub(crate) fn check_key_has_snapshot<'a>(
         // child pointer for live_descendent() to find. An error finding it, on a
         // table just checked clean, is real damage: report it, keep the key.
         match fs.snapshots.live_descendent(k.k.p.snapshot)? {
-            None => if inode_fsck_err!(t, k.k.p, bkey_in_deleted_snapshot,
+            None => if inode_fsck_err!(t, k.k.p.into(), bkey_in_deleted_snapshot,
                                        "key in deleted snapshot {buf}, delete?")? {
                 t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
                 return Ok(true);
@@ -1573,7 +1573,7 @@ pub(crate) fn check_key_has_snapshot<'a>(
                 return Ok(true);
             },
         }
-    } else if inode_fsck_err!(t, k.k.p, bkey_in_missing_snapshot,
+    } else if inode_fsck_err!(t, k.k.p.into(), bkey_in_missing_snapshot,
                               "key in missing snapshot {buf}, delete?")? {
         t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
         return Ok(true);

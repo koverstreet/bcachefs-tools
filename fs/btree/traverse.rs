@@ -124,9 +124,9 @@ impl BtreeTrans<'_> {
             match iter.prev(&keys) {
                 Some(k) => {
                     let k = keys.disassemble(k, u);
-                    (Some(KeyVal(k.val_ptr())), k.k.p)
+                    (Some(KeyVal(k.val_ptr())), Bpos::from(k.k.p))
                 }
-                None => (level_unpack(&keys, None, u), b.contents().data().min_key),
+                None => (level_unpack(&keys, None, u), b.contents().data().min_key.into()),
             }
         };
 
@@ -378,7 +378,7 @@ impl BtreeTrans<'_> {
         let keys = b.keys(contents);
         let v2 = BkeySC::from(k).arm::<BtreePtrV2>();
         let have_min = v2.is_some();
-        let child_min = v2.map_or(POS_MIN, |p| p.v().min_key);
+        let child_min = v2.map_or(POS_MIN, |p| p.v().min_key.into());
         let child_max = k.k.p;
         let mut prev_iter = path.l[level].iter;
         let mut next_iter = path.l[level].iter;

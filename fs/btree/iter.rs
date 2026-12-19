@@ -370,13 +370,13 @@ impl BtreeIter<'_> {
 
     fn set_pos_noput(&mut self, mut pos: Bpos) {
         if !self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
-            pos.snapshot = self.snapshot;
+            pos = pos.with_snapshot(self.snapshot);
         }
 
         self.k.set_key_type(BkeyType::deleted);
-        self.k.p.assign_fieldwise_fixme_rustc(&pos);
+        self.k.p     = pos.into();
         self.k.size  = 0;
-        self.pos.assign_fieldwise_fixme_rustc(&pos);
+        self.pos     = pos;
     }
 
     fn intent(&self) -> bool {
@@ -507,7 +507,7 @@ impl<'t> BtreeIter<'t> {
         if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             p.successor()
         } else {
-            Bpos { snapshot: self.snapshot, ..p.nosnap_successor() }
+            p.nosnap_successor().with_snapshot(self.snapshot)
         }
     }
 
@@ -516,7 +516,7 @@ impl<'t> BtreeIter<'t> {
         if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             p.predecessor()
         } else {
-            Bpos { snapshot: self.snapshot, ..p.nosnap_predecessor() }
+            p.nosnap_predecessor().with_snapshot(self.snapshot)
         }
     }
 
@@ -566,10 +566,10 @@ impl<'t> BtreeIter<'t> {
     fn verify_entry_exit_now(&self) {
         let flags = self.iter_flags();
 
-        assert!(!flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) || self.pos.snapshot != 0,
+        assert!(!flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) || self.pos.snapshot() != 0,
                 "filtering snapshots at {}, in snapshot 0", self.pos);
 
-        assert!(flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) || self.pos.snapshot == self.snapshot,
+        assert!(flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) || self.pos.snapshot() == self.snapshot,
                 "iterator at {}, outside its snapshot {}", self.pos, self.snapshot);
 
         assert!(if flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
@@ -688,7 +688,7 @@ impl<'t> BtreeIter<'t> {
             Ok(path.node(level).get()?.map(|_| {
                 let n = path.locked_btree_node(level).expect("a node peeked, held by its path");
                 /* unread, had under READ_ERRORS: no data to start from */
-                (n.key().k.p, (!n.flags.read_error(Relaxed)).then(|| n.contents().data().min_key))
+                (Bpos::from(n.key().k.p), (!n.flags.read_error(Relaxed)).then(|| n.contents().data().min_key.into()))
             }))
         });
 
@@ -697,7 +697,7 @@ impl<'t> BtreeIter<'t> {
 
             let min_key = min_key.unwrap_or(self.pos);
             self.k = Bkey::new();
-            self.k.p = min_key;
+            self.k.p = min_key.into();
             self.pos = min_key;
 
             self.path = trans.path_set_pos(paths, self.path, max_key, self.intent(), self.ip_allocated());
@@ -724,7 +724,7 @@ impl<'t> BtreeIter<'t> {
     /* Iterate across keys (in leaf nodes only) */
 
     pub(super) fn advance_in(&mut self, paths: &mut Paths<'_>) -> bool {
-        let mut pos = self.k.p;
+        let mut pos = Bpos::from(self.k.p);
         let ret = !if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             pos == SPOS_MAX
         } else {
@@ -739,7 +739,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     pub(super) fn rewind_in(&mut self, paths: &mut Paths<'_>) -> bool {
-        let mut pos = if self.is_extents() { self.k.start_pos() } else { self.k.p };
+        let mut pos = if self.is_extents() { self.k.start_pos() } else { self.k.p.into() };
         let ret = !if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             pos == POS_MIN
         } else {
@@ -828,12 +828,12 @@ impl<'t> BtreeIter<'t> {
     #[inline(never)]
     fn trans_peek_journal(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>, search_key: Bpos,
                           k: &mut Option<KeyVal>) {
-        let end = if k.is_some() {
+        let end = Bpos::from(if k.is_some() {
             self.k.p
         } else {
             let path = &paths[self.path];
             path.locked_btree_node(path.level()).expect("a path peeked is locked").key().k.p
-        };
+        });
         if let Some(next_journal) = self.journal_peek(t, paths, search_key, end) {
             *k = Some(self.found_i(next_journal));
         }
@@ -852,13 +852,13 @@ impl<'t> BtreeIter<'t> {
     #[inline(never)]
     fn trans_peek_prev_journal(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>, search_key: Bpos,
                                k: &mut Option<KeyVal>) {
-        let end = if k.is_some() {
+        let end = Bpos::from(if k.is_some() {
             self.k.p
         } else {
             let path = &paths[self.path];
             path.locked_btree_node(path.level()).expect("a path peeked is locked")
                 .contents().data().min_key
-        };
+        });
         if let Some(next_journal) = self.journal_peek_prev(t, paths, search_key, end) {
             *k = Some(self.found_i(next_journal));
         }
@@ -875,7 +875,7 @@ impl<'t> BtreeIter<'t> {
         if k.is_none() || self.k.key_type().is_deleted() {
             return Ok(());
         }
-        let kp = self.k.p;
+        let kp = Bpos::from(self.k.p);
 
         let trans = self.trans;
         let flags = self.iter_flags();
@@ -933,7 +933,7 @@ impl<'t> BtreeIter<'t> {
          * is in, and one starting before @end can end anywhere in @end's inode
          */
         let last_leaf = if flags.contains(BtreeIterFlags::IS_EXTENTS) {
-            Bpos { inode: end.inode, offset: u64::MAX, snapshot: 0 }
+            Bpos::new(end.inode, u64::MAX, 0)
         } else {
             end
         };
@@ -984,14 +984,14 @@ impl<'t> BtreeIter<'t> {
                  * whiteout, with a real key at the same position, since
                  * in the btree deleted keys sort before non deleted.
                  */
-                let p = self.k.p;
+                let p = Bpos::from(self.k.p);
                 *search_key = if *search_key != p { p } else { p.successor() };
 
                 /* in BTREE_ITER_filter_snapshots mode, we don't want a
                  * precise comparison against @end */
             } else {
                 let path = &paths[self.path];
-                let node_max = path.locked_btree_node(level).expect("a path peeked is locked").key().k.p;
+                let node_max = Bpos::from(path.locked_btree_node(level).expect("a path peeked is locked").key().k.p);
 
                 if bkey_le(node_max, last_leaf) && node_max < SPOS_MAX {
                     /* Advance to next leaf node: */
@@ -1043,7 +1043,7 @@ impl<'t> BtreeIter<'t> {
          * efficient than letting !bch2_snapshot_is_ancestor() skip these:
          */
         if kk.p.snapshot < self.snapshot {
-            *search_key = Bpos { snapshot: self.snapshot, ..kk.p };
+            *search_key = Bpos::from(kk.p).with_snapshot(self.snapshot);
             return Ok(FilterSnapshots::Continue);
         }
 
@@ -1063,7 +1063,7 @@ impl<'t> BtreeIter<'t> {
             paths.get_ll(self.path, self.intent());
             self.update_path = self.path;
 
-            let with_snapshot = Bpos { snapshot: self.snapshot, ..kk.p };
+            let with_snapshot = Bpos::from(kk.p).with_snapshot(self.snapshot);
             self.update_path = trans.path_set_pos(paths, self.update_path, with_snapshot, self.intent(),
                                                   crate::ret_ip!());
             trans.path_traverse(t, paths, self.update_path, flags)?;
@@ -1074,7 +1074,7 @@ impl<'t> BtreeIter<'t> {
          * to check these successor() calls:
          */
         if !is_ancestor(t, self.snapshot, kk.p.snapshot) {
-            *search_key = kk.p.successor();
+            *search_key = Bpos::from(kk.p).successor();
             return Ok(FilterSnapshots::Continue);
         }
 
@@ -1098,10 +1098,10 @@ impl<'t> BtreeIter<'t> {
              * KEY_TYPE_extent_whiteout.
              */
             if !flags.contains(BtreeIterFlags::IS_EXTENTS) || kk.key_type() == BkeyType::extent_whiteout {
-                self.pos = Bpos { snapshot: self.snapshot, ..kk.p };
+                self.pos = Bpos::from(kk.p).with_snapshot(self.snapshot);
             }
 
-            *search_key = self.successor(kk.p);
+            *search_key = self.successor(kk.p.into());
             return Ok(FilterSnapshots::Continue);
         }
 
@@ -1157,8 +1157,7 @@ impl<'t> BtreeIter<'t> {
     fn peek_max_search(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
-        let mut search_key = POS_MIN;
-        search_key.assign_fieldwise_fixme_rustc(&self.search_key());
+        let mut search_key = self.search_key();
 
         if self.update_path != 0 {
             trans.path_put(paths, self.update_path, self.intent());
@@ -1191,13 +1190,13 @@ impl<'t> BtreeIter<'t> {
          * straddle iter->pos:
          */
         if !flags.contains(BtreeIterFlags::IS_EXTENTS) {
-            self.pos = kk.p;
+            self.pos = kk.p.into();
         } else if !bkey_gt(self.pos, kk.start_pos()) {
             self.pos = kk.start_pos();
         }
 
         if !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
-            self.pos.snapshot = self.snapshot;
+            self.pos = self.pos.with_snapshot(self.snapshot);
         }
 
         if if flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
@@ -1210,7 +1209,7 @@ impl<'t> BtreeIter<'t> {
             return Ok(None);
         }
 
-        self.path = trans.path_set_pos(paths, self.path, kk.p, self.intent(), self.ip_allocated());
+        self.path = trans.path_set_pos(paths, self.path, kk.p.into(), self.intent(), self.ip_allocated());
 
         trans.path_set_should_be_locked(paths, self.path);
         Ok(Some(v))
@@ -1306,11 +1305,11 @@ impl<'t> BtreeIter<'t> {
             if k.is_some() && !self.k.key_type().is_deleted() {
                 break Ok(k);
             } else if k.is_some() {
-                search_key = self.k.p.predecessor();
+                search_key = Bpos::from(self.k.p).predecessor();
             } else {
                 let path = &paths[self.path];
-                let min_key = path.locked_btree_node(level).expect("a path peeked is locked")
-                    .contents().data().min_key;
+                let min_key = Bpos::from(path.locked_btree_node(level).expect("a path peeked is locked")
+                    .contents().data().min_key);
 
                 if min_key != POS_MIN {
                     /* Advance to previous leaf node: */
@@ -1363,7 +1362,7 @@ impl<'t> BtreeIter<'t> {
         let mut iter2 = self.copy_in(paths);
         iter2.clear_flags(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::NOFILTER_WHITEOUTS);
 
-        iter2.set_pos_in(paths, Bpos { snapshot: self.snapshot, ..pos });
+        iter2.set_pos_in(paths, pos.with_snapshot(self.snapshot));
 
         let k = match iter2.peek_slot_in(t, paths) {
             /* A hole, or a whiteout - and it points into iter2: */
@@ -1391,7 +1390,7 @@ impl<'t> BtreeIter<'t> {
          * for extents, the one ending here:
          */
         if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
-            search_key.snapshot = u32::MAX;
+            search_key = search_key.with_snapshot(u32::MAX);
         }
 
         let v = loop {
@@ -1400,7 +1399,7 @@ impl<'t> BtreeIter<'t> {
             };
 
             if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
-                let pos = self.k.p;
+                let pos = Bpos::from(self.k.p);
 
                 /*
                  * We need to check against @end before FILTER_SNAPSHOTS because
@@ -1412,7 +1411,7 @@ impl<'t> BtreeIter<'t> {
                     return Ok(None);
                 }
 
-                if !is_ancestor(t, self.snapshot, pos.snapshot) {
+                if !is_ancestor(t, self.snapshot, pos.snapshot()) {
                     search_key = pos.predecessor();
                     continue;
                 }
@@ -1429,8 +1428,7 @@ impl<'t> BtreeIter<'t> {
                             return Ok(None);
                         }
 
-                        search_key = self.predecessor(pos);
-                        search_key.snapshot = u32::MAX;
+                        search_key = self.predecessor(pos).with_snapshot(u32::MAX);
                         continue;
                     }
                     Err(e) => {
@@ -1470,10 +1468,10 @@ impl<'t> BtreeIter<'t> {
         };
 
         /* Extents can straddle iter->pos: */
-        self.pos = core::cmp::min(self.pos, self.k.p);
+        self.pos = core::cmp::min(self.pos, self.k.p.into());
 
         if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
-            self.pos.snapshot = self.snapshot;
+            self.pos = self.pos.with_snapshot(self.snapshot);
         }
 
         self.maybe_trim(t, Ok(Some(v)), end, self.pos)
@@ -1553,7 +1551,7 @@ impl<'t> BtreeIter<'t> {
             let k = iter2.peek_max_in(t, paths, search_end);
             if iter2.is_extents() && matches!(k, Ok(Some(_))) &&
                iter2.k.key_type() == BkeyType::whiteout {
-                iter2.set_pos_in(paths, iter2.k.p);
+                iter2.set_pos_in(paths, iter2.k.p.into());
                 continue;
             }
 
@@ -1685,7 +1683,7 @@ impl<'t> BtreeIter<'t> {
 
                     if bkey_lt(self.pos, next) {
                         self.k = Bkey::new();
-                        self.k.p = self.pos;
+                        self.k.p = self.pos.into();
 
                         if flags.contains(BtreeIterFlags::IS_EXTENTS) {
                             let to = if next.inode == self.pos.inode { next.offset } else { u64::MAX };
@@ -1797,9 +1795,9 @@ impl<'t> BtreeIter<'t> {
 
         iter.set_btree(btree);
         iter.flags = flags;
-        iter.snapshot = pos.snapshot;
+        iter.snapshot = pos.snapshot();
         iter.pos = pos;
-        iter.k = Bkey { p: pos, ..Bkey::new() };
+        iter.k = Bkey { p: pos.into(), ..Bkey::new() };
         #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
         {
             iter.ip_allocated = ip;
@@ -1894,7 +1892,7 @@ pub fn btree_iter_params_valid(btree: Btree, level: u32, start: Bpos, end: Bpos,
 
     if btree.has_snapshots() && !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
         /* No snapshot to filter against: */
-        if start.snapshot == 0 {
+        if start.snapshot() == 0 {
             return false;
         }
 
@@ -2124,12 +2122,12 @@ impl<'t> BtreeIter<'t> {
     /// Look in @snapshot, at the same position.
     pub fn set_snapshot(&mut self, snapshot: u32) {
         self.snapshot = snapshot;
-        self.set_pos(Bpos { snapshot, ..self.pos });
+        self.set_pos(self.pos.with_snapshot(snapshot));
     }
 
     pub(super) fn set_snapshot_in(&mut self, paths: &mut Paths<'_>, snapshot: u32) {
         self.snapshot = snapshot;
-        self.set_pos_in(paths, Bpos { snapshot, ..self.pos });
+        self.set_pos_in(paths, self.pos.with_snapshot(snapshot));
     }
 
     pub fn snapshot(&self) -> u32 {
@@ -2310,7 +2308,7 @@ impl<'t> BtreeIter<'t> {
     pub fn peek_prev<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
-        self.peek_prev_min(t, Bpos { inode: 0, offset: 0, snapshot: 0 })
+        self.peek_prev_min(t, POS_MIN)
     }
 
     pub fn traverse(&mut self, t: &TransAttempt<'t>) -> Result<(), BchError> {
@@ -2410,7 +2408,7 @@ impl<'t> BtreeNodeIter<'t> {
     /// be another node.
     pub(crate) fn at_node(t: &'t TransAttempt<'t>, b: &BtreeNode) -> Result<Self, BchError> {
         let level = b.c.level();
-        let pos = b.key_peek().k.p;
+        let pos = Bpos::from(b.key_peek().k.p);
         let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, BTREE_MAX_DEPTH, b.c.level.get().into(),
                                           BtreeIterFlags::INTENT);
         iter.raw.traverse(t)?;

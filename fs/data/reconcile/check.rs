@@ -89,10 +89,10 @@ fn backpointer_set_reconcile_phys(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpoint
     n.v_mut().set_reconcile_phys(want);
 
     if let Some(btree) = have.phys_btree() {
-        t.bit_mod_buffered(btree, bp.k.p, false)?;
+        t.bit_mod_buffered(btree, bp.k.p.into(), false)?;
     }
     if let Some(btree) = want.phys_btree() {
-        t.bit_mod_buffered(btree, bp.k.p, true)?;
+        t.bit_mod_buffered(btree, bp.k.p.into(), true)?;
     }
     t.update_buffered(Btree::backpointers, &n)
 }
@@ -130,7 +130,7 @@ fn check_extent_reconcile_phys(t: &TransAttempt<'_>, btree: Btree, k: BkeySC<'_>
 
         let mut want = extent_ptr_to_bp(fs, btree, 0, k, &d);
 
-        let mut bp_iter = BtreeIter::new(t, want.v.bp_btree(), want.k.p, BtreeIterFlags::empty());
+        let mut bp_iter = BtreeIter::new(t, want.v.bp_btree(), want.k.p.into(), BtreeIterFlags::empty());
         let bp_k = bp_iter.peek_slot(t)?.expect("a slot");
 
         // Someone else's, or stale: repaired as check_extents_to_backpointers
@@ -373,7 +373,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, le
     let bp_pos = k.reconcile_bp_pos(fs);
     // the node's key, with its reconcile_bp entry made @idx
     let set_bp = |idx: u64| -> Result<(), BchError> {
-        t.btree_node_edit_key(btree, level, k.k.p, |n| {
+        t.btree_node_edit_key(btree, level, k.k.p.into(), |n| {
             n.reborrow().arm::<PtrsMut>().expect("a btree node's key, a pointer")
                 .set_reconcile_bp(fs, idx).expect("room for a reconcile_bp entry: BKEY_BTREE_PTR_U64s_MAX");
             Ok(())
@@ -409,7 +409,7 @@ fn check_reconcile_work_btree_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, le
 
     let alloc_bp = |iter: &BtreeIter<'_>| -> Result<(), BchError> {
         let mut bp = t.bkey_alloc_typed::<Backpointer>()?;
-        bp.k_mut().p = iter.pos();
+        bp.k_mut().p = iter.pos().into();
         *bp.v_mut() = want;
         t.update(iter, bp, UpdateTriggerFlags::empty())
     };

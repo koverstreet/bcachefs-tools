@@ -369,7 +369,7 @@ fn link_data(
         let mut k = DstRoomIn::<BkeyI, [u64; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
         k.k = Bkey {
             type_: BkeyType::extent.0 as u8,
-            p:     spos(dst.bi_inum, logical + sectors, u32::MAX),
+            p:     spos(dst.bi_inum, logical + sectors, u32::MAX).into(),
             size:  sectors as u32,
             ..Bkey::new()
         };

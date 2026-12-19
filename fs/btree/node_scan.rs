@@ -101,7 +101,7 @@ impl FoundBtreeNode {
 
         let mut k = NodeKey::default();
         k.k.set_key_type(BkeyType::btree_ptr_v2);
-        k.k.p = self.max_key;
+        k.k.p = self.max_key.into();
         k.set_val_u64s(V_U64S + self.ptrs.len()).expect("a node key's room, for a node's pointers");
 
         let mut key = &mut *k;
@@ -109,7 +109,7 @@ impl FoundBtreeNode {
         let v = p.v_mut();
         v.seq = Le64::new(self.cookie);
         v.sectors_written = Le16::new(self.sectors_written);
-        v.min_key = self.min_key;
+        v.min_key = self.min_key.into();
         v.set_range_updated(self.range_updated);
 
         plain_bytes_mut(&mut k.val_mut()[V_U64S..]).copy_from_slice(plain_bytes(&self.ptrs[..]));
@@ -257,8 +257,8 @@ impl<'f> DevScan<'f> {
             seq:             bn.seq(),
             journal_seq:     0,
             cookie:          bn.keys.seq.get(),
-            min_key:         bn.min_key,
-            max_key:         bn.max_key,
+            min_key:         bn.min_key.into(),
+            max_key:         bn.max_key.into(),
             ptrs:            ArrayVec::from_iter([ptr]),
         };
 
@@ -472,7 +472,7 @@ pub(crate) fn btree_node_is_stale(fs: &Fs, b: LockedNode<'_, BtreeNode>) -> bool
     let contents = b.contents();
     let bn = contents.data();
 
-    in_range(&nodes, b.c.btree(), b.c.level.get(), bn.min_key, b.key().k.p)
+    in_range(&nodes, b.c.btree(), b.c.level.get(), bn.min_key.into(), b.key().k.p.into())
         .any(|n| n.seq > bn.seq())
 }
 

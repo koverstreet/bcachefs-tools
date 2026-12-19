@@ -131,7 +131,7 @@ impl DevDrop<'_> {
         let Some(mut n) = self.drop_ptrs(t, k)? else { return Ok(()) };
 
         if n.is::<Error>() {
-            damage::record_data_loss(t, iter.btree(), k.k.p, id::data_lost_device_removed)?;
+            damage::record_data_loss(t, iter.btree(), k.k.p.into(), id::data_lost_device_removed)?;
         }
 
         // Not through an extent iterator - an all_snapshots one isn't - so a
@@ -290,7 +290,7 @@ impl DevDrop<'_> {
                 .for_each_btree_ptr_commit(&trans, None, CommitFlags::empty(), |t, iter, level, k| {
                     progress.update(t, iter)?;
 
-                    let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p, 0, level - 1, BtreeIterFlags::empty());
+                    let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p.into(), 0, level - 1, BtreeIterFlags::empty());
                     let b = node_iter.peek_ref(t)?.expect("the node a btree node pointer points to");
                     self.btree_node(t, node_iter.iter(), b)
                 })?;

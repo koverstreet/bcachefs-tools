@@ -1008,8 +1008,8 @@ impl NeedDiscardPos {
         Self { journal_seq_empty: a.journal_seq_empty, bucket }
     }
 
-    pub fn from_bpos(p: Bpos) -> Self {
-        Self { journal_seq_empty: p.inode, bucket: u64_to_bucket(p.offset) }
+    pub fn from_bpos(p: impl BposFields) -> Self {
+        Self { journal_seq_empty: p.inode(), bucket: u64_to_bucket(p.offset()) }
     }
 
     pub fn to_bpos(self) -> Bpos {
@@ -1039,10 +1039,10 @@ impl FreespacePos {
         Self { bucket, genbits: a.gc_gen() >> 4 }
     }
 
-    pub fn from_bpos(p: Bpos) -> Self {
+    pub fn from_bpos(p: impl BposFields) -> Self {
         Self {
-            bucket:  pos(p.inode, p.offset & ((1 << FREESPACE_GENBITS_SHIFT) - 1)),
-            genbits: (p.offset >> FREESPACE_GENBITS_SHIFT) as u8,
+            bucket:  pos(p.inode(), p.offset() & ((1 << FREESPACE_GENBITS_SHIFT) - 1)),
+            genbits: (p.offset() >> FREESPACE_GENBITS_SHIFT) as u8,
         }
     }
 
@@ -1061,10 +1061,10 @@ pub struct BucketGensPos {
 }
 
 impl BucketGensPos {
-    pub fn new(bucket: Bpos) -> Self {
+    pub fn new(bucket: impl BposFields) -> Self {
         Self {
-            key: pos(bucket.inode, bucket.offset >> BucketGens::BITS),
-            idx: (bucket.offset & BucketGens::MASK) as usize,
+            key: pos(bucket.inode(), bucket.offset() >> BucketGens::BITS),
+            idx: (bucket.offset() & BucketGens::MASK) as usize,
         }
     }
 
@@ -1099,7 +1099,7 @@ fn bucket_gens_init(fs: &Fs) -> Result<(), BchError> {
 
     fn insert(t: &TransAttempt<'_>, (p, gens): (Bpos, BucketGens)) -> Result<(), BchError> {
         let mut k = t.bkey_alloc_typed::<BucketGens>()?;
-        k.k_mut().p = p;
+        k.k_mut().p = p.into();
         *k.v_mut() = gens;
         t.insert(Btree::bucket_gens, k, UpdateTriggerFlags::empty())
     }
@@ -1107,7 +1107,7 @@ fn bucket_gens_init(fs: &Fs) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(&trans, Btree::alloc, POS_MIN, BtreeIterFlags::PREFETCH);
     iter.for_each(&trans, |t, _, k| {
         // Not a fsck error: check_alloc_key(), later, checks it
-        if fs.dev_bucket_tryget_noerror(k.k.p).is_none() {
+        if fs.dev_bucket_tryget_noerror(k.k.p.into()).is_none() {
             return Ok(());
         }
 
@@ -1149,8 +1149,9 @@ fn alloc_read(fs: &Fs) -> Result<(), BchError> {
             fs.dev_iterate(&mut ca, k.k.p.inode as u32);
             let Some(ca) = &ca else { return Ok(LoopFlow::ContinueFrom(pos(k.k.p.inode + 1, 0))) };
 
-            let start = BucketGensPos { key: k.k.p, idx: 0 }.bucket().offset;
-            let end = BucketGensPos { key: k.k.p.nosnap_successor(), idx: 0 }.bucket().offset;
+            let key = Bpos::from(k.k.p);
+            let start = BucketGensPos { key, idx: 0 }.bucket().offset;
+            let end = BucketGensPos { key: key.nosnap_successor(), idx: 0 }.bucket().offset;
             let rcu = read_lock();
             for b in start.max(ca.mi.first_bucket().into())..end.min(ca.mi.nbuckets()) {
                 ca.bucket_gen_ref(b, &rcu).expect("one of the device's buckets")
@@ -1252,7 +1253,7 @@ pub(crate) fn bucket_do_freespace_index(t: &TransAttempt<'_>, ca: &Dev, alloc_k:
         return Ok(());
     }
 
-    let pos = FreespacePos::new(alloc_k.k.p, a).to_bpos();
+    let pos = FreespacePos::new(alloc_k.k.p.into(), a).to_bpos();
     let mut iter = BtreeIter::new(t, Btree::freespace, pos, BtreeIterFlags::INTENT | BtreeIterFlags::TRIM);
     let old = iter.peek_slot(t)?.expect("a slot always has a key");
 
@@ -1285,7 +1286,7 @@ fn bucket_gen_update(t: &TransAttempt<'_>, bucket: Bpos, generation: u8) -> Resu
         Some(k) => t.bkey_make_mut_noupdate(k)?,
         None => {
             let mut g = t.bkey_alloc_typed::<BucketGens>()?;
-            g.k_mut().p = iter.pos();
+            g.k_mut().p = iter.pos().into();
             g
         }
     };
@@ -1365,7 +1366,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
     let fs = t.fs();
     let flags = op.flags;
     let hdr = *op.new.k();
-    let p = hdr.p;
+    let p = Bpos::from(hdr.p);
     let (dev, b) = (p.inode as u32, p.offset);
 
     // An alloc key for a bucket that doesn't exist is check_alloc_info's to

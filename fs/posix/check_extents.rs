@@ -66,10 +66,10 @@ struct ExtentEnds {
 impl ExtentEnds {
     /// Record where @k ends.
     fn at(&mut self, seen: &SnapshotsSeen, k: Bpos) -> Result<(), BchError> {
-        let n = ExtentEnd { snapshot: k.snapshot, offset: k.offset, seen: seen.try_clone()? };
+        let n = ExtentEnd { snapshot: k.snapshot(), offset: k.offset, seen: seen.try_clone()? };
 
-        match self.e.iter().position(|i| i.snapshot >= k.snapshot) {
-            Some(idx) if self.e[idx].snapshot == k.snapshot => self.e[idx] = n,
+        match self.e.iter().position(|i| i.snapshot >= k.snapshot()) {
+            Some(idx) if self.e[idx].snapshot == k.snapshot() => self.e[idx] = n,
             Some(idx) => self.e.insert(idx, n)?,
             None => self.e.push(n)?,
         }
@@ -204,7 +204,7 @@ fn overlapping_extents_found(
 
     let mut buf = Printbuf::new();
     write!(buf, "overlapping extents in ");
-    namei::inum_snapshot_to_path(t, inum, pos1.snapshot.min(pos2.p.snapshot), &mut buf)?;
+    namei::inum_snapshot_to_path(t, inum, pos1.snapshot().min(pos2.p.snapshot), &mut buf)?;
 
     let k1 = iter1.peek_max(t, end)?;
     if let Some(k1) = k1 {
@@ -240,11 +240,11 @@ fn overlapping_extents_found(
 
     let k1_whiteout = k1.is::<ExtentWhiteout>();
     let k2_whiteout = k2.is::<ExtentWhiteout>();
-    let first = if k1_whiteout || k2_whiteout { k1_whiteout } else { pos1.snapshot >= pos2.p.snapshot };
+    let first = if k1_whiteout || k2_whiteout { k1_whiteout } else { pos1.snapshot() >= pos2.p.snapshot };
 
     write!(buf, "\noverwriting {} extent", if first { "first" } else { "second" });
 
-    if !inode_fsck_err!(t, k1.k.p, extent_overlapping, "{buf}")? {
+    if !inode_fsck_err!(t, k1.k.p.into(), extent_overlapping, "{buf}")? {
         return Ok(false);
     }
 
@@ -260,11 +260,11 @@ fn overlapping_extents_found(
 
     t.commit(Some(res), CommitFlags::NO_ENOSPC)?;
 
-    if pos1.snapshot == pos2.p.snapshot {
+    if pos1.snapshot() == pos2.p.snapshot {
         // We overwrote the first extent, and did the overwrite in the same
         // snapshot:
         e1.offset = pos2.start_offset();
-    } else if pos1.snapshot > pos2.p.snapshot {
+    } else if pos1.snapshot() > pos2.p.snapshot {
         // We overwrote the first extent in pos2's snapshot:
         e1.seen.add_inorder(pos2.p.snapshot)?;
     } else {
@@ -306,7 +306,7 @@ fn check_overlapping_extents(
         fixed |= overlapping_extents_found(t, res, i, k.k.p.inode, *k.k)?;
     }
 
-    extent_ends.last_pos = k.k.p;
+    extent_ends.last_pos = k.k.p.into();
     Ok(fixed)
 }
 
@@ -381,7 +381,7 @@ fn check_extent<'t>(
         check_i_sectors(t, &mut st.w)?;
     }
 
-    st.s.update(k.k.p)?;
+    st.s.update(k.k.p.into())?;
 
     st.w.walk(t, iter, k)?;
 
@@ -397,7 +397,7 @@ fn check_extent<'t>(
     check_extent_overbig(fs, k);
     ptrs::drop_stale_ptrs(t, iter, k)?;
 
-    let p          = k.k.p;
+    let p          = Bpos::from(k.k.p);
     let size       = k.k.size as u64;
     let allocation = k.is::<Allocation>();
     let whiteout   = k.is::<Whiteout>();
@@ -405,7 +405,7 @@ fn check_extent<'t>(
     t.commit(Some(&st.res), CommitFlags::NO_ENOSPC)?;
 
     if allocation {
-        for i in st.w.visible_mut(t, &st.s, p.snapshot) {
+        for i in st.w.visible_mut(t, &st.s, p.snapshot()) {
             if !i.whiteout {
                 i.count += size;
             }

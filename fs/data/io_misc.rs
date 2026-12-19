@@ -360,7 +360,7 @@ fn finsert_take_ancestor_extent<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
     let reflink_p_may_update_opts = fs.request_incompat_feature(
         MetadataVersion::reflink_p_may_update_opts).is_ok();
 
-    let mut src_iter = BtreeIter::new(t, Btree::extents, k.k.p,
+    let mut src_iter = BtreeIter::new(t, Btree::extents, k.k.p.into(),
                                       BtreeIterFlags::INTENT |
                                       BtreeIterFlags::ALL_SNAPSHOTS |
                                       BtreeIterFlags::NOT_EXTENTS);
@@ -384,7 +384,7 @@ fn finsert_take_ancestor_extent<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
 fn finsert_ancestor_unwritten<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
-    let mut r = t.bkey_alloc_init::<Reservation>(1, k.k.p)?;
+    let mut r = t.bkey_alloc_init::<Reservation>(1, k.k.p.into())?;
     r.k_mut().size = k.k.size;
     r.v_mut().nr_replicas = k.durability_safe(t.fs()).total;
     Ok(r.into())
@@ -496,7 +496,7 @@ fn __resume_finsert(
                     }
                 }
 
-                let mut delete = t.bkey_alloc_init::<Deleted>(0, Bpos { snapshot, ..copy.k().p })?;
+                let mut delete = t.bkey_alloc_init::<Deleted>(0, Bpos::from(copy.k().p).with_snapshot(snapshot))?;
                 delete.k_mut().size = copy.k().size;
 
                 let p = &mut copy.k_mut().p;

@@ -112,5 +112,5 @@ pub fn check_stripe_refs(trans: &TransGuard<'_>) -> Result<(), BchError> {
         .for_each_commit(trans, None, CommitFlags::NO_ENOSPC, |t, _, k| check_stripe_refs_one(t, k, &mut last_flushed))?;
 
     BtreeIter::new(trans, Btree::bucket_to_stripe, POS_MIN, BtreeIterFlags::PREFETCH)
-        .for_each_commit(trans, None, CommitFlags::NO_ENOSPC, |t, _, k| check_bucket_to_stripe_ref(t, k.k.p))
+        .for_each_commit(trans, None, CommitFlags::NO_ENOSPC, |t, _, k| check_bucket_to_stripe_ref(t, k.k.p.into()))
 }

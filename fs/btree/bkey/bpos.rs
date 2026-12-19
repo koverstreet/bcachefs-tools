@@ -3,6 +3,15 @@
 //! Positions: bpos constructors, the sentinels, and stepping to the next or
 //! previous position.
 //!
+//! A position has two layouts. DiskBpos is the format's: 20 bytes, snapshot
+//! first, so that at 4 mod 8 - in a key, a node's min and max keys - its u64s
+//! are aligned. Anywhere else, rustc copies it 8/8/4 over fields laid 4/8/8,
+//! and a field read soon after can't be forwarded from the stores. Bpos is the
+//! in-memory one: three u64s, the snapshot one too - as a u32 beside padding,
+//! LLVM stores the word in halves, which the next copy's load can't forward
+//! from either. A key's position becomes a Bpos where it's read from the key,
+//! and a DiskBpos where it's put in one.
+//!
 //! BposFields is what a position is, whatever its layout: its fields, and
 //! what's done with them - stepping, comparing, printing - written once over
 //! it, so the layouts compare with each other.
@@ -10,11 +19,7 @@
 use crate::format::{Bpos, DiskBpos};
 
 pub const fn spos(inode: u64, offset: u64, snapshot: u32) -> Bpos {
-    Bpos {
-        inode,
-        offset,
-        snapshot,
-    }
+    Bpos::new(inode, offset, snapshot)
 }
 
 pub const fn pos(inode: u64, offset: u64) -> Bpos {
@@ -25,24 +30,19 @@ pub const POS_MIN: Bpos = spos(0, 0, 0);
 pub const POS_MAX: Bpos = spos(u64::MAX, u64::MAX, 0);
 pub const SPOS_MAX: Bpos = spos(u64::MAX, u64::MAX, u32::MAX);
 
-impl Bpos {
-    /// `*self = *src`, a field at a time. FIXME rustc: assigning a Bpos is a
-    /// 20 byte memcpy, lowered 8/8/4, and the fields are 4/8/8 - a field
-    /// loaded soon after can't be forwarded from the two stores it straddles,
-    /// and waits for them to commit: ~50 cycles on Zen 4, on an L1 hit.
-    #[inline(always)]
-    pub fn assign_fieldwise_fixme_rustc(&mut self, src: &Bpos) {
-        self.snapshot = src.snapshot;
-        self.offset   = src.offset;
-        self.inode    = src.inode;
-    }
-}
-
 pub trait BposFields: Copy {
     fn inode(&self) -> u64;
     fn offset(&self) -> u64;
     fn snapshot(&self) -> u32;
     fn from_fields(inode: u64, offset: u64, snapshot: u32) -> Self;
+
+    fn with_offset(self, offset: u64) -> Self {
+        Self::from_fields(self.inode(), offset, self.snapshot())
+    }
+
+    fn with_snapshot(self, snapshot: u32) -> Self {
+        Self::from_fields(self.inode(), self.offset(), snapshot)
+    }
 
     /// The next position, snapshot field first. None after SPOS_MAX: panics.
     fn successor(self) -> Self {
@@ -120,5 +120,27 @@ impl BposFields for DiskBpos {
     #[inline(always)]
     fn from_fields(inode: u64, offset: u64, snapshot: u32) -> Self {
         DiskBpos { inode, offset, snapshot }
+    }
+}
+
+impl BposFields for Bpos {
+    #[inline(always)]
+    fn inode(&self) -> u64 {
+        self.inode
+    }
+
+    #[inline(always)]
+    fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    #[inline(always)]
+    fn snapshot(&self) -> u32 {
+        Bpos::snapshot(self)
+    }
+
+    #[inline(always)]
+    fn from_fields(inode: u64, offset: u64, snapshot: u32) -> Self {
+        Bpos::new(inode, offset, snapshot)
     }
 }

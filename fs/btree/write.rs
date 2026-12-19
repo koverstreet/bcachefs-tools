@@ -345,7 +345,7 @@ fn validate_bset_for_write<H: BsetHolder + ?Sized>(fs: &Fs, b: &BtreeNode, conte
 
     let mut v = NodeValidate { fs, b, io: NodeIo::Write };
     let d = contents.data();
-    let ret = validate_bset_keys(&mut v, contents, d.min_key..=d.max_key, n)
+    let ret = validate_bset_keys(&mut v, contents, d.min_key.into()..=d.max_key.into(), n)
         .and_then(|()| validate_bset(&mut v, contents, n, b.written.get().into()));
     if ret.is_err() {
         fs.inconsistent();

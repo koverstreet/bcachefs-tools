@@ -59,7 +59,7 @@ pub fn queue(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, bad_devs: PtrBits
          * The read path queues a Rewrite of a node it retried, as it did if
          * the scrub read the node's keys first: this takes its place
          */
-        Some(p) => fs.async_btree_op_at(Blbpos { btree, level: level - 1, pos: k.k.p }, p.v().seq.get(),
+        Some(p) => fs.async_btree_op_at(Blbpos { btree, level: level - 1, pos: k.k.p.into() }, p.v().seq.get(),
                                         AsyncBtreeOp::ScrubRewrite),
         None => {
             let r = Repair { key: BtreeKeyBuf::new(btree, level, k), bad_devs, read_err };
@@ -230,7 +230,7 @@ fn scrub_extent(m: &Moving<'_>, found: &Gather<Bad, waiter::Sync>, io_opts: &IoO
     };
 
     m.trans().lockrestart_do(|t| {
-        let mut iter = BtreeNodeIter::new(t, btree, k.k.p, 0, level, BtreeIterFlags::ALL_SNAPSHOTS);
+        let mut iter = BtreeNodeIter::new(t, btree, k.k.p.into(), 0, level, BtreeIterFlags::ALL_SNAPSHOTS);
         let k2 = iter.iter().peek_slot(t)?.expect("a slot always has a key");
         assert!(k2.and_val_eq(k), "the journal's key is the btree's: journal keys are frozen");
 
@@ -475,7 +475,7 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_>, r: &Repair) -> Result<Outcom
             return Ok(Outcome::Unchanged);
         }
 
-        damage::record_key_if_inode(t, btree, stashed.k.p, id::device_bad_flush_forced_rewind)?;
+        damage::record_key_if_inode(t, btree, stashed.k.p.into(), id::device_bad_flush_forced_rewind)?;
         return t.commit(None, CommitFlags::NO_ENOSPC).map(|()| Outcome::Rewound);
     }
 
@@ -486,7 +486,7 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_>, r: &Repair) -> Result<Outcom
     let mut trimmed = t.bkey_reassemble(k)?;
     if let Some(mut e) = trimmed.reborrow().arm::<Extents>() {
         e.cut_front_in_place(fs, stashed.k.start_pos());
-        e.cut_back_in_place(stashed.k.p);
+        e.cut_back_in_place(stashed.k.p.into());
     }
 
     let bad_devs = remap_bits(fs, stashed, r.bad_devs, trimmed.as_sc());
@@ -500,7 +500,7 @@ fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_>, r: &Repair) -> Result<Outcom
 
     if let Some(e) = r.read_err.filter(|_| bad_devs == all_ptrs) {
         let err = crate::data::read::data_read_sb_err(e);
-        damage::record_key(t, btree, stashed.k.p, err)?;
+        damage::record_key(t, btree, stashed.k.p.into(), err)?;
         return t.commit(None, CommitFlags::NO_ENOSPC).map(|()| Outcome::Lost);
     }
 

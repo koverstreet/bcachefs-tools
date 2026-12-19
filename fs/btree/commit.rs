@@ -284,7 +284,7 @@ impl BtreeTrans<'_> {
                     break;
                 }
                 let a = k.arm::<Accounting>().expect("an accounting key");
-                accounting_mem::trans_commit_revert(t, mark, a.k.p, &a.v.d, flags);
+                accounting_mem::trans_commit_revert(t, mark, a.k.p.into(), &a.v.d, flags);
             }
         })
     }
@@ -338,7 +338,7 @@ impl BtreeTrans<'_> {
         let overwritten = paths.update_keys()
             .filter(|(_, k)| !k.is::<Accounting>())
             .any(|(i, k)| {
-                let at = Blbpos { btree: i.btree_id(), level: i.level().into(), pos: k.k.p };
+                let at = Blbpos { btree: i.btree_id(), level: i.level().into(), pos: k.k.p.into() };
                 journal_overlay::check_or_overwrite(jk, g, at, check)
             });
         if overwritten {
@@ -346,7 +346,7 @@ impl BtreeTrans<'_> {
         }
 
         journal_entries(t, |mut entries| entries.any(|i| entry_keys(i).any(|k| {
-            let at = Blbpos { btree: Btree(i.btree_id.into()), level: i.level.into(), pos: k.k.p };
+            let at = Blbpos { btree: Btree(i.btree_id.into()), level: i.level.into(), pos: k.k.p.into() };
             journal_overlay::check_or_overwrite(jk, g, at, check)
         })))
     }
@@ -475,7 +475,7 @@ impl BtreeTrans<'_> {
 
         self.accounting.get().iter(t, |keys| keys.with_offsets().try_for_each(|(at, k)| {
             let a = k.arm::<Accounting>().expect("an accounting key");
-            let usage = mem_add(self.fs(), Delta { p: a.k.p, d: &a.v.d }, false, mark).map_err(|err| (err, at))?;
+            let usage = mem_add(self.fs(), Delta { p: a.k.p.into(), d: &a.v.d }, false, mark).map_err(|err| (err, at))?;
             self.fs_usage_delta_add(usage);
             Ok(())
         }))

@@ -79,7 +79,7 @@ impl BtreeCachePins<'_> {
                 }
                 mem_may_pin -= b.buf_bytes() as i64;
                 if mem_may_pin <= 0 {
-                    pinned_end = Bbpos { btree: Btree(btree), pos: b.key().k.p };
+                    pinned_end = Bbpos { btree: Btree(btree), pos: b.key().k.p.into() };
                     fs.btree.cache.lock.lock().pinned_nodes_end = pinned_end;
                     return Ok(ControlFlow::Break(()));
                 }

@@ -169,8 +169,8 @@ fn inline_data_bad(fs: &Fs, key: &BtreeKeyBuf) -> u64 {
 
     let trans = crate::btree_trans!(fs);
     let (mut bad, mut seen) = (0u64, None);
-    let ret = BtreeIter::new(&trans, key.btree, min_key, BtreeIterFlags::ALL_SNAPSHOTS)
-        .for_each_max(&trans, k.k.p, |_, _, k| {
+    let ret = BtreeIter::new(&trans, key.btree, min_key.into(), BtreeIterFlags::ALL_SNAPSHOTS)
+        .for_each_max(&trans, k.k.p.into(), |_, _, k| {
             // a restart runs a key again
             if seen >= Some(k.k.p) {
                 return Ok(());

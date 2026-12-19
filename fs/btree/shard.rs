@@ -32,12 +32,12 @@ use crate::{btree_trans, message, prt};
  * pass needed.
  */
 
-fn shard_field(btree: Btree, p: Bpos) -> Option<u64> {
+fn shard_field(btree: Btree, p: impl BposFields) -> Option<u64> {
     match btree {
-        Btree::inodes => Some(p.offset),
+        Btree::inodes => Some(p.offset()),
         Btree::extents |
         Btree::dirents |
-        Btree::xattrs  => Some(p.inode),
+        Btree::xattrs  => Some(p.inode()),
         _ => None,
     }
 }
@@ -125,7 +125,7 @@ impl BtreeNode {
         }
 
         let data = contents.data();
-        let p = shard_pivot_below(fs, self.c.btree(), data.max_key);
+        let p = shard_pivot_below(fs, self.c.btree(), data.max_key.into());
         if p > data.min_key { p } else { POS_MIN }
     }
 }

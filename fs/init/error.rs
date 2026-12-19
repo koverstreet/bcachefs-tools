@@ -770,12 +770,12 @@ pub fn fsck_damaged(fs: &Fs, pos: Bpos, err: SbErrorId) {
     let paths = &mut st.damaged_paths;
 
     // damage to one inode arrives in runs: from the last entry back
-    if let Some(i) = paths.iter().rposition(|p| p.inum == inum && p.snapshot == pos.snapshot) {
+    if let Some(i) = paths.iter().rposition(|p| p.inum == inum && p.snapshot == pos.snapshot()) {
         paths[i].add_err(err);
         return;
     }
 
-    let p = FsckDamagedPath { inum, snapshot: pos.snapshot, errors: [err].into_iter().collect() };
+    let p = FsckDamagedPath { inum, snapshot: pos.snapshot(), errors: [err].into_iter().collect() };
     if paths.len() >= DAMAGED_PATHS_MAX || paths.push(p).is_err() {
         st.damaged_paths_alloc_err = true;
     }
@@ -865,8 +865,8 @@ pub fn inum_offset_err_msg(t: &TransAttempt<'_>, out: &mut Printbuf, subvol: u32
 {
     let ret = if subvol != 0 {
         inum_to_path(t, SubvolInum { subvol: subvol.into(), inum: pos.inode }, out)
-    } else if pos.snapshot != 0 {
-        inum_snapshot_to_path(t, pos.inode, pos.snapshot, out)
+    } else if pos.snapshot() != 0 {
+        inum_snapshot_to_path(t, pos.inode, pos.snapshot(), out)
     } else {
         Ok(())
     };
@@ -874,7 +874,7 @@ pub fn inum_offset_err_msg(t: &TransAttempt<'_>, out: &mut Printbuf, subvol: u32
         return ret;
     }
 
-    if subvol == 0 && pos.snapshot == 0 {
+    if subvol == 0 && pos.snapshot() == 0 {
         write!(out, "inum {}", { pos.inode });
     } else if ret.is_err() {
         write!(out, "inum {subvol}:{}", { pos.inode });

@@ -369,7 +369,7 @@ impl<'f> LockedWritePoint<'f> {
     pub fn unwritten_extent(mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, pos: Bpos, sectors: u32,
                             ptrs: &mut OpenBuckets) -> u32 {
         let sectors = sectors.min(self.sectors_free());
-        k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos, ..Bkey::new() };
+        k.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), ..Bkey::new() };
         k.k.resize(sectors);
 
         self.open_buckets_get(ptrs);

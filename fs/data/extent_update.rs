@@ -94,16 +94,17 @@ impl<'t> TransAttempt<'t> {
     /// own, which the caller's counted: whether the count's full.
     fn count_iters_for_insert(&self, k: BkeySC<'_>, offset: u64, n: &mut Count) -> Result<bool, BchError> {
 
-        n.stop_at(k.k.p);
+        let end = Bpos::from(k.k.p);
+        n.stop_at(end);
 
         match k.k.key_type() {
             BkeyType::extent | BkeyType::reflink_v => {
                 n.nr += nr_alloc_ptrs(self.fs(), k);
-                n.stop_at(k.k.p);
+                n.stop_at(end);
             }
             BkeyType::reflink_p => {
                 let idx = k.arm::<ReflinkP>().expect("a reflink_p").v().idx();
-                let sectors = n.end.min(k.k.p).offset - k.k.start_offset();
+                let sectors = n.end.min(end).offset - k.k.start_offset();
                 let mut iter = BtreeIter::new(self, Btree::reflink, pos(0, idx + offset),
                                               BtreeIterFlags::SLOTS);
 
@@ -134,7 +135,7 @@ impl<'t> TransAttempt<'t> {
     {
         let fs = self.fs();
         let ins = insert.k();
-        let mut n = Count { nr: 0, end: ins.p };
+        let mut n = Count { nr: 0, end: ins.p.into() };
         let mut whiteout_type = None;
 
         let mut copy = iter.copy();
@@ -158,7 +159,7 @@ impl<'t> TransAttempt<'t> {
                     }
                 } else if k.k.key_type() != whiteout_type {
                     n.nr += 1;
-                    if n.stop_at(k.k.p) {
+                    if n.stop_at(k.k.p.into()) {
                         break;
                     }
                 }
@@ -259,7 +260,7 @@ impl<'t> TransAttempt<'t> {
         let mut iter = extent_iter.copy();
         iter.set_flags(BtreeIterFlags::TRIM);
 
-        while let Some(old) = iter.peek_max_type(self, new_k.p, BtreeIterFlags::SLOTS)? {
+        while let Some(old) = iter.peek_max_type(self, new_k.p.into(), BtreeIterFlags::SLOTS)? {
             let sectors = i64::from(old.k.size);
 
             let old_d = old.durability_safe(fs);
@@ -306,7 +307,7 @@ impl<'t> TransAttempt<'t> {
     #[cold]
     fn bi_sectors_underflow(&self, inode: Bpos, bi_sectors: i64, i_sectors_delta: &mut i64) {
         let fs = self.fs();
-        let (inum, snapshot) = (inode.offset, inode.snapshot);
+        let (inum, snapshot) = (inode.offset, inode.snapshot());
 
         let mut msg = fs.log().msg();
         prt!(&mut *msg, "inode {inum} snapshot {snapshot} i_sectors underflow: {} + {} < 0",
@@ -400,7 +401,7 @@ impl<'t> TransAttempt<'t> {
             if i_sectors_delta != 0 {
                 let bi_sectors = inode.v().bi_sectors.get() as i64;
                 if unlikely(bi_sectors + i_sectors_delta < 0) {
-                    self.bi_sectors_underflow(inode.k.p, bi_sectors, &mut i_sectors_delta);
+                    self.bi_sectors_underflow(inode.k.p.into(), bi_sectors, &mut i_sectors_delta);
                 }
 
                 inode.v_mut().bi_sectors = ((bi_sectors + i_sectors_delta) as u64).into();
@@ -445,13 +446,13 @@ impl<'t> TransAttempt<'t> {
          */
         iter.traverse_at_pos(self)?;
 
-        let mut next_pos = k.k().p;
+        let mut next_pos = Bpos::from(k.k().p);
 
         self.extent_trim_atomic(iter, &mut k.reborrow().arm::<Extents>()
                                 .expect("an update of a key an extents btree can't hold"))?;
 
         if next_pos != k.k().p {
-            next_pos = k.k().p;
+            next_pos = k.k().p.into();
             /* trim split us: only the actually-last commit gets the flush */
             flush = None;
         }
