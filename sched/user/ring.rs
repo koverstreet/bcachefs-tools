@@ -7,7 +7,9 @@
 //! nothing holds a spinlock, as it would there; or in ring_submit() if the
 //! ring's completions are full, as a bio can complete inside the kernel's
 //! submit_bio(). A thread with no ring sleeps on its task state alone, and a
-//! thread drains its ring before it exits.
+//! thread drains its ring before it exits. A thread-local's destructor at
+//! exit can run after the ring's - percpu's slot, on a contended lock - and
+//! sleeps as a thread with no ring.
 //!
 //! An entry's user_data is a RingIo, embedded in what the IO is for, saying
 //! what its completion calls - outside the ring's borrow, as that may submit
@@ -69,6 +71,10 @@ pub fn ring_supported() -> bool {
     })
 }
 
+fn with_ring<T>(f: impl FnOnce(&mut Ring) -> T) -> Option<T> {
+    RING.try_with(|r| r.borrow_mut().as_mut().map(f)).ok().flatten()
+}
+
 fn retryable(e: &std::io::Error) -> bool {
     use rustix::io::Errno;
     [Errno::INTR, Errno::AGAIN, Errno::BUSY, Errno::TIME].iter().any(|&r| e.raw_os_error() == Some(r.raw_os_error()))
@@ -88,8 +94,7 @@ pub(super) fn reap() {
     loop {
         let mut done = [(0u64, 0i32); 32];
         let mut nr = 0;
-        let reaped = RING.with_borrow_mut(|r| {
-            let Some(r) = r else { return false };
+        let reaped = with_ring(|r| {
             let mut reaped = false;
             for cqe in r.uring.completion().take(done.len()) {
                 reaped = true;
@@ -105,7 +110,7 @@ pub(super) fn reap() {
                 }
             }
             reaped
-        });
+        }) == Some(true);
         for &(io, ret) in &done[..nr] {
             let io = unsafe { NonNull::new_unchecked(io as *mut RingIo) };
             unsafe { (io.as_ref().0.expect("a RingIo's done()"))(io, ret) };
@@ -147,8 +152,7 @@ pub unsafe fn ring_submit(sqes: &[squeue::Entry]) {
 }
 
 pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bool {
-    let had = RING.with_borrow_mut(|r| {
-        let Some(r) = r else { return false };
+    let had = with_ring(|r| {
         if !r.state_wait_queued {
             let wait = opcode::FutexWait::new(s.as_ptr(), v.into(), FUTEX_BITSET_MATCH_ANY,
                                               FUTEX2_SIZE_U32 | FUTEX2_PRIVATE)
@@ -158,8 +162,7 @@ pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bo
             r.state_wait_queued = true;
         }
         enter(r, 1, timeout);
-        true
-    });
+    }).is_some();
     if had {
         reap();
     }
@@ -167,10 +170,10 @@ pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bo
 }
 
 pub fn ring_drain() {
-    while RING.with_borrow(|r| r.as_ref().is_some_and(|r| r.in_flight != 0)) {
-        RING.with_borrow(|r| enter(r.as_ref().expect("checked"), 1, None));
+    while with_ring(|r| r.in_flight != 0) == Some(true) {
+        with_ring(|r| enter(r, 1, None));
         reap();
     }
-    RING.set(None);
+    let _ = RING.try_with(|r| r.take());
 }
 
