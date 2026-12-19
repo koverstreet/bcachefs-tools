@@ -97,6 +97,7 @@ fn executors() -> &'static [Executor] {
                 .expect("spawning an executor thread");
             is_online.recv().expect("an executor coming online");
         }
+        super::rcu::start_driver(&all[0]);
         all
     })
 }

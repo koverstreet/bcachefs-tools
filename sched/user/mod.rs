@@ -144,15 +144,16 @@ static COROUTINE_PIDS: AtomicI32 = AtomicI32::new(1 << 22);
 pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void)
     -> Option<NonNull<task_struct>>
 {
-    kthread_create_stack(name, thread_fn, data, STACK_SIZE)
+    kthread_create_on(executor::pick(), name, thread_fn, data, STACK_SIZE)
 }
 
-fn kthread_create_stack(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
-                        stack_size: usize) -> Option<NonNull<task_struct>> {
+pub(super) fn kthread_create_on(executor: *const Executor, name: &CStr,
+                                thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
+                                stack_size: usize) -> Option<NonNull<task_struct>> {
     let stack = DefaultStack::new(stack_size).ok()?;
 
     let mut t = task_struct {
-        executor: executor::pick(),
+        executor,
         pid:      COROUTINE_PIDS.fetch_add(1, Relaxed),
         ..task_struct::new(TASK_UNINTERRUPTIBLE)
     };
@@ -224,7 +225,7 @@ pub fn run_in_kthread<F: FnOnce() -> R + Send, R: Send>(name: &CStr, f: F) -> R 
     }
 
     let mut r = Run { f: Some(f), ret: None };
-    let t = kthread_create_stack(name, run::<F, R>, (&raw mut r).cast(), THREAD_STACK_SIZE)
+    let t = kthread_create_on(executor::pick(), name, run::<F, R>, (&raw mut r).cast(), THREAD_STACK_SIZE)
         .expect("error creating a kthread")
         .as_ptr();
     unsafe {

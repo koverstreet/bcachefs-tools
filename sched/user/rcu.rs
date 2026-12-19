@@ -21,17 +21,18 @@
 //!
 //! gp_seq is two a grace period, odd while one runs, as the kernel's rcu_seq;
 //! a cookie is the gp_seq a grace period that starts after it's taken ends at.
-//! One thread runs them, while anything wants one: a waiter, a poll, or a
+//! One kthread runs them, while anything wants one: a waiter, a poll, or a
 //! callback. call_rcu() pushes a callback on a list, lock-free - from any
 //! context - and a grace period takes the list as it starts, and runs it as
 //! it ends.
 
-use super::executor;
+use super::executor::{self, Executor, STACK_SIZE};
+use super::task_struct;
 use crate::{futex_wait, futex_wake, Sleep};
 use core::cell::Cell;
+use core::ffi::{c_int, c_void};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release, SeqCst}};
-use std::sync::Once;
 
 #[repr(C)]
 #[allow(non_camel_case_types)]
@@ -92,19 +93,25 @@ static RAN:     AtomicU64 = AtomicU64::new(0);
 static CBS_RAN: AtomicU32 = AtomicU32::new(0);
 
 static KICKS:   AtomicU32 = AtomicU32::new(0);
-static DRIVER:  Once = Once::new();
+static DRIVER:  AtomicPtr<task_struct> = AtomicPtr::new(null_mut());
 
 fn seq_done(s: u64, target: u64) -> bool {
     s.wrapping_sub(target) as i64 >= 0
 }
 
+fn in_driver() -> bool {
+    ptr::eq(super::current(), DRIVER.load(Relaxed))
+}
+
+pub(super) fn start_driver(e: &'static Executor) {
+    let t = super::kthread_create_on(e, c"rcu_gp", driver, null_mut(), STACK_SIZE)
+        .expect("creating the RCU grace period kthread")
+        .as_ptr();
+    DRIVER.store(t, Relaxed);
+    unsafe { super::wake_up_process(t) };
+}
+
 fn kick() {
-    DRIVER.call_once(|| {
-        std::thread::Builder::new()
-            .name("rcu_gp".into())
-            .spawn(driver)
-            .expect("spawning the RCU grace period thread");
-    });
     KICKS.fetch_add(1, Release);
     futex_wake(&raw const KICKS, 1);
 }
@@ -132,7 +139,6 @@ thread_local! {
     static READER:    Cell<*const Reader> = const { Cell::new(ptr::null()) };
     static NESTING:   Cell<u32> = const { Cell::new(0) };
     static RELEASE:   ReaderRelease = const { ReaderRelease };
-    static IN_DRIVER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn readers() -> impl Iterator<Item = &'static Reader> {
@@ -207,7 +213,7 @@ pub fn poll_state_synchronize_rcu(c: u64) -> bool {
 }
 
 pub fn synchronize_rcu() {
-    assert!(!IN_DRIVER.get(), "synchronize_rcu() from an RCU callback: it would wait on itself");
+    assert!(!in_driver(), "synchronize_rcu() from an RCU callback: it would wait on itself");
     let c = start_poll_synchronize_rcu();
     loop {
         let seen = GP_DONE.load(Acquire);
@@ -235,7 +241,7 @@ pub unsafe fn call_rcu(head: *mut rcu_head, func: unsafe extern "C" fn(*mut rcu_
 }
 
 pub fn rcu_barrier() {
-    assert!(!IN_DRIVER.get(), "rcu_barrier() from an RCU callback: it would wait on itself");
+    assert!(!in_driver(), "rcu_barrier() from an RCU callback: it would wait on itself");
     let queued = QUEUED.load(Acquire);
     loop {
         let seen = CBS_RAN.load(Acquire);
@@ -300,8 +306,7 @@ fn run(mut head: *mut rcu_head) {
     }
 }
 
-fn driver() {
-    IN_DRIVER.set(true);
+unsafe extern "C" fn driver(_: *mut c_void) -> c_int {
     loop {
         let seen = KICKS.load(Acquire);
         let cbs = PENDING.swap(null_mut(), Acquire);
