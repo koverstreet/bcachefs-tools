@@ -39,7 +39,7 @@ use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const TASK_RUNNING:         u32 = 0;
 pub const TASK_INTERRUPTIBLE:   u32 = 1;
@@ -400,27 +400,22 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
         return (expire.wrapping_sub(jiffies()) as c_long).max(0);
     }
 
-    let ns = (timeout as u64).saturating_mul(NSEC_PER_JIFFY);
-    let Some(deadline) = Instant::now().checked_add(Duration::from_nanos(ns)) else {
-        schedule();
-        return timeout;
-    };
-
     let s = state(t);
 
-    /* schedule(), till @deadline: run out, it's woken as the kernel's timer would wake it */
+    /* schedule(), till @expire: run out, it's woken as the kernel's timer would wake it */
     loop {
         let v = s.load(Acquire);
         if v == TASK_RUNNING {
             break;
         }
 
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let left = expire.wrapping_sub(jiffies()) as isize;
+        if left <= 0 {
             s.store(TASK_RUNNING, Relaxed);
             break;
         }
 
+        let left = Duration::from_nanos((left as u64).saturating_mul(NSEC_PER_JIFFY));
         if !ring_sleep(s, v, Some(left)) {
             let to = futex::Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
             let _ = futex::wait(s, futex::Flags::PRIVATE, v, Some(&to));
