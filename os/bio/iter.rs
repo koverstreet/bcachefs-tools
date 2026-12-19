@@ -43,7 +43,7 @@ pub(crate) fn nth_page(page: *mut c::page, n: usize) -> *mut c::page {
 pub(super) unsafe fn page_address(page: NonNull<c::page>) -> NonNull<u8> {
     // SAFETY: the caller's
     #[cfg(kernel)]
-    return NonNull::new(unsafe { c::rust_page_address(page.as_ptr()) }.cast())
+    return NonNull::new(unsafe { crate::os::kernel::page_address(page.as_ptr()) })
         .expect("a lowmem page's address");
     #[cfg(not(kernel))]
     return page.cast();

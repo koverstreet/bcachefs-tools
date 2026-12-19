@@ -290,6 +290,8 @@ const ALLOWLIST_VAR: &[&str] = &["nop_posix_acl_access", "nop_posix_acl_default"
                                  // os/linux_kernel/simd.rs's: what g2p's kernels need
                                  "X86_FEATURE_SSSE3", "X86_FEATURE_AVX2", "X86_FEATURE_AVX512F",
                                  "X86_FEATURE_AVX512BW", "X86_FEATURE_GFNI",
+                                 // os/linux_kernel/kernel.rs's page_address(), on x86-64
+                                 "page_offset_base", "vmemmap_base",
                                  "PERCPU_REF_INIT_DEAD", "TRACE_EVENT_FL_TRACEPOINT", "FILTER_OTHER",
                                  "LZ4HC_MEM_COMPRESS", "LZ4HC_MIN_CLEVEL",
                                  "MAX_WBITS", "DEF_MEM_LEVEL", "Z_OK", "Z_STREAM_END", "Z_FINISH",

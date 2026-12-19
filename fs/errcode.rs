@@ -849,6 +849,8 @@ xmacro! {
         (EACCES, EACCES_subvol_to_path, 856),
         (EINVAL, EINVAL_journal_rewind_no_target, 857),
         (ENOMEM, ENOMEM_symlink_buf, 858),
+        (ENOMEM, ENOMEM_page_address_check, 859),
+        (EINVAL, EINVAL_page_address_mismatch, 860),
     }
 }
 

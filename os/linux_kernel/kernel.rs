@@ -20,6 +20,45 @@ pub const FSLABEL_MAX: usize = c::FSLABEL_MAX as usize;
 /// sprint_symbol()'s buffer.
 pub const KSYM_SYMBOL_LEN: usize = c::KSYM_SYMBOL_LEN as usize;
 
+/// page_address() of a lowmem page: on x86-64, page_to_virt()'s arithmetic.
+///
+/// # Safety
+/// @page is a page, not highmem.
+#[inline]
+pub unsafe fn page_address(page: *mut c::page) -> *mut u8 {
+    #[cfg(all(target_arch = "x86_64", CONFIG_SPARSEMEM_VMEMMAP,
+              any(linux_ge = "6.16", CONFIG_DYNAMIC_MEMORY_LAYOUT)))]
+    return {
+        let (direct_map, vmemmap) = unsafe { (c::page_offset_base, c::vmemmap_base) };
+        let pfn = (page.addr() - vmemmap as usize) / size_of::<c::page>();
+        core::ptr::with_exposed_provenance_mut(direct_map as usize + pfn * PAGE_SIZE)
+    };
+    #[cfg(not(all(target_arch = "x86_64", CONFIG_SPARSEMEM_VMEMMAP,
+                  any(linux_ge = "6.16", CONFIG_DYNAMIC_MEMORY_LAYOUT))))]
+    return unsafe { c::rust_page_address(page) }.cast();
+}
+
+/// page_address()'s arithmetic against the kernel's own, on a page, at load:
+/// a kernel whose layout it gets wrong refuses the module, rather than have
+/// every bio page misaddressed.
+pub fn page_address_check() -> Result<(), crate::errcode::BchError> {
+    #[cfg(all(target_arch = "x86_64", CONFIG_SPARSEMEM_VMEMMAP,
+              any(linux_ge = "6.16", CONFIG_DYNAMIC_MEMORY_LAYOUT)))]
+    {
+        use crate::errcode::Errcode;
+
+        let page = kernel::page::Page::alloc_page(kernel::alloc::flags::GFP_KERNEL)
+            .map_err(|_| Errcode::ENOMEM_page_address_check)?;
+        let p = page.as_ptr();
+        let (ours, theirs) = unsafe { (page_address(p), c::rust_page_address(p).cast::<u8>()) };
+        if ours != theirs {
+            kernel::pr_err!("bcachefs: page_address() computes {ours:p} for a page the kernel has at {theirs:p}: not loading\n");
+            return Err(Errcode::EINVAL_page_address_mismatch.into());
+        }
+    }
+    Ok(())
+}
+
 /// The kernel panicked, with @msg: panic().
 pub fn panic(msg: &core::ffi::CStr) -> ! {
     unsafe { c::panic(c"%s".as_ptr().cast(), msg.as_ptr()) }
