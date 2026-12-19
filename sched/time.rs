@@ -5,10 +5,11 @@
 //! clocks don't compare, subtract or add; a span goes to core's Duration, or
 //! to units, explicitly.
 //!
-//! A clock counts u64 ticks, TICKS_PER_SEC a second, from a start of its own,
-//! and never wraps: the kernel's Coarse is jiffies_64. A span made from units
-//! rounds up to whole ticks, so a timeout is never short; read out in units,
-//! it rounds down. An instant minus a later one is zero, as std's.
+//! A clock counts u64 ticks, TICKS_PER_SEC a second, from a start of its own
+//! - an EpochClock's is the Unix epoch, Instant::UNIX_EPOCH - and never wraps:
+//! the kernel's Coarse is jiffies_64. A span made from units rounds up to
+//! whole ticks, so a timeout is never short; read out in units, it rounds
+//! down. An instant minus a later one is zero, as std's.
 //!
 //! Both are Plain - a u64 of ticks - so a lock publishes one, or a Volatile
 //! holds it, as any word. AtomicInstant is for several writers: an
@@ -33,6 +34,8 @@ pub trait Clock: Copy + Ord + Hash + Debug + 'static {
 
     fn read() -> u64;
 }
+
+pub trait EpochClock: Clock {}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Zeroable)]
 pub struct Coarse;
@@ -90,6 +93,10 @@ impl<C: Clock> Instant<C> {
             None        => None,
         }
     }
+}
+
+impl<C: EpochClock> Instant<C> {
+    pub const UNIX_EPOCH: Self = Instant { ticks: 0, _c: PhantomData };
 }
 
 impl<C: Clock> Sub for Instant<C> {
@@ -154,6 +161,10 @@ impl<C: Clock> Duration<C> {
 
     pub const fn as_nanos(self) -> u64 {
         rescale(self.ticks, C::TICKS_PER_SEC, NANOS, false)
+    }
+
+    pub const fn subsec_nanos(self) -> u32 {
+        (self.as_nanos() % NANOS) as u32
     }
 
     pub const fn is_zero(self) -> bool {

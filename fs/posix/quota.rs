@@ -259,7 +259,7 @@ mod vfs {
     use crate::locking::{ExclusiveGuard, Guard as _};
     use crate::sb::io::SbResize;
     use crate::util::ffi::c_char;
-    use crate::os::kernel::ktime_get_real_seconds;
+    use crate::os::time::UNIX_EPOCH;
     use crate::os::quota::{Kqid as _, QuotactlOps, QuotactlVTable};
     use crate::types::CStatic;
     use crate::data_structures::array_vec::ArrayVec;
@@ -479,7 +479,7 @@ mod vfs {
             }
 
             if over(qc.softlimit, n) {
-                let now = ktime_get_real_seconds();
+                let now = UNIX_EPOCH.elapsed().as_secs() as i64;
 
                 if qc.timer == 0 {
                     qc.timer = now + q.limits[counter].timelimit.load(Ordering::Relaxed) as i64;

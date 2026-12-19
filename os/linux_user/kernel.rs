@@ -5,7 +5,6 @@ mod common;
 pub use bcachefs_shim::sync::SetOnce;
 pub use common::*;
 
-use rustix::time::{clock_gettime, ClockId};
 use crate::os::time::Duration;
 use crate::util::sleep::{sleep_until, Sleep};
 
@@ -75,17 +74,6 @@ pub fn capable(_cap: Capability) -> bool {
 /// Nothing signals a thread here.
 pub fn fatal_signal_pending() -> bool {
     false
-}
-
-/// Wall-clock time, in seconds: ktime_get_real_seconds().
-pub fn ktime_get_real_seconds() -> i64 {
-    clock_gettime(ClockId::Realtime).tv_sec
-}
-
-/// The wall clock, at the coarse clock's granularity: ktime_get_coarse_real_ts64().
-pub fn ktime_get_coarse_real_ts64() -> crate::c::timespec64 {
-    let ts = clock_gettime(ClockId::RealtimeCoarse);
-    crate::c::timespec64 { tv_sec: ts.tv_sec, tv_nsec: ts.tv_nsec as _ }
 }
 
 /// A number identifying this kthread while it lives - its Thread, as the

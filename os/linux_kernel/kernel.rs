@@ -132,18 +132,6 @@ pub fn fatal_signal_pending() -> bool {
     unsafe { c::bch2_fatal_signal_pending() }
 }
 
-/// Wall-clock time, in seconds: ktime_get_real_seconds().
-pub fn ktime_get_real_seconds() -> i64 {
-    unsafe { c::ktime_get_real_seconds() as i64 }
-}
-
-/// The wall clock, at the coarse clock's granularity: ktime_get_coarse_real_ts64().
-pub fn ktime_get_coarse_real_ts64() -> c::timespec64 {
-    let mut now: c::timespec64 = pin_init::Zeroable::zeroed();
-    unsafe { c::ktime_get_coarse_real_ts64(&mut now) };
-    now
-}
-
 pub struct Comm([u8; c::TASK_COMM_LEN as usize]);
 
 impl Comm {

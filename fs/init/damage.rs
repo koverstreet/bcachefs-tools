@@ -39,7 +39,7 @@ use crate::errcode::BchError;
 use crate::format::{BKEY_VAL_U64s_MAX, BkeyType, Bpos, Btree};
 use crate::fs::Fs;
 use crate::init::{damage_format::Damage, error::{fsck_damaged, id, BkeyValidate}};
-use crate::os::kernel::ktime_get_real_seconds;
+use crate::os::time::UNIX_EPOCH;
 use crate::posix::inode;
 use crate::sb::errors::{merge, prt_error_nr, ErrorEntry, SbErrorEntryCpu, SbErrorId};
 use crate::sb::errors_format::SbFieldErrorEntryV2 as Entry;
@@ -159,7 +159,7 @@ pub fn record(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId) -> Result<(), Bch
         return Ok(());
     }
 
-    let now = ktime_get_real_seconds() as u64;
+    let now = UNIX_EPOCH.elapsed().as_secs();
     let mut n = t.bkey_alloc_init::<Damage>(nr * ENTRY / size_of::<u64>(), at)?;
     let dst = &mut n.v_mut().entries;
     if found {

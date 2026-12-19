@@ -29,9 +29,8 @@ use crate::os::file::File;
 use crate::os::folio::FsMapping;
 use super::file::InodeFile;
 use crate::util::gather::Gather;
-use crate::os::kernel::{current_id, ktime_get_coarse_real_ts64, MAX_FILE_SIZE, PAGE_BYTES, PAGE_SECTORS,
-                        PAGE_SECTORS_SHIFT};
-use crate::os::time::{Instant, Monotonic};
+use crate::os::kernel::{current_id, MAX_FILE_SIZE, PAGE_BYTES, PAGE_SECTORS, PAGE_SECTORS_SHIFT};
+use crate::os::time::{timespec, Instant, Monotonic};
 use crate::util::refcount::TryRefcount;
 use crate::util::rcu::read_lock;
 use crate::util::sleep::Sleep;
@@ -292,7 +291,7 @@ impl InodeInfo {
          * do not need to update the cmtimes.
          */
         if new_size != v.size() {
-            let now = ktime_get_coarse_real_ts64();
+            let now = timespec(Instant::now());
             attr.mtime.get_or_insert(now);
             attr.ctime.get_or_insert(now);
         }

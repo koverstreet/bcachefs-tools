@@ -48,6 +48,7 @@ use crate::util::refcount::{PercpuRef, RefGuard, WaitableRef, AtomicRef};
 use crate::util::ffi::c_char;
 use crate::os::kernel::{AtomicThreadId, READ};
 use crate::os::sched;
+use crate::os::time::{timespec, Instant};
 use crate::os::kobject::{into_ref, GroupList, KobjOwner, Kobject};
 use crate::os::module::ModuleRef;
 use crate::util::log::{Log, LogLevel};
@@ -765,7 +766,7 @@ impl Fs {
 
     /// In the filesystem's time units.
     pub fn current_time(&self) -> u64 {
-        self.timespec_to_time(crate::os::kernel::ktime_get_coarse_real_ts64()) as u64
+        self.timespec_to_time(timespec(Instant::now())) as u64
     }
 
     pub fn set_loglevel(&self, level: u32) {

@@ -213,7 +213,8 @@ use crate::locking::Guard as _;
 use crate::opts::{OPTS, OptShowFlags, OptsGiven};
 use crate::os::bio::{buf_nr_bvecs, Bio, BioBox, BioOwner, BioSubmit};
 use crate::os::blkdev::{logical_block_size, open_by_path, BdevFile, BlockDevice};
-use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
+use crate::os::kernel::{NSEC_PER_SEC, READ, WRITE};
+use crate::os::time::UNIX_EPOCH;
 use crate::sb::clean::{fs_mark_clean, fs_mark_dirty};
 use crate::sb::counters_format::SbFieldCounters;
 use crate::sb::downgrade::set_upgrade_incompat;
@@ -2192,7 +2193,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
     }
 
     let s = sb.sb_mut();
-    s.write_time = Le64::new(ktime_get_real_seconds() as u64);
+    s.write_time = Le64::new(UNIX_EPOCH.elapsed().as_secs());
     if fs.flags.get(FsFlag::error) {
         s.set_has_errors(true);
     }

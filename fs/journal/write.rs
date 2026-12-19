@@ -39,8 +39,8 @@ use crate::journal::reclaim::JournalSpaceFrom::journal_space_discarded;
 use crate::journal::validate::jset_validate;
 use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
 use crate::os::bio::{BioHead, BioRange, MappedPages};
-use crate::os::kernel::{ktime_get_real_seconds, unlikely, WRITE};
-use crate::os::time::{Duration, Instant};
+use crate::os::kernel::{unlikely, WRITE};
+use crate::os::time::{Duration, Instant, UNIX_EPOCH};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
 use crate::sb::{members::{DevIoRef, DevWriteRefKind}, members_format::MEMBERS_MAX};
@@ -1107,7 +1107,7 @@ fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) 
         btree_roots_to_journal_entries(fs, ew, btree_roots_have).expect("root_journal_res's room");
 
         let mut d = JsetEntryDatetime::default();
-        d.seconds.set(ktime_get_real_seconds() as u64);
+        d.seconds.set(UNIX_EPOCH.elapsed().as_secs());
         ew.push_entry(0, 0, d).expect("super_entries_journal_res's room");
 
         super_entries_add_common(fs, ew).expect("super_entries_journal_res's room");

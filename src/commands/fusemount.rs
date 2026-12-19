@@ -100,7 +100,7 @@ use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::os::kthread::KthreadRef;
 use bcachefs_kernel::os::sched::{ring_poll, ring_supported};
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
-use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
+use bcachefs_kernel::os::time::{timespec, Instant};
 use bcachefs_kernel::util::alloc::Flags;
 use bcachefs_kernel::util::ioctl::{_IOR, _IOW};
 use bcachefs_kernel::util::vstructs::{plain_bytes, read_plain};
@@ -827,7 +827,7 @@ impl Filesystem for BcachefsFs {
         }));
 
         let fs = self.fs();
-        let now = ktime_get_coarse_real_ts64();
+        let now = timespec(Instant::now());
         let time = |t: TimeOrNow| match t {
             TimeOrNow::Now             => now,
             TimeOrNow::SpecificTime(t) => systime_to_ts(t),

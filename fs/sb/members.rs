@@ -58,8 +58,8 @@ use crate::init::error::{count_fsck_err, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
-use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
-use crate::os::time::{Coarse, Duration, Instant, Local};
+use crate::os::kernel::{READ, WRITE};
+use crate::os::time::{Coarse, Duration, Instant, Local, UNIX_EPOCH};
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
@@ -71,7 +71,7 @@ use crate::util::projections::TearSafe;
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
 use crate::util::vstructs::{InPlace, Unvalidated, Validated};
-use crate::util::{Bytes, DateTime, HumanReadable, Nsecs, Printbuf, Sectors, ToText};
+use crate::util::{Bytes, DateTime, HumanReadable, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, percpu_field, prt,
     recovery_pass, sb_err_on};
 use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, VolatileValue};
@@ -1304,8 +1304,8 @@ impl Dev {
         write!(out, "IO errors since filesystem creation\n");
         errors.to_text(&mut out.indent(2));
 
-        let since = (ktime_get_real_seconds() as u64).wrapping_sub(m.errors_reset_time.get());
-        prt!(out, "IO errors since {} ago\n", Nsecs(since.wrapping_mul(NSEC_PER_SEC)));
+        let reset = UNIX_EPOCH + Duration::from_secs(m.errors_reset_time.get());
+        prt!(out, "IO errors since {} ago\n", reset.elapsed());
         since_reset.to_text(&mut out.indent(2));
 
         if m.flush_errors.get() != 0 {
@@ -1321,7 +1321,7 @@ impl Dev {
         for (ty, e) in self.errors.iter() {
             m.errors_at_reset[ty] = (e.load(Relaxed) as u64).into();
         }
-        m.errors_reset_time = (ktime_get_real_seconds() as u64).into();
+        m.errors_reset_time = UNIX_EPOCH.elapsed().as_secs().into();
 
         fs.write_super(&mut sb);
     }

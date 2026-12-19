@@ -7,7 +7,7 @@
 use crate::format::{ErrorAction, MetadataVersion, VersionUpgradeOpt as Upgrade};
 use crate::fs::{Fs, FsFlag as Flag, SbLockGuard};
 use crate::init::passes::RecoveryPass;
-use crate::os::kernel::ktime_get_real_seconds;
+use crate::os::time::UNIX_EPOCH;
 use crate::prt;
 use crate::sb::downgrade::{ext, sb_set_downgrade, sb_set_upgrade};
 use crate::sb::errors::SbErrorId;
@@ -89,7 +89,7 @@ fn check_version_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, out: &mut Printbuf) 
 pub fn prep_for_start(fs: &Fs, out: &mut Printbuf) {
     let mut sb = fs.sb_lock();
 
-    let now = Le64::new(ktime_get_real_seconds() as u64);
+    let now = Le64::new(UNIX_EPOCH.elapsed().as_secs());
     {
         let rcu = read_lock();
         for ca in fs.online_devs_rcu(&rcu) {

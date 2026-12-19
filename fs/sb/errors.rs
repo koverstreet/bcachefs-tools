@@ -20,7 +20,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Sb, SbFieldType};
 use crate::fs::{Fs, SbLockGuard};
-use crate::os::kernel::ktime_get_real_seconds;
+use crate::os::time::UNIX_EPOCH;
 use crate::sb::errors_format::{SbFieldErrorEntry, SbFieldErrorEntryV2, SbFieldErrors,
     SbFieldErrorsV2};
 pub use crate::sb::errors_format::{FsckFlags, SbErrorId};
@@ -374,7 +374,7 @@ impl Fs {
     /// Count @err, as having happened now. With no memory for a new entry,
     /// it isn't counted.
     pub fn sb_error_count(&self, err: SbErrorId) {
-        let now = ktime_get_real_seconds() as u64;
+        let now = UNIX_EPOCH.elapsed().as_secs();
         let mut counts = self.errors.counts.lock();
 
         match counts.binary_search_by_key(&err, |e| e.id()) {

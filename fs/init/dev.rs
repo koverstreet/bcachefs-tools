@@ -246,12 +246,12 @@ use crate::opts::OptsGiven;
 use crate::os::bio::{Bio, BioBox, BioSet, BioSubmit, IO_ALIGN};
 use crate::os::blkdev::{self, BdevFile, BlockDevice};
 use crate::os::file::read_file;
-use crate::os::kernel::{ktime_get_real_seconds, READ, WRITE};
+use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{into_ref, GroupList, KobjOwner, Kobject};
 use crate::os::percpu::{Counters, PerCpu};
-use crate::os::time::{AtomicInstant, Coarse, Local};
+use crate::os::time::{AtomicInstant, Coarse, Instant, Local, UNIX_EPOCH};
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
-use crate::os::time::{Duration, Instant};
+use crate::os::time::Duration;
 use crate::os::workqueue::ReffedWork;
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
@@ -1505,7 +1505,7 @@ impl Fs {
 
                 /* success: */
 
-                dev_mi.last_mount = (ktime_get_real_seconds() as u64).into();
+                dev_mi.last_mount = UNIX_EPOCH.elapsed().as_secs().into();
                 dev_mi.set_initialized(MemberInitialized::pre_dev_usage);
 
                 *w.fs_member_mut(dev_idx) = dev_mi;
@@ -1676,7 +1676,7 @@ impl Fs {
 
         {
             let mut sb = self.sb_lock();
-            sb.fs_member_mut(ca.dev_idx.into()).last_mount = (ktime_get_real_seconds() as u64).into();
+            sb.fs_member_mut(ca.dev_idx.into()).last_mount = UNIX_EPOCH.elapsed().as_secs().into();
             self.write_super(&mut sb);
         }
 

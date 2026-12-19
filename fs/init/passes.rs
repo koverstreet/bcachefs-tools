@@ -70,8 +70,8 @@ use crate::init::passes::RecoveryRunner as Runner;
 use crate::init::passes_format::{RecoveryPassEntry, SbFieldRecoveryPasses};
 use crate::init::progress::ProgressIndicator;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLockIrq};
-use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC};
-use crate::os::time::{Instant, Monotonic};
+use crate::os::kernel::NSEC_PER_SEC;
+use crate::os::time::{CoarseRealtime, Instant, Monotonic, UNIX_EPOCH};
 use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
@@ -288,7 +288,7 @@ fn entry_mut<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, pass: Pass) -> Option<&'a
 }
 
 pub fn entry_ratelimited(e: &RecoveryPassEntry, runtime_fraction: u32) -> bool {
-    let now = ktime_get_real_seconds() as u64;
+    let now = UNIX_EPOCH.elapsed().as_secs();
     !e.no_ratelimit() &&
         u64::from(e.last_runtime.get()) * u64::from(runtime_fraction) > now.wrapping_sub(e.last_run.get())
 }
@@ -309,7 +309,7 @@ pub fn set_no_ratelimit(fs: &Fs, pass: Pass) {
     }
 }
 
-fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
+fn pass_complete(fs: &Fs, pass: Pass, start_time: Instant<CoarseRealtime>) {
     let mut sb = fs.sb_lock();
     let ext = sb.field_mut::<SbFieldExt<Validated>>().expect("an ext section");
     ext.recovery_passes_required -= pass.stable();
@@ -318,9 +318,9 @@ fn pass_complete(fs: &Fs, pass: Pass, start_time: i64) {
     }
 
     if let Some(e) = entry_mut(fs, &mut sb, pass) {
-        let end_time = ktime_get_real_seconds();
-        e.last_run = Le64::new(end_time as u64);
-        e.last_runtime = Le32::new((end_time - start_time).max(0) as u32);
+        let end_time = Instant::now();
+        e.last_run = Le64::new((end_time - Instant::UNIX_EPOCH).as_secs());
+        e.last_runtime = Le32::new((end_time - start_time).as_secs() as u32);
         e.set_no_ratelimit(false);
     }
     fs.write_super(&mut sb);
@@ -574,7 +574,7 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
         fs.log().info_start(message!("{}...", pass.name()));
     }
 
-    let start_time = ktime_get_real_seconds();
+    let start_time = Instant::<CoarseRealtime>::now();
     let ret = RUN[pass as usize](fs);
 
     if let Err(e) = &ret {
@@ -587,28 +587,28 @@ fn run_pass(fs: &Fs, pass: Pass) -> Result<(), BchError> {
                 fs.log().cont(message!(" rewinding to {}", rewound_to.name()));
             }
         } else {
-            let end_time = ktime_get_real_seconds();
-            let runtime = (end_time - start_time).max(0);
+            let end_time = Instant::now();
+            let runtime = (end_time - start_time).as_secs();
 
             let mut r = lock(fs);
             r.passes_failing |= pass;
             r.passes_failing_nr[pass] = r.passes_failing_nr[pass].saturating_add(1);
             let (nr, backoff) = (r.passes_failing_nr[pass], failing_pass_backoff(&r, pass));
             r.passes_failing_ratelimit[pass] = RecoveryPassEntry {
-                last_run:     Le64::new(end_time as u64),
+                last_run:     Le64::new((end_time - Instant::UNIX_EPOCH).as_secs()),
                 last_runtime: Le32::new(runtime as u32),
                 ..Default::default()
             };
             drop(r);
 
             fs.log().err(message!("{}(): error {} - failure {}, not retried automatically for {}s",
-                                  pass.name(), e, nr, runtime as u64 * u64::from(backoff)));
+                                  pass.name(), e, nr, runtime * u64::from(backoff)));
         }
         return ret;
     }
 
     if !silent {
-        fs.log().cont(message!(" done ({} seconds)", ktime_get_real_seconds() - start_time));
+        fs.log().cont(message!(" done ({} seconds)", start_time.elapsed().as_secs()));
     }
 
     let mut r = lock(fs);
