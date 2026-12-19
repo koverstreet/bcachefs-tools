@@ -54,15 +54,112 @@ use crate::format::{BKEY_PTRS_MAX, BkeyType, Bpos, Btree, CompressionType, DataT
 use crate::fs::{Dev, Fs, StateLockWrite};
 use crate::init::error::{count_fsck_err, fs_inconsistent, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
-use crate::locking::{ByteLock, Guard as _, Locked};
+use crate::locking::{ByteLock, Guard as _, Locked, Mutex};
 use crate::opts::data_type_str;
 use crate::os::{kernel::unlikely, percpu::{Counters, PerCpu}};
 use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
-use crate::util::{rcu::{read_lock, RcuArray, ReadGuard}, Printbuf, ToText};
+use crate::util::{alloc::AllocError, rcu::{read_lock, RcuArray, ReadGuard}, Printbuf, ToText};
 use crate::{btree_trans, fsck_err_on, message, percpu_field, prt, ratelimit};
-use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, Plain, TypeInfo};
+use cstruct_macros::{bitfield, BitfieldMembers, Init, MaybeZeroable, Plain, Publish, TypeInfo};
 use nestify::nest;
+use pin_init::pin_data;
+
+/// A BucketBitmap's bits: read without its lock, while setting, growing
+/// and freeing are serialized by it - so they're atomic words under RCU.
+#[repr(C)]
+#[derive(MaybeZeroable, Publish)]
+pub struct BucketBitmapBits {
+    pub buckets: RcuArray<AtomicUsize>,
+    /// Bits set
+    pub nr:      u64,
+}
+
+/// One bit per bucket of a device, allocated when the first is set. The lock
+/// serializes setting, growing and freeing; reading (test(), bits(), nr())
+/// is lock-free, by RCU.
+#[pin_data]
+#[derive(MaybeZeroable, Init)]
+pub struct BucketBitmap {
+    #[pin]
+    #[init(crate::new_lock!((), ::pin_init::zeroed(), "BucketBitmap::bits"))]
+    pub bits: Locked<Mutex, (), BucketBitmapBits>,
+}
+
+impl BucketBitmap {
+    pub fn nr(&self) -> u64 {
+        self.bits.nr.get()
+    }
+
+    /// Empty if it isn't allocated.
+    pub fn bits<'a>(&'a self, rcu: &'a ReadGuard) -> &'a BitSlice<AtomicUsize> {
+        BitSlice::from_slice(self.bits.buckets.read(rcu))
+    }
+
+    pub fn test(&self, b: u64) -> bool {
+        self.bits.buckets.with(|w| BitSlice::<AtomicUsize>::from_slice(w).test(b as usize))
+    }
+
+    /// Bit @b set to @v, allocating the bitmap if @v and it isn't: whether it was.
+    pub fn put(&self, ca: &Dev, b: u64, v: bool) -> Result<bool, AllocError> {
+        let mut l = self.bits.lock();
+        let w = l.published();
+
+        if w.buckets.with(|words| words.is_empty()) {
+            if !v {
+                return Ok(false);
+            }
+            w.buckets.rebuild(bits_to_longs(ca.mi.nbuckets() as usize), |_| ())?;
+        }
+
+        let was = w.buckets.with(|words| BitSlice::<AtomicUsize>::from_slice(words)
+                                            .replace_aliased(b as usize, v, Ordering::SeqCst));
+        match (was, v) {
+            (false, true) => *w.nr.place() += 1,
+            (true, false) => *w.nr.place() -= 1,
+            _             => {}
+        }
+        Ok(was)
+    }
+
+    /// Allocated, with no bit set, if it isn't.
+    pub fn alloc(&self, nbuckets: u64) -> Result<(), AllocError> {
+        let mut l = self.bits.lock();
+        let w = l.published();
+
+        match w.buckets.with(|words| words.is_empty()) {
+            true  => w.buckets.rebuild(bits_to_longs(nbuckets as usize), |_| ()),
+            false => Ok(()),
+        }
+    }
+
+    /// Only if it's allocated: a copy, the old words freed after a grace period.
+    pub fn resize(&self, _ca: &Dev, nbuckets: u64) -> Result<(), AllocError> {
+        let mut l = self.bits.lock();
+        let w = l.published();
+
+        if w.buckets.with(|old| old.is_empty()) {
+            return Ok(());
+        }
+
+        w.buckets.rebuild(bits_to_longs(nbuckets as usize), |new| {
+            w.buckets.with(|old| {
+                for (n, o) in new.iter_mut().zip(old) {
+                    *n.get_mut() = o.load(Ordering::Relaxed);
+                }
+            })
+        })
+    }
+
+    /// The words are freed after a grace period.
+    pub fn free(&self) {
+        let mut l = self.bits.lock();
+        let w = l.published();
+
+        w.buckets.clear();
+        w.nr.set(0);
+    }
+}
 
 const DEV_POS_FRAC_BITS: u32 = 32;
 
@@ -174,7 +271,7 @@ impl Dev {
     /// Whether the allocator mustn't use bucket @b - migrate marks the space
     /// it can't.
     pub fn bucket_nouse(&self, b: u64) -> bool {
-        self.buckets_nouse.with(|w| BitSlice::<AtomicUsize>::from_slice(w).test(b as usize))
+        self.buckets_nouse.test(b)
     }
 
     /// Whether bucket @b holds a superblock - bucket 0 does, from sector 0 to
@@ -867,16 +964,14 @@ impl Fs {
     }
 
     pub fn buckets_nouse_alloc(&self) -> Result<(), BchError> {
-        let state = self.state_lock_write();
         for ca in self.members() {
-            let nouse = state.writer_of(&ca.buckets_nouse);
-            assert!(nouse.with(|w| w.is_empty()), "buckets_nouse allocated twice");
-            if nouse.rebuild(bits_to_longs(ca.mi.nbuckets() as usize), |_| ()).is_err() {
-                return self.throw(Errcode::ENOMEM_buckets_nouse);
-            }
+            assert!(ca.buckets_nouse.bits(&read_lock()).is_empty(), "buckets_nouse allocated twice");
+            ca.buckets_nouse.alloc(ca.mi.nbuckets())
+                .or_else(|_| self.throw(Errcode::ENOMEM_buckets_nouse))?;
         }
         Ok(())
     }
+
 }
 
 crate::recovery_pass!(trans_mark_dev_sbs => |fs: &Fs| fs.trans_mark_dev_sbs(UpdateTriggerFlags::TRANSACTIONAL));
@@ -888,7 +983,7 @@ impl Dev {
     pub fn buckets_resize(&self, state: &StateLockWrite<'_>, nbuckets: u64) -> Result<(), BchError> {
         let fs = self.fs();
         let gens = state.writer_of(&self.bucket_gens);
-        if gens.read_head(&read_lock()).is_some() && self.buckets_nouse.with(|w| !w.is_empty()) {
+        if gens.read_head(&read_lock()).is_some() && !self.buckets_nouse.bits(&read_lock()).is_empty() {
             return fs.throw(Errcode::no_resize_with_buckets_nouse);
         }
 
@@ -900,8 +995,8 @@ impl Dev {
             for (new, old) in gens.iter_mut().zip(old.map_or(&[][..], |(_, old)| old)) {
                 *new.get_mut() = old.load(Ordering::Relaxed);
             }
-            self.bucket_backpointer_mismatch.resize(self, nbuckets)?;
-            self.bucket_backpointer_empty.resize(self, nbuckets)
+            self.bucket_backpointer_mismatch.resize(self, nbuckets).or_else(|_| self.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
+            self.bucket_backpointer_empty.resize(self, nbuckets).or_else(|_| self.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))
         }).or_else(|_| fs.throw(Errcode::ENOMEM_bucket_gens))?
     }
 

@@ -22,8 +22,6 @@ use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
 use bcachefs_kernel::opts::{Opt, OptsGiven, OptFlags};
 use bcachefs_kernel::fs::Fs;
-use bitvec::slice::BitSlice;
-use std::sync::atomic::AtomicUsize;
 use bcachefs_kernel::util::vstructs::Head;
 use bcachefs_kernel::util::ioctl::{_IOW, Ioctl, dir};
 use clap::{Arg, ArgAction, Command, Parser};
@@ -80,12 +78,9 @@ fn path_is_fs_root(path: &str) -> Result<bool> {
 fn mark_nouse_range(ca: &Dev, sector_from: u64, sector_to: u64) {
     let first = ca.sector_to_bucket(sector_from);
     let end = ca.sector_to_bucket(sector_to.saturating_sub(1)).max(first) + 1;
-    ca.buckets_nouse.with(|w| {
-        let nouse = BitSlice::<AtomicUsize>::from_slice(w);
-        for b in first..end {
-            nouse.set_aliased(b as usize, true);
-        }
-    })
+    for b in first..end {
+        ca.buckets_nouse.put(ca, b, true).expect("allocating buckets_nouse");
+    }
 }
 
 /// Mark all space NOT covered by the reserved extents as nouse,

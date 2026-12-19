@@ -216,7 +216,7 @@ use crate::alloc::background::dev_remove_alloc;
 use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
 use crate::alloc::capacity::recalc_capacity;
 use crate::alloc::check::{dev_freespace_init, fs_freespace_init};
-use crate::alloc::check_backpointers::{BucketBitmap, BucketBitmapWords};
+use crate::alloc::buckets::BucketBitmap;
 use crate::alloc::discard::{do_discards_fast, do_invalidates_work};
 use crate::alloc::disk_groups::{dev_group_set, disk_path_to_text_sb};
 use crate::alloc::disk_groups_format::DiskLabel;
@@ -383,7 +383,9 @@ pub struct Dev {
     pub buckets_gc: SharedGenRadix<Bucket>,
     pub bucket_gens: LockedBy<(), BucketGensArray, crate::at!(Fs.state_lock)>,
     /* allocated once, by migrate, and read without a lock */
-    pub buckets_nouse: LockedBy<(), BucketBitmapWords, crate::at!(Fs.state_lock)>,
+    #[pin]
+    #[init(BucketBitmap::init())]
+    pub buckets_nouse: BucketBitmap,
 
     #[pin]
     #[init(BucketBitmap::init())]
