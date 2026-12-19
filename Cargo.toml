@@ -79,8 +79,10 @@ platforms = ["*-linux-*"]
 funty = { git = "https://github.com/koverstreet/ferrilab.git", branch = "funty-2" }
 # fuser replies to FUSE_DESTROY before calling destroy(), so a fuseblk
 # unmount returns while the filesystem is still shutting down. Fixed on this
-# branch (from v0.17.0); sent upstream - drop this once a release has it.
-fuser = { git = "https://github.com/koverstreet/fuser", branch = "destroy-before-reply" }
+# branch (from v0.17.0); sent upstream - drop this once a release has it. And
+# its event loops are ours to run, with a receive of our own: fusemount's are
+# tasks on the executors, waiting on their rings.
+fuser = { git = "https://github.com/koverstreet/fuser", branch = "event-loops" }
 # walkdir's same_file_system() compares device IDs, which a bind mount
 # shares: this branch adds same_file_system_by(), to compare mount IDs.
 # Drop this once a release has it.

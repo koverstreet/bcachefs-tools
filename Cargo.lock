@@ -704,7 +704,7 @@ source = "git+https://github.com/koverstreet/ferrilab.git?branch=funty-2#ded21ee
 [[package]]
 name = "fuser"
 version = "0.17.0"
-source = "git+https://github.com/koverstreet/fuser?branch=destroy-before-reply#88195892644d78da0f90c84ad52fbe916cbd1886"
+source = "git+https://github.com/koverstreet/fuser?branch=event-loops#cc74cdb00302f758d8518ccb64b235ee22d42afa"
 dependencies = [
  "bitflags",
  "libc",

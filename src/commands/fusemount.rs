@@ -46,6 +46,14 @@
 // xattr_permission(), and a filesystem's own write path - each op checking
 // with eperm_if(); sync makes a write durable before we reply.
 //
+// Serving: fuser's event loops, one per cloned /dev/fuse fd. With io_uring
+// each is a kthread - a coroutine on an executor - waiting for a request in
+// ring_poll() on its fd, O_NONBLOCK: a read() that blocked would stall every
+// task on its executor. EPOLLEXCLUSIVE, so a request wakes one loop. They end
+// with the session, not by kthread_should_stop(): stop() is their join.
+// Without rings they're threads of our own, blocking in read(), each brought
+// up once as it starts - so no request has to.
+//
 // Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon finds out
 // when /dev/fuse goes dead - so umount returns while we're still shutting
 // down, and an fsck or remount right after gets EBUSY. A fuseblk mount (a
@@ -55,18 +63,18 @@
 // it noexcl and claim the others ourselves. Image files can't be fuseblk
 // sources, and keep the race.
 
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::ffi::{c_long, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use rustix::event::epoll::EventFlags;
 use rustix::mount::MountFlags;
 
 use crate::wrappers::fs::FsExt;
@@ -86,49 +94,15 @@ use bcachefs_kernel::posix::xattr::{self, XattrType};
 use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef};
 
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
+use bcachefs_kernel::os::kthread::KthreadRef;
+use bcachefs_kernel::os::sched::{linux_thread_init, ring_poll, ring_supported};
+use bcachefs_kernel::os::shrinker::linux_shrinkers_init;
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
 use bcachefs_kernel::util::alloc::Flags;
 use bcachefs_kernel::util::ioctl::{_IOR, _IOW};
 use bcachefs_kernel::util::vstructs::{plain_bytes, read_plain};
 use bcachefs_kernel::posix::fileattr::FileattrSet;
-
-/// Guard that calls rcu_unregister_thread on drop (i.e. thread exit).
-struct RcuGuard;
-
-impl Drop for RcuGuard {
-    fn drop(&mut self) {
-        bcachefs_kernel::os::sched::linux_thread_exit();
-    }
-}
-
-thread_local! {
-    /// Set once the thread is initialized: its guard, held until the thread
-    /// exits - None for one whose registration isn't ours to drop.
-    static THREAD: OnceCell<Option<RcuGuard>> = const { OnceCell::new() };
-}
-
-/// Ensure the current thread has a valid `current` task_struct and
-/// is registered with URCU for btree operations.
-/// fuser spawns worker threads that don't run the sched_init() constructor,
-/// so `current` starts as NULL and RCU isn't set up.
-fn ensure_thread_init() {
-    THREAD.with(|t| {
-        t.get_or_init(|| {
-            bcachefs_kernel::os::sched::linux_thread_init();
-            Some(RcuGuard)
-        });
-    });
-}
-
-/// linux_shrinkers_init(), which registers its caller with RCU for the life of
-/// the process - so ensure_thread_init() mustn't register it again. That
-/// thread serves the session when it isn't spawned (an image file:
-/// fuser::mount2()), and destroy() runs on it.
-fn shrinkers_init() {
-    bcachefs_kernel::os::shrinker::linux_shrinkers_init();
-    THREAD.with(|t| { let _ = t.set(None); });
-}
 
 use fuser::{
     Config, FileAttr, FileType, Filesystem, MountOption,
@@ -770,8 +744,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn destroy(&mut self) {
-        ensure_thread_init();
-
         let referenced = self.nodes.lock().unwrap().drain();
         drop(referenced);
 
@@ -780,12 +752,10 @@ impl Filesystem for BcachefsFs {
     }
 
     fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
-        ensure_thread_init();
         self.node_put(ino, nlookup);
     }
 
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
 
         let fs = self.fs();
@@ -820,7 +790,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        ensure_thread_init();
         let inum = or_reply!(reply, self.resolve(ino));
         let bi = or_reply!(reply, inode::find_by_inum(self.fs(), inum));
         reply.attr(&TTL, &self.inode_to_attr(&bi));
@@ -844,7 +813,6 @@ impl Filesystem for BcachefsFs {
         _flags: Option<BsdFileFlags>,
         reply: ReplyAttr,
     ) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         or_reply!(reply, self.subvol_writable(inode.inum().subvol));
 
@@ -889,7 +857,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
-        ensure_thread_init();
         let inum = or_reply!(reply, self.resolve(ino));
 
         let fs = self.fs();
@@ -912,7 +879,6 @@ impl Filesystem for BcachefsFs {
         rdev: u32,
         reply: ReplyEntry,
     ) {
-        ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
         or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
         let inode = or_reply!(reply, fuse_create_inode(self.fs(), req, &dir, name, umode_t(mode as u16),
@@ -933,7 +899,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
         let inode = or_reply!(reply, dir.lookup(name));
         or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable | InodeFlags::append).and(Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append)));
@@ -955,7 +920,6 @@ impl Filesystem for BcachefsFs {
         link: &Path,
         reply: ReplyEntry,
     ) {
-        ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
         or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
         let owner = inode::Owner::stored(req.uid(), req.gid());
@@ -974,7 +938,6 @@ impl Filesystem for BcachefsFs {
         flags: RenameFlags,
         reply: ReplyEmpty,
     ) {
-        ensure_thread_init();
         let src_dir = or_reply!(reply, self.inode(parent));
         let dst_dir = or_reply!(reply, self.inode(newparent));
 
@@ -1023,7 +986,6 @@ impl Filesystem for BcachefsFs {
         newname: &OsStr,
         reply: ReplyEntry,
     ) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         let dir = or_reply!(reply, self.inode(newparent));
         or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append).and(Self::eperm_if(&dir, InodeFlags::immutable)));
@@ -1033,8 +995,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
-        ensure_thread_init();
-
         let writing = flags.acc_mode() != OpenAccMode::O_RDONLY;
         let has = |f: rustix::fs::OFlags| flags.0 & f.bits() as i32 != 0;
         if writing || has(rustix::fs::OFlags::TRUNC) {
@@ -1065,8 +1025,6 @@ impl Filesystem for BcachefsFs {
 
     fn release(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _flags: OpenFlags,
                _lock_owner: Option<LockOwner>, _flush: bool, reply: ReplyEmpty) {
-        ensure_thread_init();
-
         // The last open of an inode with no links left: it goes now
         let last = self.nodes.lock().unwrap().release(ino.0);
         if let Some(inode) = last {
@@ -1086,7 +1044,6 @@ impl Filesystem for BcachefsFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         let inum = inode.inum();
         let size = size as usize;
@@ -1123,7 +1080,6 @@ impl Filesystem for BcachefsFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable));
         let inum = inode.inum();
@@ -1179,7 +1135,6 @@ impl Filesystem for BcachefsFs {
     // which here it already is - writes complete before we reply to them.
     fn fsync(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _datasync: bool,
              reply: ReplyEmpty) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         reply_empty(reply, inode.flush_journal(&mut 0).map(drop));
     }
@@ -1192,7 +1147,6 @@ impl Filesystem for BcachefsFs {
     /// sync(2), syncfs(2): sync_fs(). Answering ENOSYS here - fuser's
     /// default - would make the kernel stop asking for the rest of the mount.
     fn syncfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyEmpty) {
-        ensure_thread_init();
         let fs = self.fs();
         if fs.opts().journal_flush_disabled.get() {
             reply.ok();
@@ -1209,7 +1163,6 @@ impl Filesystem for BcachefsFs {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        ensure_thread_init();
         let dir_inode = or_reply!(reply, self.inode(ino));
         let dir = dir_inode.inum();
 
@@ -1236,7 +1189,6 @@ impl Filesystem for BcachefsFs {
     // default_permissions it checks them before asking us.
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         let name = or_reply!(reply, xattr_name(name));
 
@@ -1247,7 +1199,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn listxattr(&self, req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
 
         // The kernel lists trusted.* only to CAP_SYS_ADMIN, and doesn't filter
@@ -1264,14 +1215,12 @@ impl Filesystem for BcachefsFs {
 
     fn setxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, value: &[u8],
                 flags: i32, _position: u32, reply: ReplyEmpty) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append));
         reply_empty(reply, self.xattr_set(&inode, name, Some(value), flags));
     }
 
     fn removexattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
         or_reply!(reply, Self::eperm_if(&inode, InodeFlags::immutable | InodeFlags::append));
         // As the VFS does: XATTR_REPLACE, so that a missing xattr is ENODATA
@@ -1281,7 +1230,6 @@ impl Filesystem for BcachefsFs {
 
     fn ioctl(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, _flags: IoctlFlags, cmd: u32,
              in_data: &[u8], _out_size: u32, reply: ReplyIoctl) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
 
         match cmd {
@@ -1311,7 +1259,6 @@ impl Filesystem for BcachefsFs {
     }
 
     fn statfs(&self, _req: &Request, ino: INodeNo, reply: ReplyStatfs) {
-        ensure_thread_init();
         let inode = or_reply!(reply, self.inode(ino));
 
         let s = self.fs().statfs(&inode.io_opts());
@@ -1329,7 +1276,6 @@ impl Filesystem for BcachefsFs {
         _flags: i32,
         reply: ReplyCreate,
     ) {
-        ensure_thread_init();
         let dir = or_reply!(reply, self.inode(parent));
         or_reply!(reply, Self::eperm_if(&dir, InodeFlags::immutable));
 
@@ -1614,6 +1560,59 @@ fn fuse_unclaim(mountpoint: &str) {
     let _ = rustix::mount::unmount(mountpoint, rustix::mount::UnmountFlags::DETACH);
 }
 
+const LOOPS_PER_CPU: usize = 4;
+
+struct Loop<'a> {
+    el:  &'a fuser::EventLoop<BcachefsFs>,
+    ret: OnceLock<std::io::Result<()>>,
+}
+
+impl Loop<'_> {
+    fn run(&self) {
+        let _ = self.ret.set(self.el.run(receive));
+    }
+}
+
+fn receive(fd: BorrowedFd<'_>, buf: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match rustix::io::read(fd, &mut *buf) {
+            Ok(n) => return Ok(n),
+            Err(rustix::io::Errno::AGAIN) => {
+                ring_poll(fd, EventFlags::IN | EventFlags::EXCLUSIVE)?;
+            }
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn serve(se: fuser::Session<BcachefsFs>, on_executors: bool) -> std::io::Result<()> {
+    let loops = se.into_event_loops()?;
+    let loops: Vec<Loop<'_>> = loops.loops.iter().map(|el| Loop { el, ret: OnceLock::new() }).collect();
+
+    if on_executors {
+        for l in &loops {
+            let flags = rustix::fs::fcntl_getfl(l.el.fd())?;
+            rustix::fs::fcntl_setfl(l.el.fd(), flags | rustix::fs::OFlags::NONBLOCK)?;
+        }
+        let threads = loops.iter().enumerate()
+            .map(|(i, l)| unsafe { KthreadRef::create(format_args!("fuse/{i}"), move || l.run()) })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| std::io::Error::from_raw_os_error(e.get().into()))?;
+        threads.iter().for_each(KthreadRef::wake);
+        threads.into_iter().for_each(KthreadRef::stop);
+    } else {
+        std::thread::scope(|s| loops.iter().enumerate().try_for_each(|(i, l)| {
+            std::thread::Builder::new().name(format!("fuse/{i}")).spawn_scoped(s, move || {
+                linux_thread_init();
+                l.run();
+            }).map(drop)
+        }))?;
+    }
+
+    loops.into_iter().filter_map(|l| l.ret.into_inner()).find(Result::is_err).unwrap_or(Ok(()))
+}
+
 /// Serve until unmounted: on @fd from fuse_claim(), or, for plain fuse, on a
 /// mount made here. Either way @bcachefs_fs - and with it the filesystem - is
 /// gone by the time this returns.
@@ -1623,10 +1622,25 @@ fn fuse_serve(
     config:      &Config,
     fd:          Option<OwnedFd>,
 ) -> std::io::Result<()> {
+    // Event loops, each on its own cloned /dev/fuse fd: fuser's default is
+    // one, which serves every request in turn.
+    //
+    // Requests run concurrently - safe because the kernel serialises what
+    // isn't: it holds the inode lock across a buffered write and across
+    // setattr, so write()'s partial-block read-modify-write and
+    // fuse_truncate() never race on one inode. (So do direct writes, as long
+    // as we don't ask for FOPEN_PARALLEL_DIRECT_WRITES.)
+    let on_executors = ring_supported();
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut config = config.clone();
+    config.n_threads = Some(if on_executors { cpus * LOOPS_PER_CPU } else { cpus.min(16) });
+    config.clone_fd = true;
+    let config = &config;
+
     let notifier = bcachefs_fs.notifier.clone();
     let serve = |se: fuser::Session<BcachefsFs>| {
         let _ = notifier.set(se.notifier());
-        se.spawn().and_then(|bg| bg.join())
+        serve(se, on_executors)
     };
 
     let Some(fd) = fd else {
@@ -1800,24 +1814,13 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     // allow_other: a filesystem is for every user, not just whoever mounted
     // it. Safe only because mount_options carries default_permissions.
     config.acl = fuser::SessionACL::All;
-    // Worker threads, each on its own cloned /dev/fuse fd: fuser's default is
-    // one, which serves every request in turn. Each gets current and RCU from
-    // ensure_thread_init().
-    //
-    // Requests now run concurrently - safe because the kernel serialises what
-    // isn't: it holds the inode lock across a buffered write and across
-    // setattr, so write()'s partial-block read-modify-write and
-    // fuse_truncate() never race on one inode. (So do direct writes, as long
-    // as we don't ask for FOPEN_PARALLEL_DIRECT_WRITES.)
-    config.n_threads = Some(std::thread::available_parallelism().map_or(4, |n| n.get()).min(16));
-    config.clone_fd = true;
 
     let atime = AtimeOpts::from_ms_flags(ms_flags);
 
     if cli.foreground {
         let (fs, mount, held) = open_fs(&cli.device, bch_opts, ms_flags)
             .map_err(|e| stage_error(CHILD_ERR_OPEN, &format!("{e:#}")))?;
-        shrinkers_init();
+        linux_shrinkers_init();
         return mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, None)
             .map_err(|(stage, reason)| stage_error(stage, &reason));
     }
@@ -1903,7 +1906,7 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
         rustix::stdio::dup2_stderr(&log)?;
     }
 
-    shrinkers_init();
+    linux_shrinkers_init();
 
     match mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, Some(&write_fd)) {
         Ok(()) => eprintln!("fusemount: unmounted"),
