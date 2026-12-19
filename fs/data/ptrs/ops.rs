@@ -307,7 +307,7 @@ macro_rules! ptrs_ops {
             $crate::data::ptrs::ptr_swab(fs.expect("a filesystem: its extent entries' sizes"), k.into())
         }
 
-        fn check_repair(t: &$crate::btree::iter::TransAttempt<'_, '_>, iter: &$crate::btree::iter::BtreeIter<'_>,
+        fn check_repair(t: &$crate::btree::iter::TransAttempt<'_>, iter: &$crate::btree::iter::BtreeIter<'_>,
                         btree: $crate::format::Btree, level: u32, k: $crate::btree::bkey::BkeySC<'_>)
             -> Result<(), $crate::errcode::BchError>
         {

@@ -174,7 +174,7 @@ impl FsGc {
 
 /* marking of btree keys/nodes: */
 
-fn gc_mark_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, iter: &BtreeIter<'_>,
+fn gc_mark_key(t: &TransAttempt<'_>, btree: Btree, level: u32, iter: &BtreeIter<'_>,
                k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -212,7 +212,7 @@ fn gc_mark_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, iter: &BtreeI
     key_trigger(t, &mut op)
 }
 
-fn gc_btree_root(t: &TransAttempt<'_, '_>, btree: Btree) -> Result<(), BchError> {
+fn gc_btree_root(t: &TransAttempt<'_>, btree: Btree) -> Result<(), BchError> {
     let fs = t.fs();
     let level = fs.btree_id_root(btree.0).expect("a btree gc walks, with a root").c.level();
     let mut iter = BtreeNodeIter::new(t, btree, POS_MIN, 0, level.into(), BtreeIterFlags::empty());
@@ -328,7 +328,7 @@ fn alloc_v4_cmp(l: &AllocV4, r: &AllocV4) -> bool {
     l.stripe_refcount != r.stripe_refcount
 }
 
-fn alloc_write_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, ca: &Dev, k: BkeySC<'_>) -> Result<(), BchError> {
+fn alloc_write_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, ca: &Dev, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let (inode, offset) = (iter.pos().inode, iter.pos().offset);
 
@@ -461,7 +461,7 @@ fn gc_alloc_start(fs: &Fs) -> Result<(), BchError> {
     Ok(())
 }
 
-fn gc_write_stripes_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
+fn gc_write_stripes_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let Some(s) = k.arm::<Stripe>() else { return Ok(()) };
 
     let fs = t.fs();

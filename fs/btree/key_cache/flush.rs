@@ -59,7 +59,7 @@ fn journal_low_on_space(fs: &Fs) -> bool {
         fs.journal.flags.get(JournalFlag::low_on_pin)
 }
 
-fn btree_key_cache_flush_pos(t: &TransAttempt<'_, '_>, key: BkeyCachedKey, journal_seq: u64,
+fn btree_key_cache_flush_pos(t: &TransAttempt<'_>, key: BkeyCachedKey, journal_seq: u64,
                              commit_flags: CommitFlags, evict: bool) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = t.fs();
@@ -303,7 +303,7 @@ impl Fs {
 
 /// @i is the transaction's, its path a cached one traversed to its entry, and
 /// write locked.
-pub(crate) fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, i: &BtreeInsertEntry) {
+pub(crate) fn btree_insert_key_cached(t: &TransAttempt<'_>, paths: &mut Paths<'_>, i: &BtreeInsertEntry) {
     let fs = t.fs();
     let bc = &fs.btree.key_cache;
     let mut ck = paths[i.path].locked_key_cached_mut().expect("a cached update's entry, write locked");

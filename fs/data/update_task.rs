@@ -86,7 +86,7 @@ type Slot<F> = TaskSlot<'static, Update, F, Global, Exclusive>;
 /// The update's box, its home not made: allocated in @t's attempt, its locks
 /// dropped if it has to wait - which init() mustn't, so it's apart. Out of
 /// memory is reported as @enomem.
-fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
+fn alloc<F: Future + Send>(t: &TransAttempt<'_>, enomem: Errcode)
     -> Result<UninitSlot<'static, Update, F>, BchError>
 {
     let fs = t.fs();
@@ -98,7 +98,7 @@ fn alloc<F: Future + Send>(t: &TransAttempt<'_, '_>, enomem: Errcode)
 /// ref on it that its drop waits out. Also takes the update's ref on the
 /// filesystem, as its @type_ needs: see UpdateRef. Out of memory is reported
 /// as @enomem.
-pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &MovingShared, type_: DataUpdateType,
+pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_>, moving: &MovingShared, type_: DataUpdateType,
                                       enomem: Errcode) -> Result<Spawned<F, MovingRef>, BchError>
 {
     let fs = t.fs();
@@ -113,7 +113,7 @@ pub(crate) fn spawn<F: Future + Send>(t: &TransAttempt<'_, '_>, moving: &MovingS
 
 /// spawn(), for a promote: on promote_wq, in the filesystem @in_flight's write
 /// ref keeps - which its task's box holds till it's done.
-pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_, '_>, in_flight: InFlight, enomem: Errcode)
+pub(crate) fn spawn_held<F: Future + Send>(t: &TransAttempt<'_>, in_flight: InFlight, enomem: Errcode)
     -> Result<Spawned<F, InFlight>, BchError>
 {
     let fs_ref = UpdateRef::Write(in_flight.write_ref());
@@ -133,7 +133,7 @@ impl<F: Future + Send, K> Spawned<F, K> {
     /// The update made in its box by DataUpdate::init(), set up, and readied
     /// for its read: listed. On error the box is dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn init(self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
+    pub fn init(self, t: &TransAttempt<'_>, iter: Option<&BtreeIter<'_>>, moving: Option<&Moving<'_>>,
                 wp: WritePointSpecifier, io_opts: &IoOpts, data_opts: DataUpdateOpts,
                 btree: Btree, k: BkeySC<'_>) -> Result<Ready<F, K>, BchError> {
         let Spawned { slot, on, fs_ref } = self;

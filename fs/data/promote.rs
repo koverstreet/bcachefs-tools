@@ -148,7 +148,7 @@ impl UpdateBody<InFlight, ReadDone> for PromoteBody {
 /// A promote's task, awaiting its read.
 pub(crate) type PromoteTask = AwaitingRead<PromoteBody>;
 
-fn promote_new<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, btree: Btree, k: BkeySC<'_>, opts: &IoOpts,
+fn promote_new<'r>(t: &TransAttempt<'_>, fs: &'r Fs, btree: Btree, k: BkeySC<'_>, opts: &IoOpts,
                    failed: Option<&mut IoFailures>) -> Result<PromoteTask, BchError> {
 
     if failed.is_none() {
@@ -210,7 +210,7 @@ pub(crate) struct Promoted {
 // Out of line: inlined, the update's setup - its opts, copied into the task -
 // is in the frame of every read's fragment_of()
 #[inline(never)]
-pub(crate) fn promote_alloc<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, k: BkeySC<'_>, orig: &'r Rbio,
+pub(crate) fn promote_alloc<'r>(t: &TransAttempt<'_>, fs: &'r Fs, k: BkeySC<'_>, orig: &'r Rbio,
                                 opts: &IoOpts, failed: Option<&mut IoFailures>)
     -> Result<Option<Promoted>, BchError>
 {

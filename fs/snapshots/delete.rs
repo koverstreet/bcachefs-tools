@@ -251,7 +251,7 @@ fn only_child(v: &Snapshot) -> Option<u32> {
     }
 }
 
-pub fn node_set_will_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+pub fn node_set_will_delete(t: &TransAttempt<'_>, id: u32) -> Result<(), BchError> {
     edit_node(t, id, |s| {
         if raw_state(s.v()) != SnapshotState::live {
             return Ok(());
@@ -286,7 +286,7 @@ fn ok_if_cannot_rewind(ret: Result<(), BchError>) -> Result<(), BchError> {
     }
 }
 
-fn check_no_data(t: &TransAttempt<'_, '_>, id: u32, op: &str, run: Option<&Run<'_>>)
+fn check_no_data(t: &TransAttempt<'_>, id: u32, op: &str, run: Option<&Run<'_>>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -375,13 +375,13 @@ fn leftover_content_btrees(fs: &Fs, nodes: &DeleteNodes, msg: &mut Printbuf) -> 
     bad_btrees
 }
 
-fn node_set_no_keys(t: &TransAttempt<'_, '_>, id: u32, run: &Run<'_>) -> Result<(), BchError> {
+fn node_set_no_keys(t: &TransAttempt<'_>, id: u32, run: &Run<'_>) -> Result<(), BchError> {
     check_no_data(t, id, "set_no_keys", Some(run))?;
 
     edit_node(t, id, |s| Ok(s.v_mut().set_state(SnapshotState::no_keys)))
 }
 
-fn check_deletable(t: &TransAttempt<'_, '_>, id: u32, delete_interior: bool, run: Option<&Run<'_>>)
+fn check_deletable(t: &TransAttempt<'_>, id: u32, delete_interior: bool, run: Option<&Run<'_>>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -444,7 +444,7 @@ fn log_refusal_tree(trans: &TransGuard<'_>, ret: &Result<(), BchError>, id: u32,
     nodes_to_text(&mut msg, run.map(|r| r.nodes), true);
 }
 
-fn node_delete(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+fn node_delete(t: &TransAttempt<'_>, id: u32) -> Result<(), BchError> {
     let fs = t.fs();
 
     let s = get_node(t, id)?;
@@ -502,7 +502,7 @@ fn in_tree(v: &Snapshot) -> bool {
     v.state_compat() != SnapshotState::deleted
 }
 
-fn relink_target(t: &TransAttempt<'_, '_>, mut child_id: u32) -> Result<u32, BchError> {
+fn relink_target(t: &TransAttempt<'_>, mut child_id: u32) -> Result<u32, BchError> {
     while child_id != 0 {
         let Some(child) = snapshot::lookup_key(t, child_id).found()? else { break };
 
@@ -524,7 +524,7 @@ fn cannot_undelete<T>(fs: &Fs, msg: &mut LogMsg<'_>, why: &str) -> Result<T, Bch
     fs.throw(Errcode::fsck_repair_unimplemented)
 }
 
-pub fn node_undelete<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Snapshot>)
+pub fn node_undelete<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -644,7 +644,7 @@ fn dying_node<'r>(run: &Run<'r>, id: u32) -> Option<&'r DyingNode> {
 }
 
 pub fn delete_dead_key<'a, 't>(
-    t:          &TransAttempt<'a, 't>,
+    t:          &'a TransAttempt<'t>,
     iter:       &BtreeIter<'a>,
     k:          BkeySC<'_>,
     live_child: u32,
@@ -680,7 +680,7 @@ pub fn delete_dead_key<'a, 't>(
     t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 
-fn sweep_key<'a>(t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, run: &Run<'_>)
+fn sweep_key<'a>(t: &'a TransAttempt<'_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, run: &Run<'_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -827,7 +827,7 @@ struct Collection {
     no_keys: Vec<DyingNode>,
 }
 
-fn should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapshot)
+fn should_delete_leaf(t: &TransAttempt<'_>, k: BkeySC<'_>, v: &Snapshot)
     -> Result<bool, BchError>
 {
     let fs = t.fs();
@@ -870,7 +870,7 @@ fn should_delete_leaf(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, v: &Snapshot)
     }
 }
 
-fn collect_node(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, coll: &mut Collection)
+fn collect_node(t: &TransAttempt<'_>, k: BkeySC<'_>, coll: &mut Collection)
     -> Result<(), BchError>
 {
     let Some(v) = snapshot::val(k) else { return Ok(()) };
@@ -978,7 +978,7 @@ fn nth_surviving_ancestor(nodes: &[SplicedNode], n: &SplicedNode, hops: u32) -> 
 }
 
 fn fix_child_of_deleted_snapshot(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     iter:    &BtreeIter<'_>,
     k:       BkeySC<'_>,
     spliced: &[SplicedNode],
@@ -1197,7 +1197,7 @@ fn delete_dead_interior_snapshots_pass(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(delete_dead_interior_snapshots => delete_dead_interior_snapshots_pass);
 
-pub(crate) fn check_snapshot_needs_deletion(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, nr_empty_interior: &mut u32) {
+pub(crate) fn check_snapshot_needs_deletion(t: &TransAttempt<'_>, k: BkeySC<'_>, nr_empty_interior: &mut u32) {
     let Some(v) = snapshot::val(k) else { return };
 
     let needs_delete = match v.state_compat() {

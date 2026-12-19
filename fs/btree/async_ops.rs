@@ -82,7 +82,7 @@ impl Detach for Op {
 impl !NothingToDetach for Op {}
 
 impl Op {
-    fn run(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+    fn run(&self, t: &TransAttempt<'_>) -> Result<(), BchError> {
         let Blbpos { btree, level, pos } = self.pos;
         /*
          * merge_no_read: only merge if the node is still cached - a very

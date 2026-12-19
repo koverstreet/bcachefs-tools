@@ -29,7 +29,7 @@ use super::dentry::Dentry;
 use super::new_inode::NewInode;
 
 /// The LSMs' xattrs for a new @inode in @dir.
-fn init_security(t: &TransAttempt<'_, '_>, dir: &InodeInfo, inode: &mut NewInode, name: Option<&c::qstr>,
+fn init_security(t: &TransAttempt<'_>, dir: &InodeInfo, inode: &mut NewInode, name: Option<&c::qstr>,
                  inum: SubvolInum, inode_u: &InodeUnpacked, flags: CreateFlags) -> Result<(), BchError> {
     // A snapshot create doesn't create an inode: create_trans() looks up the
     // source subvolume's root and reuses it at the new snapshot ID, so the

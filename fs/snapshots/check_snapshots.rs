@@ -51,7 +51,7 @@ use crate::{fsck_err, fsck_err_on, fsck_err_report, inode_fsck_err, message, prt
 /// The id - offset - of the first key in @btree @pred accepts: for the
 /// btrees keyed by id, subvolumes and snapshot trees.
 fn find_key(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     btree:    Btree,
     mut pred: impl FnMut(BkeySC<'_>) -> bool,
 ) -> Result<Option<u32>, BchError> {
@@ -61,7 +61,7 @@ fn find_key(
 }
 
 /// A subvolume claiming snapshot @id - to restore a wiped backref.
-fn subvol_claiming(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<u32>, BchError> {
+fn subvol_claiming(t: &TransAttempt<'_>, id: u32) -> Result<Option<u32>, BchError> {
     find_key(t, Btree::subvolumes,
              |k| subvolume::val(k).is_some_and(|s| s.snapshot() == id))
 }
@@ -69,7 +69,7 @@ fn subvol_claiming(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<u32>, Bch
 /// Whether live subvolume @subvol, @s, which leaf @id backrefs, points
 /// elsewhere unattested: its snapshot doesn't backref it, and nothing else
 /// points at @id.
-fn subvol_misdirected(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, s: &Subvolume)
+fn subvol_misdirected(t: &TransAttempt<'_>, id: u32, subvol: u32, s: &Subvolume)
     -> Result<bool, BchError>
 {
     if s.state_compat() == SubvolumeState::deleted {
@@ -89,7 +89,7 @@ fn subvol_misdirected(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, s: &Subvol
 ///
 /// @tree is the node's, not the table's: a repair this visit may have just
 /// given the node a new tree, which the table sees after the commit.
-fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, tree: u32, want: Option<u32>)
+fn lost_subvol(t: &TransAttempt<'_>, id: u32, tree: u32, want: Option<u32>)
     -> Result<(u32, Option<u64>), BchError>
 {
     let own = match want {
@@ -120,7 +120,7 @@ fn lost_subvol(t: &TransAttempt<'_, '_>, id: u32, tree: u32, want: Option<u32>)
 
 /// Rebuild subvolume @subvol for live leaf @id, around @root - a new, empty
 /// one if None.
-fn rebuild_subvol(t: &TransAttempt<'_, '_>, id: u32, subvol: u32, root: Option<u64>) -> Result<(), BchError> {
+fn rebuild_subvol(t: &TransAttempt<'_>, id: u32, subvol: u32, root: Option<u64>) -> Result<(), BchError> {
     let root = match root {
         Some(root) => root,
         None       => check::subvol_root_create(t, id, subvol)?,
@@ -145,7 +145,7 @@ impl fmt::Display for StateName {
 /// A subvolume for snapshot tree @root to name as its master: a
 /// non-snapshot subvolume in the tree, or failing that the oldest one, made a
 /// non-snapshot subvolume. None if the tree has none.
-fn tree_master_subvol(t: &TransAttempt<'_, '_>, root: u32) -> Result<Option<u32>, BchError> {
+fn tree_master_subvol(t: &TransAttempt<'_>, root: u32) -> Result<Option<u32>, BchError> {
     let fs = t.fs();
 
     let found = find_key(t, Btree::subvolumes, |k| {
@@ -165,7 +165,7 @@ fn tree_master_subvol(t: &TransAttempt<'_, '_>, root: u32) -> Result<Option<u32>
 /// Tree key @k must name a root that points back, or it's deleted; and its
 /// master must be a non-snapshot subvolume in the tree, or it's corrected.
 fn check_snapshot_tree<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {
@@ -267,7 +267,7 @@ impl CowKey<'_, '_, '_, '_, Snapshot> {
 
 /// Whether anything points at node @s, @id: a subvolume, its parent, or a
 /// child. For a garbage state field: a referenced node must be live.
-fn referenced(t: &TransAttempt<'_, '_>, s: &Snapshot, id: u32) -> Result<bool, BchError> {
+fn referenced(t: &TransAttempt<'_>, s: &Snapshot, id: u32) -> Result<bool, BchError> {
     if s.subvol() != 0 &&
        subvolume::find_not_deleted(t, s.subvol()).found()?.is_some_and(|sv| sv.snapshot() == id) {
         return Ok(true);
@@ -292,7 +292,7 @@ fn referenced(t: &TransAttempt<'_, '_>, s: &Snapshot, id: u32) -> Result<bool, B
 /// unset, decode a corrupted value back to the nearest codeword, and correct
 /// a state left stale by a legacy flags-only tombstone.
 fn check_state<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -375,7 +375,7 @@ fn check_state<'a, 't>(
 /// deleted was spliced out of the tree, so reviving it undoes the splice;
 /// no_keys is only ever marked, so setting it live is the whole repair.
 fn check_has_data<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -407,7 +407,7 @@ fn check_has_data<'a, 't>(
 /// A non-live state, checked against the child snapshots and the
 /// subvolume. True if the node is a settled tombstone: no further checking.
 fn check_deleted<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<bool, BchError> {
     let fs = t.fs();
@@ -506,7 +506,7 @@ fn points_at(s: &Snapshot<Validated>, role: Role, other: u32) -> bool {
 }
 
 /// Whether node @id exists and, as @role, points at @other.
-fn node_points_at(t: &TransAttempt<'_, '_>, id: u32, role: Role, other: u32) -> Result<bool, BchError> {
+fn node_points_at(t: &TransAttempt<'_>, id: u32, role: Role, other: u32) -> Result<bool, BchError> {
     Ok(lookup_node(t, id)?.is_some_and(|n| points_at(&n.v, role, other)))
 }
 
@@ -541,7 +541,7 @@ fn parent_child_consistent(s: &Snapshot, id: u32, role: Role,
 /// whose current target doesn't reciprocate - and if so, the value that
 /// would be displaced. Empty slots first, so a stale pointer keeps its own
 /// shot at repair when its node is visited.
-fn ptr_available(t: &TransAttempt<'_, '_>, n: &Snapshot, n_id: u32, role: Role)
+fn ptr_available(t: &TransAttempt<'_>, n: &Snapshot, n_id: u32, role: Role)
     -> Result<Option<u32>, BchError>
 {
     let parent = [n.parent()];
@@ -566,7 +566,7 @@ fn ptr_available(t: &TransAttempt<'_, '_>, n: &Snapshot, n_id: u32, role: Role)
 
 /// Whether node @id could be a child's parent: it exists, with a child slot
 /// that's empty or names a node that doesn't point back.
-fn can_take_child(t: &TransAttempt<'_, '_>, id: u32) -> Result<bool, BchError> {
+fn can_take_child(t: &TransAttempt<'_>, id: u32) -> Result<bool, BchError> {
     match lookup_node(t, id)? {
         Some(p) => Ok(ptr_available(t, &p.v, id, Role::Parent)?.is_some()),
         None    => Ok(false),
@@ -583,7 +583,7 @@ fn has_accounting(fs: &Fs, id: u32) -> bool {
 /// Commit an edge repair, have the table rebuilt, and restart: decisions
 /// only see settled state. The commit first - the restart would discard the
 /// repair.
-fn edge_repair_commit(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+fn edge_repair_commit(t: &TransAttempt<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     t.commit(None, CommitFlags::NO_ENOSPC)?;
     fs.snapshots.set_need_table_rebuild();
@@ -594,7 +594,7 @@ fn edge_repair_commit(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
 /// children it was never spliced out: setting it live is the whole repair,
 /// and node_undelete() rejects that shape. Otherwise it relinks through the
 /// parent, which has to be live first.
-fn undelete_owns_data<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Snapshot>)
+fn undelete_owns_data<'t>(t: &TransAttempt<'t>, u: &mut TransBkey<'_, 't, Snapshot>)
     -> Result<(), BchError>
 {
     let s = u.v_mut();
@@ -609,7 +609,7 @@ fn undelete_owns_data<'t>(t: &TransAttempt<'_, 't>, u: &mut TransBkey<'_, 't, Sn
 
 /// The highest dead node from @id up: the one whose own parent is still in
 /// the tree.
-fn topmost_dead_ancestor(t: &TransAttempt<'_, '_>, mut id: u32) -> Result<Option<u32>, BchError> {
+fn topmost_dead_ancestor(t: &TransAttempt<'_>, mut id: u32) -> Result<Option<u32>, BchError> {
     let mut topmost = None;
 
     while id != 0 {
@@ -636,7 +636,7 @@ fn topmost_dead_ancestor(t: &TransAttempt<'_, '_>, mut id: u32) -> Result<Option
 /// repairable filesystem go emergency read-only. Nothing corroborates them;
 /// they stay because the node below ends up live. Depth and skiplists are left
 /// for snapshot_bad_depth/snapshot_bad_skiplist.
-fn undelete_ancestors(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+fn undelete_ancestors(t: &TransAttempt<'_>, id: u32) -> Result<(), BchError> {
     let Some(topmost) = topmost_dead_ancestor(t, id)? else { return Ok(()) };
 
     edit_node(t, topmost, |u| undelete_owns_data(t, u))?;
@@ -654,7 +654,7 @@ struct Place {
 
 /// Recreate missing node @id at @place, its depth and skiplist the parent's to
 /// give, a subvolume claiming it back with it.
-fn recreate(t: &TransAttempt<'_, '_>, id: u32, place: Place) -> Result<(), BchError> {
+fn recreate(t: &TransAttempt<'_>, id: u32, place: Place) -> Result<(), BchError> {
     let fs = t.fs();
 
     let mut n = t.bkey_alloc_typed::<Snapshot>()?;
@@ -679,7 +679,7 @@ fn recreate(t: &TransAttempt<'_, '_>, id: u32, place: Place) -> Result<(), BchEr
 }
 
 /// The nodes from @start up that @pred accepts.
-fn find_nodes(t: &TransAttempt<'_, '_>, start: u32, mut pred: impl FnMut(u32, &Snapshot<Validated>) -> bool)
+fn find_nodes(t: &TransAttempt<'_>, start: u32, mut pred: impl FnMut(u32, &Snapshot<Validated>) -> bool)
     -> Result<Vec<u32>, BchError>
 {
     let mut ids = Vec::new();
@@ -696,14 +696,14 @@ fn find_nodes(t: &TransAttempt<'_, '_>, start: u32, mut pred: impl FnMut(u32, &S
 
 /// The live nodes - not deleted - whose @role pointer names @id: its children,
 /// as Child, or its parent, as Parent.
-fn nodes_naming(t: &TransAttempt<'_, '_>, id: u32, role: Role) -> Result<Vec<u32>, BchError> {
+fn nodes_naming(t: &TransAttempt<'_>, id: u32, role: Role) -> Result<Vec<u32>, BchError> {
     find_nodes(t, 0, |_, s| s.state_compat() != SnapshotState::deleted && points_at(s, role, id))
 }
 
 /// Missing node @id's place, as the nodes around it have it - if they agree:
 /// one or two children naming it as parent, in one tree, and above them the
 /// tree's key naming it as root, or one node of the tree naming it as child.
-fn missing_interior(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<Place>, BchError> {
+fn missing_interior(t: &TransAttempt<'_>, id: u32) -> Result<Option<Place>, BchError> {
     let fs = t.fs();
 
     let children = nodes_naming(t, id, Role::Child)?;
@@ -729,7 +729,7 @@ fn missing_interior(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<Place>, 
 /// interior node of the tree with an empty child slot - a live interior node
 /// has two children, so that's where one was lost - above @id and not below
 /// it. 0 if there's none, or more than one.
-fn vacancy(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<u32, BchError> {
+fn vacancy(t: &TransAttempt<'_>, id: u32, tree: u32) -> Result<u32, BchError> {
     let fs = t.fs();
 
     let vacant = find_nodes(t, id + 1, |c_id, s| {
@@ -779,7 +779,7 @@ impl ToText for EdgeNodes<'_, '_> {
 /// Walking from deleted node @s past the deleted nodes beyond it, in the
 /// direction @role's pointer goes: the nearest one that isn't deleted, 0 if
 /// they all are - None if the chain is too long to be anything but damage.
-fn past_deleted(t: &TransAttempt<'_, '_>, s: &Snapshot, role: Role)
+fn past_deleted(t: &TransAttempt<'_>, s: &Snapshot, role: Role)
     -> Result<Option<u32>, BchError>
 {
     let next = |s: &Snapshot| match role {
@@ -808,7 +808,7 @@ fn past_deleted(t: &TransAttempt<'_, '_>, s: &Snapshot, role: Role)
 /// undelete relinks through the parent - and of two updates of a key, the
 /// later's the one committed.
 fn check_edge<'a, 't>(
-    t:        &TransAttempt<'a, 't>,
+    t:        &'a TransAttempt<'t>,
     n:        &mut CowKey<'_, '_, 'a, 't, Snapshot>,
     role:     Role,
     other_id: u32,
@@ -1000,7 +1000,7 @@ fn check_edge<'a, 't>(
 
 /// Whether @id's tree pointer, @tree, names a tree that exists and whose
 /// root @id descends from.
-fn tree_ptr_good(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<bool, BchError> {
+fn tree_ptr_good(t: &TransAttempt<'_>, id: u32, tree: u32) -> Result<bool, BchError> {
     let Some(st) = snapshot::tree_lookup(t, tree).found()? else { return Ok(false) };
     Ok(t.fs().snapshots.is_ancestor_by_parents(id, st.root_snapshot.get()))
 }
@@ -1008,7 +1008,7 @@ fn tree_ptr_good(t: &TransAttempt<'_, '_>, id: u32, tree: u32) -> Result<bool, B
 /// Snapshot node @n's tree pointer was wrong: make sure its root's is right -
 /// creating a tree if there isn't one for it - and point @n at that.
 fn tree_ptr_repair<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -1047,7 +1047,7 @@ fn tree_ptr_repair<'a, 't>(
 
 /// Depth is derived from the parent - and the parent was visited first.
 fn check_depth<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -1075,7 +1075,7 @@ fn check_depth<'a, 't>(
 
 /// Every skiplist entry is an ancestor - none, for a root.
 fn check_skiplists<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -1111,7 +1111,7 @@ fn check_skiplists<'a, 't>(
 
 /// The subvolume backref, against the subvolume it names.
 fn check_to_subvol<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
     n: &mut CowKey<'_, '_, 'a, 't, Snapshot>,
 ) -> Result<(), BchError> {
     let fs = t.fs();
@@ -1251,7 +1251,7 @@ fn check_to_subvol<'a, 't>(
 }
 
 fn check_snapshot<'a, 't>(
-    t:    &TransAttempt<'a, 't>,
+    t:    &'a TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {
@@ -1366,7 +1366,7 @@ impl TreeReconstruct {
 
 /// Recreate missing node @id, a tree to itself: with a tree key, if there
 /// isn't one with it as the root.
-fn recreate_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+fn recreate_node(t: &TransAttempt<'_>, id: u32) -> Result<(), BchError> {
     let tree_id = find_key(t, Btree::snapshot_trees, |k| {
         k.arm::<SnapshotTree>().map(|k| k.v()).is_some_and(|st| st.root_snapshot.get() == id)
     })?;
@@ -1386,7 +1386,7 @@ fn recreate_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
 /// missing: where what's left places it. The interior node its children and
 /// the node or tree above have it as; else a leaf in its tree's one empty
 /// child slot; else a tree to itself, the ancestry it had lost.
-fn reconstruct_node(t: &TransAttempt<'_, '_>, id: u32, tree: &[u32]) -> Result<(), BchError> {
+fn reconstruct_node(t: &TransAttempt<'_>, id: u32, tree: &[u32]) -> Result<(), BchError> {
     let fs = t.fs();
 
     if fs.snapshots.id_state(id) != IdState::SNAPSHOT_ID_empty {
@@ -1474,7 +1474,7 @@ crate::recovery_pass!(reconstruct_snapshots => reconstruct_snapshots);
 /// an inode there, or the next deletion strands it again: copy one down if
 /// it's only inherited. A missing inode is left for full fsck.
 fn key_has_inode_in_snapshot(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     btree:    Btree,
     inum:     u64,
     snapshot: u32,
@@ -1500,7 +1500,7 @@ fn key_has_inode_in_snapshot(
 /// moved to a live descendant - true if so, for the caller to skip it. With
 /// no @iter - the promote path - it can't be repaired, and is just skipped.
 pub(crate) fn check_key_has_snapshot<'a>(
-    t:    &TransAttempt<'a, '_>,
+    t:    &'a TransAttempt<'_>,
     iter: Option<&BtreeIter<'a>>,
     k:    BkeySC<'_>,
 ) -> Result<bool, BchError> {

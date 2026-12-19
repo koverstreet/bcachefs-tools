@@ -1385,7 +1385,7 @@ impl<R: RawTimedLock, G, P> Locked<R, G, P> {
     /// lock(), in attempt @t: if it isn't free, the btree locks are dropped
     /// to wait for it - and past a short wait, the SRCU lock: lock_timed().
     /// An error is drop_locks_do()'s relock, the lock not held: a restart.
-    pub fn lock_trans(&self, t: &TransAttempt<'_, '_>) -> Result<ExclusiveGuard<'_, R, G, P>, BchError> {
+    pub fn lock_trans(&self, t: &TransAttempt<'_>) -> Result<ExclusiveGuard<'_, R, G, P>, BchError> {
         match self.try_lock() {
             Some(g) => Ok(g),
             None    => t.drop_locks_do(|| Ok(t.trans().lock_timed(self))),
@@ -1394,7 +1394,7 @@ impl<R: RawTimedLock, G, P> Locked<R, G, P> {
 
     /// lock_trans(), the btree locks left dropped if they were: for a caller
     /// taking more than one, and relocking once after.
-    pub fn lock_trans_norelock(&self, t: &TransAttempt<'_, '_>) -> ExclusiveGuard<'_, R, G, P> {
+    pub fn lock_trans_norelock(&self, t: &TransAttempt<'_>) -> ExclusiveGuard<'_, R, G, P> {
         self.try_lock().unwrap_or_else(|| {
             t.unlock();
             t.trans().lock_timed(self)

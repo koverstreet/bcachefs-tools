@@ -137,7 +137,7 @@ impl BtreeNode {
  * the "leaves don't cross shard boundaries" constraint).
  */
 /// Whether @pos's leaf spanned a shard boundary, and was split at it.
-fn split_at_shard_boundary(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
+fn split_at_shard_boundary(t: &TransAttempt<'_>, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
     let mut iter = BtreeNodeIter::new(t, btree, pos, 0, 0, BtreeIterFlags::empty());
     iter.iter().traverse(t)?;
     let path = iter.iter().path;

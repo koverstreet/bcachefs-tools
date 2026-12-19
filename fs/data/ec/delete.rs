@@ -17,7 +17,7 @@ use crate::{btree_trans, fs_inconsistent, prt};
 use crate::format::Btree;
 
 /// If it's empty. @is_open: the caller holds it open, so it must exist.
-pub(crate) fn stripe_delete(t: &TransAttempt<'_, '_>, idx: u64, is_open: bool) -> Result<(), BchError> {
+pub(crate) fn stripe_delete(t: &TransAttempt<'_>, idx: u64, is_open: bool) -> Result<(), BchError> {
     let fs = t.fs();
     let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::INTENT);
     let k = iter.peek_slot(t)?.expect("a slot");

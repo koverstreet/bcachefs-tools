@@ -412,7 +412,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// error thrown.
     ///
     /// XXX: we should kill the LRU entry here if the bucket's not valid.
-    fn bucket_is_movable(t: &TransAttempt<'_, '_>, bucket: Bpos, time: u64)
+    fn bucket_is_movable(t: &TransAttempt<'_>, bucket: Bpos, time: u64)
         -> Result<Option<u32>, BchError>
     {
         let fs = t.fs();
@@ -461,7 +461,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// counted - come after its last btree access, so a restart retrying
     /// the key it was for repeats none of them; and one that retries a
     /// stripe's key finds its earlier blocks in flight.
-    fn try_add(&self, t: &TransAttempt<'_, '_>, batch: &mut Batch<'f>, bucket: Bpos, time: u64)
+    fn try_add(&self, t: &TransAttempt<'_>, batch: &mut Batch<'f>, bucket: Bpos, time: u64)
         -> Result<bool, BchError>
     {
         let Some(generation) = Self::bucket_is_movable(t, bucket, time)? else { return Ok(false) };
@@ -537,7 +537,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// The stripe at @lru_k's lru entry, if it's still there and its entry's
     /// current - the lru is updated through the write buffer - and it has a
     /// block, data or parity, on a device of @on: evacuating it frees them all.
-    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>, lru_k: Bpos, on: &DevsMask)
+    fn lru_stripe<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>, lru_k: Bpos, on: &DevsMask)
         -> Result<Option<StripeK<'k>>, BchError>
     {
         let lru = LruPos::from_bpos(lru_k);

@@ -84,7 +84,7 @@ pub trait BkeyOps: SumRefinement<AnyVal<Unvalidated>, Of: BkeyVal<State = Unvali
     fn compat(_btree: Btree, _version: MetadataVersion, _big_endian: bool, _write: bool,
               _k: BkeyS<'_, In<Self, Unvalidated>>) {}
 
-    fn check_repair(_t: &TransAttempt<'_, '_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
+    fn check_repair(_t: &TransAttempt<'_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
                     _k: BkeySC<'_>) -> Result<(), BchError> {
         Ok(())
     }

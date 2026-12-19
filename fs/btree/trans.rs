@@ -111,9 +111,13 @@ pub struct BtreeTransBits {
     has_interior_updates:           bool,
     /* Rust's: the path table is borrowed (btree/path.rs's Paths) */
     paths_borrowed:                 bool,
-    /* Rust's: the TransAttempts made and not yet ended */
-    #[bits(8)] attempts_live:       u8,
-    __pad24:                        u8,
+    /* Rust's: the attempt scopes open, a loop's or a driver's; whether the
+     * current attempt is usable - begun, not since ended; and whether it was
+     * ended by a scope nested in it closing */
+    #[bits(8)] attempt_scopes:      u8,
+    attempt_live:                   bool,
+    attempt_ended_nested:           bool,
+    #[bits(6)] __pad26:             u8,
     #[bits(16, from = BchError::opt_from_bits, into = BchError::opt_into_bits)]
     pub restarted: Option<BchError>,
     __pad:                          u16,
@@ -152,6 +156,9 @@ pub struct BtreeTrans<'f> {
     #[members]
     pub bits: Cell<BtreeTransBits>,
     pub restart_count: Cell<u32>,
+    /* Rust's: the current attempt's restart_count, as it began - or as
+     * restarts_handled() took it */
+    pub(in crate::btree) attempt_restart_count: Cell<u32>,
     #[cfg(CONFIG_BCACHEFS_INJECT_TRANSACTION_RESTARTS)]
     pub restart_count_this_trans: Cell<u32>,
     /*

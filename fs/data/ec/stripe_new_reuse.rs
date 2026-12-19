@@ -109,7 +109,7 @@ fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> b
 /// gone or changed (the lru races with the write buffer) or open already. An
 /// empty one that isn't open is deleted - a commit, restarting the caller's
 /// walk.
-fn get_old_stripe(t: &TransAttempt<'_, '_>, s: &mut Internal, idx: u64)
+fn get_old_stripe(t: &TransAttempt<'_>, s: &mut Internal, idx: u64)
     -> Result<Option<StripeBlocks>, BchError>
 {
     let fs = t.fs();
@@ -178,7 +178,7 @@ pub(crate) fn init_new_stripe_from_old(s: &mut Internal, carry: StripeBlockMask,
     }
 }
 
-fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
+fn stripe_reuse(t: &TransAttempt<'_>, s: &mut Internal) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(lru) = stripe_reuse_lru(s.new_stripe.stripe().v()) else {
         return fs.throw(Errcode::stripe_alloc_blocked);
@@ -198,7 +198,7 @@ fn stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchErr
 
 /// Reuse is an optimization: only errors that mean allocating can't work
 /// either are returned.
-pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Result<(), BchError> {
+pub(crate) fn try_stripe_reuse(t: &TransAttempt<'_>, s: &mut Internal) -> Result<(), BchError> {
     match stripe_reuse(t, s) {
         Err(e) if e.is_restart() || e.matches(Errno::EROFS) => Err(e),
         _ => Ok(()),

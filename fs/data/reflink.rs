@@ -194,7 +194,7 @@ impl Indexed for ReflinkGc {
 /// next one, missing, if none does: counted, for gc, and its end the next
 /// @idx. As gc_trigger_reflink_p_segment().
 fn gc_segment(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     p:            BkeySC<'_, ReflinkP>,
     idx:          &mut u64,
     flags:        UpdateTriggerFlags,
@@ -230,7 +230,7 @@ fn gc_segment(
 /// Count @p's references over @refs into gc's table: as reflink_p_gc_idx().
 /// With @check_repair, what isn't there is the missing indirect extent error.
 fn gc_idx(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     p:            BkeySC<'_, ReflinkP>,
     refs:         Range<u64>,
     flags:        UpdateTriggerFlags,
@@ -251,7 +251,7 @@ fn gc_idx(
 
 /// Check @k's refcount against gc's count.
 fn gc_write_reflink_key(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     iter: &BtreeIter<'_>,
     k:    BkeySC<'_>,
     idx:  &mut usize,
@@ -418,7 +418,7 @@ impl BkeyOps for ReflinkP {
         true
     }
 
-    fn check_repair(t: &TransAttempt<'_, '_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
+    fn check_repair(t: &TransAttempt<'_>, _iter: &BtreeIter<'_>, _btree: Btree, _level: u32,
                     k: BkeySC<'_>) -> Result<(), BchError> {
         let p = k.arm::<ReflinkP>().expect("a reflink_p");
         gc_idx(t, p, p.refd(), UpdateTriggerFlags::empty(), true)
@@ -495,7 +495,7 @@ impl BkeyOps for IndirectInlineDataV2 {
 /// A reflink_p to an indirect extent that's there after all: its error flag
 /// cleared.
 #[cold]
-fn indirect_extent_not_missing(t: &TransAttempt<'_, '_>, p: BkeySC<'_, ReflinkP>, should_commit: bool)
+fn indirect_extent_not_missing(t: &TransAttempt<'_>, p: BkeySC<'_, ReflinkP>, should_commit: bool)
     -> Result<(), BchError>
 {
     let mut new = t.bkey_make_mut_noupdate(p)?;
@@ -516,7 +516,7 @@ fn indirect_extent_not_missing(t: &TransAttempt<'_, '_>, p: BkeySC<'_, ReflinkP>
 /// or else by flagging @p's missing part REFLINK_P_ERROR.
 #[cold]
 fn indirect_extent_missing_error(
-    t:             &TransAttempt<'_, '_>,
+    t:             &TransAttempt<'_>,
     p:             BkeySC<'_, ReflinkP>,
     missing:       Range<u64>,
     should_commit: bool,
@@ -589,7 +589,7 @@ fn indirect_extent_missing_error(
 /// expect to have to do a transaction commit, and for triggers, which should
 /// not be doing one: only a repair, with @should_commit, commits.
 pub fn lookup_indirect_extent<'a, 'k>(
-    t:                  &'k TransAttempt<'a, '_>,
+    t:                  &'a TransAttempt<'_>,
     iter:               &'k mut BtreeIter<'a>,
     offset_into_extent: &mut i64,
     p:                  BkeySC<'_, ReflinkP>,
@@ -623,7 +623,7 @@ pub fn lookup_indirect_extent<'a, 'k>(
 /// The indirect extent of @p's range at @idx: its refcount taken, or dropped,
 /// and on insert, @p's pads widened to cover it. @idx moves to its end.
 fn trans_trigger_reflink_p_segment(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     p:     &mut BkeyI<ReflinkP>,
     idx:   &mut u64,
     flags: UpdateTriggerFlags,
@@ -670,7 +670,7 @@ fn trans_trigger_reflink_p_segment(
 
 /// @p's references, taken or dropped - transactionally, a segment at a time,
 /// and for gc, counted in its table.
-fn trigger_reflink_p_key(t: &TransAttempt<'_, '_>, p: &mut BkeyI<ReflinkP>, flags: UpdateTriggerFlags)
+fn trigger_reflink_p_key(t: &TransAttempt<'_>, p: &mut BkeyI<ReflinkP>, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
     let refd = BkeySC::from(&*p).refd();
@@ -701,7 +701,7 @@ fn set_pads(k: &mut BkeyS<'_>, front_pad: Le32, back_pad: Le32) {
  * from the const key it walks - and the pads the walk ends with are written
  * back to @op.new.
  */
-fn trigger_reflink_p(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger_reflink_p(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::INSERT) {
         set_pads(&mut op.new.as_s(), 0.into(), 0.into());
     }
@@ -739,7 +739,7 @@ fn check_indirect_extent_deleting(op: &mut TriggerOp<'_, '_>) {
     }
 }
 
-fn trigger_reflink_v(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger_reflink_v(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::INSERT) {
         check_indirect_extent_deleting(op);
     }
@@ -749,7 +749,7 @@ fn trigger_reflink_v(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Re
 
 static REFLINK_V: Trigger = Trigger(trigger_reflink_v);
 
-fn trigger_indirect_inline_data(_t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger_indirect_inline_data(_t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     check_indirect_extent_deleting(op);
     Ok(())
 }
@@ -762,7 +762,7 @@ static INDIRECT_INLINE_DATA: Trigger = Trigger(trigger_indirect_inline_data);
 /// extent in the reflink btree, and @orig becomes a reflink_p to it, in its
 /// buffer - which has to have room for one. The reflink_p is returned.
 pub fn make_extent_indirect<'a, 't>(
-    t:                               &TransAttempt<'a, 't>,
+    t:                               &'a TransAttempt<'t>,
     extent_iter:                     &BtreeIter<'a>,
     mut orig:                        TransBkey<'a, 't>,
     reflink_p_may_update_opts_field: bool,

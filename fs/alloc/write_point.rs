@@ -235,7 +235,7 @@ impl Fs {
     /// already dropped one since @old_nr: its buckets onto the partial list.
     /// Whether there are fewer: an allocation failed for space is worth
     /// retrying.
-    pub(crate) fn try_decrease_writepoints(&self, t: &TransAttempt<'_, '_>, old_nr: u32) -> bool {
+    pub(crate) fn try_decrease_writepoints(&self, t: &TransAttempt<'_>, old_nr: u32) -> bool {
         let a = &self.allocator;
         let wp = {
             let mut g = a.write_points_hash_lock.lock();
@@ -264,7 +264,7 @@ impl Fs {
     /// Waiting for its lock may drop the btree locks: the caller relocks.
     // not inlined: alloc_sectors_req() allocates under its frame
     #[inline(never)]
-    pub(crate) fn writepoint_find<'a>(&'a self, t: &TransAttempt<'_, '_>, spec: WritePointSpec<'a>)
+    pub(crate) fn writepoint_find<'a>(&'a self, t: &TransAttempt<'_>, spec: WritePointSpec<'a>)
         -> (&'a WritePoint, WritePointGuard<'a>)
     {
         let a = &self.allocator;

@@ -142,7 +142,7 @@ fn visible_key<T: HashTable>(inum: SubvolInum, k: BkeySC<'_>) -> Option<TableKey
 /// In inode @inum as seen in @snapshot: the key found, through @iter, or
 /// ENOENT_str_hash_lookup.
 pub fn lookup_in_snapshot<'i, 'a, T: HashTable>(
-    t:         &'i TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &'i mut BtreeIter<'a>,
     hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
@@ -168,7 +168,7 @@ pub fn lookup_in_snapshot<'i, 'a, T: HashTable>(
 /// In subvolume and inode @inum: the key found, through @iter, or
 /// ENOENT_str_hash_lookup.
 pub fn lookup<'i, 'a, T: HashTable>(
-    t:         &'i TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &'i mut BtreeIter<'a>,
     hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
@@ -183,7 +183,7 @@ pub fn lookup<'i, 'a, T: HashTable>(
 /// @inum - the first that holds no visible key. ENOSPC_str_hash_create if the
 /// table is full.
 pub fn hole<'a, T: HashTable>(
-    t:         &TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &mut BtreeIter<'a>,
     hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
@@ -204,7 +204,7 @@ pub fn hole<'a, T: HashTable>(
 /// Whether deleting the key at @start needs a whiteout left in its place: a
 /// later key in the same probe sequence would be cut off without one.
 pub fn needs_whiteout<'t, T: HashTable>(
-    t:         &TransAttempt<'_, 't>,
+    t:         &TransAttempt<'t>,
     hash_info: &HashInfo<'_>,
     start:     &BtreeIter<'t>,
 ) -> Result<bool, BchError> {
@@ -239,7 +239,7 @@ pub enum SetFlag {
 /// With SetFlags::MUST_CREATE, a key of the same name already there is
 /// returned instead, through @iter; with MUST_REPLACE, there must be one.
 fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
-    t:            &'i TransAttempt<'a, 't>,
+    t:            &'a TransAttempt<'t>,
     iter:         &'i mut BtreeIter<'a>,
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
@@ -294,7 +294,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
 /// In inode @inum as seen in @snapshot: where it went. EEXIST_str_hash_set if
 /// its name is taken.
 pub fn set_in_snapshot<'a, 't, T: HashTable>(
-    t:            &TransAttempt<'a, 't>,
+    t:            &'a TransAttempt<'t>,
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
@@ -314,7 +314,7 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
 /// In subvolume and inode @inum: where it went. EEXIST_str_hash_set if its
 /// name is taken.
 pub fn set<'a, 't, T: HashTable>(
-    t:            &TransAttempt<'a, 't>,
+    t:            &'a TransAttempt<'t>,
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     mut insert:   TransBkey<'a, 't, TableVal<T>>,
@@ -329,7 +329,7 @@ pub fn set<'a, 't, T: HashTable>(
 
 /// Leaves a whiteout if a later key in the same probe sequence needs one.
 pub fn delete_at<'t, T: HashTable>(
-    t:         &TransAttempt<'_, 't>,
+    t:         &TransAttempt<'t>,
     hash_info: &HashInfo<'_>,
     iter:      &mut BtreeIter<'t>,
     flags:     UpdateTriggerFlags,
@@ -340,7 +340,7 @@ pub fn delete_at<'t, T: HashTable>(
 
 /// A key deleting @pos: a whiteout, if a later key in its probe sequence needs
 /// one - @whiteout - else a deletion.
-pub fn deletion<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos, whiteout: bool)
+pub fn deletion<'a, 't>(t: &'a TransAttempt<'t>, pos: Bpos, whiteout: bool)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     Ok(if whiteout {
@@ -352,7 +352,7 @@ pub fn deletion<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos, whiteout: bool)
 
 /// In subvolume and inode @inum. ENOENT_str_hash_lookup if it isn't there.
 pub fn delete<T: HashTable>(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
     key:       &T::Key<'_>,
@@ -434,7 +434,7 @@ pub fn hash_info_init<'f>(
 /// from its snapshot root's - is repaired and committed, and returned as a
 /// restart: whatever the caller has cached about the inode is stale then.
 pub fn check_key<T: HashTable>(
-    t:                   &TransAttempt<'_, '_>,
+    t:                   &TransAttempt<'_>,
     s:                   Option<&mut SnapshotsSeen>,
     hash_info:           &mut HashInfo<'_>,
     k:                   BkeySC<'_>,
@@ -482,7 +482,7 @@ fn needs_check<'k, T: HashTable>(hash_info: &HashInfo<'_>, k: BkeySC<'k>)
 /// Every version of an inode has the same hash seed and type: make
 /// @bad_inode's match @snapshot_root's.
 pub fn repair_inode_hash_info(
-    t:             &TransAttempt<'_, '_>,
+    t:             &TransAttempt<'_>,
     bad_inode:     &mut InodeUnpacked,
     snapshot_root: &InodeUnpacked,
 ) -> Result<(), BchError> {
@@ -508,7 +508,7 @@ pub fn repair_inode_hash_info(
 
 /// Whether dirent @d points at something that exists, as seen from its
 /// snapshot: a subvolume, or an inode.
-fn dirent_has_target(t: &TransAttempt<'_, '_>, d: BkeySC<'_>) -> Result<bool, BchError> {
+fn dirent_has_target(t: &TransAttempt<'_>, d: BkeySC<'_>) -> Result<bool, BchError> {
     match Dirent::new(d).expect("a dirent").target() {
         DirentTarget::Subvol { child, .. } =>
             Ok(subvolume::find_not_deleted(t, child).found()?.is_some()),
@@ -529,7 +529,7 @@ enum DupResolution {
     RenameK,
 }
 
-fn hash_pick_winner<T: HashTable>(t: &TransAttempt<'_, '_>, k: TableKey<'_, T>, dup: TableKey<'_, T>)
+fn hash_pick_winner<T: HashTable>(t: &TransAttempt<'_>, k: TableKey<'_, T>, dup: TableKey<'_, T>)
     -> Result<DupResolution, BchError>
 {
     use DupResolution::*;
@@ -559,7 +559,7 @@ enum Seen<'r> {
 }
 
 impl Seen<'_> {
-    fn get(&mut self, t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
+    fn get(&mut self, t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
         -> Result<&mut SnapshotsSeen, BchError>
     {
         match self {
@@ -585,7 +585,7 @@ impl Repair<'_, '_> {
     /// @new, at @pos, may be a dirent that moved: point its inodes at it.
     fn update_backpointers<T: HashTable>(
         &mut self,
-        t:   &TransAttempt<'_, '_>,
+        t:   &TransAttempt<'_>,
         pos: Bpos,
         new: &BkeyI,
     ) -> Result<(), BchError> {
@@ -595,7 +595,7 @@ impl Repair<'_, '_> {
 
     /// All versions of an inode must have the same hash seed and type: check
     /// the hash info in use is the snapshot root's, before repairing with it.
-    fn check_hash_info(&mut self, t: &TransAttempt<'_, '_>, inum: u64) -> Result<(), BchError> {
+    fn check_hash_info(&mut self, t: &TransAttempt<'_>, inum: u64) -> Result<(), BchError> {
         let fs = t.fs();
         let hash_info = &*self.hash_info;
 
@@ -617,7 +617,7 @@ impl Repair<'_, '_> {
     /// Give dirent @old a new name, "<name>.fsck_renamed-<n>", in the same
     /// directory and snapshot - to keep both of two valid dirents with the
     /// same name.
-    fn rename_dirent(&mut self, t: &TransAttempt<'_, '_>, old: BkeySC<'_>)
+    fn rename_dirent(&mut self, t: &TransAttempt<'_>, old: BkeySC<'_>)
         -> Result<(), BchError>
     {
         let fs = t.fs();
@@ -669,7 +669,7 @@ impl Repair<'_, '_> {
     /// delete one, or rename @k out of the way.
     fn dup_entries<T: HashTable>(
         &mut self,
-        t:   &TransAttempt<'_, '_>,
+        t:   &TransAttempt<'_>,
         k:   TableKey<'_, T>,
         dup: TableKey<'_, T>,
     ) -> Result<(), BchError> {
@@ -708,7 +708,7 @@ impl Repair<'_, '_> {
     /// duplicate.
     fn repair_key<T: HashTable>(
         &mut self,
-        t:   &TransAttempt<'_, '_>,
+        t:   &TransAttempt<'_>,
         k:   TableKey<'_, T>,
         dup: Option<TableKey<'_, T>>,
     ) -> Result<(), BchError> {
@@ -744,7 +744,7 @@ impl Repair<'_, '_> {
 
     /// @k can't be found by lookup - it's before the slot @hash it hashes
     /// to, or there's a hole in between: move it.
-    fn bad_hash<T: HashTable>(&mut self, t: &TransAttempt<'_, '_>, k: TableKey<'_, T>, hash: u64)
+    fn bad_hash<T: HashTable>(&mut self, t: &TransAttempt<'_>, k: TableKey<'_, T>, hash: u64)
         -> Result<(), BchError>
     {
         self.check_hash_info(t, k.k.p.inode)?;
@@ -760,7 +760,7 @@ impl Repair<'_, '_> {
     /// A dirent's casefolding has to match its directory's: if it doesn't,
     /// recreate it with the directory's, and return str_hash_key_repaired - @k
     /// is gone.
-    fn check_dirent(&mut self, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
+    fn check_dirent(&mut self, t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
         let fs = t.fs();
         let d = Dirent::new(k).expect("a dirent");
 
@@ -783,7 +783,7 @@ impl Repair<'_, '_> {
 
     /// The rest of check_key(), for a key not at the offset it hashes to:
     /// walk its probe sequence for an empty slot or a duplicate.
-    fn check_key<T: HashTable>(&mut self, t: &TransAttempt<'_, '_>, hash_k: TableKey<'_, T>)
+    fn check_key<T: HashTable>(&mut self, t: &TransAttempt<'_>, hash_k: TableKey<'_, T>)
         -> Result<(), BchError>
     {
         let hash = T::hash_bkey(self.hash_info, hash_k);

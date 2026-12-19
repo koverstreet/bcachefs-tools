@@ -56,7 +56,7 @@ where
     }
 
     /// The key, made mutable and queued as its update if it isn't yet.
-    pub fn u(&mut self, t: &TransAttempt<'a, 't>) -> Result<&mut TransBkey<'a, 't, K>, BchError> {
+    pub fn u(&mut self, t: &'a TransAttempt<'t>) -> Result<&mut TransBkey<'a, 't, K>, BchError> {
         if self.u.is_none() {
             let u = t.bkey_make_mut_noupdate(self.k)?;
             self.u = Some(t.update_lent(self.iter, u, UpdateTriggerFlags::empty())?);
@@ -65,7 +65,7 @@ where
     }
 
     /// The value, to repair.
-    pub fn v_mut(&mut self, t: &TransAttempt<'a, 't>) -> Result<&mut K, BchError> {
+    pub fn v_mut(&mut self, t: &'a TransAttempt<'t>) -> Result<&mut K, BchError> {
         Ok(self.u(t)?.v_mut())
     }
 

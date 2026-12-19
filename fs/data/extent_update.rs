@@ -89,7 +89,7 @@ impl Count {
     }
 }
 
-impl<'t> TransAttempt<'_, 't> {
+impl<'t> TransAttempt<'t> {
     /// The iterators overwriting @k takes, @offset into it - besides its
     /// own, which the caller's counted: whether the count's full.
     fn count_iters_for_insert(&self, k: BkeySC<'_>, offset: u64, n: &mut Count) -> Result<bool, BchError> {
@@ -237,7 +237,7 @@ impl ExtentUpdateOpts<'_, '_> {
     }
 }
 
-impl<'t> TransAttempt<'_, 't> {
+impl<'t> TransAttempt<'t> {
     /// @new's SectorOverwrites, from @extent_iter at @new's start.
     pub fn sum_sector_overwrites(&self, extent_iter: &BtreeIter<'t>, new: &BkeyI) -> Result<SectorOverwrites, BchError> {
         let fs = self.fs();

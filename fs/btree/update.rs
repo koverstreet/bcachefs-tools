@@ -341,7 +341,7 @@ impl Fs {
  * as C walks them.
  */
 /// A commit hook: commit_hook()'s.
-pub type CommitHook = Box<dyn Fn(&TransAttempt<'_, '_>) -> Result<(), BchError>>;
+pub type CommitHook = Box<dyn Fn(&TransAttempt<'_>) -> Result<(), BchError>>;
 
 #[derive(MaybeZeroable)]
 pub struct BtreeTransSubbuf<T: ?Sized> {
@@ -389,16 +389,16 @@ impl<T: ?Sized> BtreeTransSubbuf<T> {
 }
 
 impl<T: SelfSized + Unsized + ?Sized> BtreeTransSubbuf<T> {
-    pub fn iter<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(Entries<'_, T, Validated>) -> R) -> R {
+    pub fn iter<R>(self, t: &TransAttempt<'_>, f: impl FnOnce(Entries<'_, T, Validated>) -> R) -> R {
         self.with(t.trans(), |s| f(s.iter()))
     }
 
-    pub fn iter_mut<R>(self, t: &TransAttempt<'_, '_>, f: impl FnOnce(EntriesMut<'_, T, Validated>) -> R) -> R {
+    pub fn iter_mut<R>(self, t: &TransAttempt<'_>, f: impl FnOnce(EntriesMut<'_, T, Validated>) -> R) -> R {
         self.with_mut(t.trans(), |s| f(s.iter_mut()))
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// The updates queued, for an error message.
     #[cold]
     pub fn updates_to_text(&self, out: &mut Printbuf) {
@@ -565,15 +565,15 @@ impl TransAttempt<'_, '_> {
     }
 }
 
-impl<'a, 't> TransAttempt<'a, 't> {
+impl<'a, 't> TransAttempt<'t> {
     /// Run @f in this attempt's commit, under its btree write locks. It runs
     /// before the commit is certain - what follows can still fail it - and a
     /// restart drops it, with the rest of what's queued.
     ///
     /// Copy, as its allocation may be tried twice: allocate_dropping_locks().
-    pub fn commit_hook<F>(&self, f: F) -> Result<(), BchError>
+    pub fn commit_hook<F>(&'a self, f: F) -> Result<(), BchError>
     where
-        F: Fn(&TransAttempt<'_, '_>) -> Result<(), BchError> + Copy + 'static,
+        F: Fn(&TransAttempt<'_>) -> Result<(), BchError> + Copy + 'static,
     {
         let hooks = &self.trans().hooks;
         let mut v = hooks.take();
@@ -589,7 +589,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// read through the key cache - and @flags for the update: C passes both
     /// in one enum.
     pub fn bkey_get_mut<K: BkeyWhole, R>(
-        &self,
+        &'a self,
         btree:      Btree,
         pos:        Bpos,
         iter_flags: BtreeIterFlags,
@@ -607,7 +607,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// @k, @edit's to edit, then queued as its update at @iter: nothing
     /// queued if @edit fails.
     pub fn edit_update<V: ?Sized + ValidatedVal, R>(
-        &self,
+        &'a self,
         iter:  &BtreeIter<'a>,
         mut k: TransBkey<'a, 't, V>,
         flags: UpdateTriggerFlags,
@@ -622,7 +622,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// then queued as its update, the update's from there. Nothing queued if
     /// @edit fails.
     pub fn bkey_make_mut<V: MutBkey + ?Sized, R>(
-        &self,
+        &'a self,
         iter:  &BtreeIter<'a>,
         k:     BkeySC<'_, V>,
         flags: UpdateTriggerFlags,
@@ -637,7 +637,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// Overwrite @old, the extent at @iter, with @new where they overlap.
     pub fn update_extent_overwrite(
-        &self,
+        &'a self,
         iter:      &BtreeIter<'a>,
         mut flags: UpdateTriggerFlags,
         old:       BkeySC<'_>,
@@ -684,7 +684,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
      * whiteouts that keep them from showing through where they shouldn't.
      */
     fn extent_overwrite_splits(
-        &self,
+        &'a self,
         iter:        &BtreeIter<'a>,
         flags:       UpdateTriggerFlags,
         old:         BkeySC<'_>,
@@ -760,7 +760,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(())
     }
 
-    fn update_extent(&self, orig_iter: &BtreeIter<'a>, mut insert: TransBkey<'a, 't>,
+    fn update_extent(&'a self, orig_iter: &BtreeIter<'a>, mut insert: TransBkey<'a, 't>,
                      flags: UpdateTriggerFlags) -> Result<(), BchError> {
         let fs = self.fs();
         let btree = orig_iter.btree();
@@ -839,7 +839,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         }
     }
 
-    fn extent_front_merge(&self, iter: &BtreeIter<'a>, k: BkeySC<'_>, insert: &mut TransBkey<'a, 't>,
+    fn extent_front_merge(&'a self, iter: &BtreeIter<'a>, k: BkeySC<'_>, insert: &mut TransBkey<'a, 't>,
                           flags: UpdateTriggerFlags) -> Result<(), BchError> {
         if unlikely(self.trans().journal_replay_not_finished()) {
             return Ok(());
@@ -862,7 +862,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(())
     }
 
-    fn extent_back_merge(&self, iter: &BtreeIter<'a>, insert: &mut TransBkey<'a, 't>, k: BkeySC<'_>)
+    fn extent_back_merge(&'a self, iter: &BtreeIter<'a>, insert: &mut TransBkey<'a, 't>, k: BkeySC<'_>)
         -> Result<(), BchError>
     {
         if unlikely(self.trans().journal_replay_not_finished()) {
@@ -880,7 +880,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// Have the commit reserve @sectors more, at @nr_replicas, for data an
     /// update rewrites.
-    pub fn extra_disk_res_add(&self, sectors: u64, nr_replicas: u32) {
+    pub fn extra_disk_res_add(&'a self, sectors: u64, nr_replicas: u32) {
         let t = self.trans();
         t.extra_disk_res.set(t.extra_disk_res.get() + sectors);
         t.extra_disk_res_replicas.set(t.extra_disk_res_replicas.get().max(nr_replicas as u8));
@@ -890,7 +890,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// shared: it doesn't move it - what it sets up there, the key cache
     /// path, is the iterator's own business. @key is the update's from here.
     pub fn update<V: ?Sized + ValidatedVal>(
-        &self,
+        &'a self,
         iter:  &BtreeIter<'a>,
         key:   TransBkey<'a, 't, V>,
         flags: UpdateTriggerFlags,
@@ -901,7 +901,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// update(), and the key lent back: edits to it are the update's, till
     /// the commit. Not for extents, whose updates cut their key to fit.
     pub fn update_lent<V: ?Sized + ValidatedVal>(
-        &self,
+        &'a self,
         iter:  &BtreeIter<'a>,
         key:   TransBkey<'a, 't, V>,
         flags: UpdateTriggerFlags,
@@ -910,7 +910,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.update_nonextent_ip(iter, key, flags, crate::ret_ip!())
     }
 
-    fn update_ip(&self, iter: &BtreeIter<'a>, key: TransBkey<'a, 't>,
+    fn update_ip(&'a self, iter: &BtreeIter<'a>, key: TransBkey<'a, 't>,
                  flags: UpdateTriggerFlags, ip: usize) -> Result<(), BchError> {
         if iter.is_extents() {
             return self.update_extent(iter, key, flags);
@@ -918,7 +918,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.update_nonextent_ip(iter, key, flags, ip).map(drop)
     }
 
-    fn update_nonextent_ip<V: ?Sized>(&self, iter: &BtreeIter<'a>, mut key: TransBkey<'a, 't, V>,
+    fn update_nonextent_ip<V: ?Sized>(&'a self, iter: &BtreeIter<'a>, mut key: TransBkey<'a, 't, V>,
                                       flags: UpdateTriggerFlags, ip: usize)
         -> Result<TransBkey<'a, 't, V>, BchError>
     {
@@ -979,7 +979,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// The update queued: its index in the transaction's updates.
-    fn update_by_path(&self, paths: &mut Paths<'_>, path_idx: PathIdx, key: QueuedKey, flags: UpdateTriggerFlags,
+    fn update_by_path(&'a self, paths: &mut Paths<'_>, path_idx: PathIdx, key: QueuedKey, flags: UpdateTriggerFlags,
                       ip: usize) -> usize
     {
         let fs = self.fs();
@@ -1060,7 +1060,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         i
     }
 
-    fn flush_new_cached_update(&self, i: usize, flags: UpdateTriggerFlags, ip: usize) -> Result<(), BchError> {
+    fn flush_new_cached_update(&'a self, i: usize, flags: UpdateTriggerFlags, ip: usize) -> Result<(), BchError> {
         let t = self.trans();
         let (btree, pos) = {
             let paths = t.paths();
@@ -1094,7 +1094,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(())
     }
 
-    fn update_get_key_cache(&self, paths: &mut Paths<'_>, iter: &BtreeIter<'a>) -> Result<(), BchError> {
+    fn update_get_key_cache(&'a self, paths: &mut Paths<'_>, iter: &BtreeIter<'a>) -> Result<(), BchError> {
         let t = self.trans();
         let kcp = iter.key_cache_path.get();
 
@@ -1131,7 +1131,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
      * When deleting, check if we need to emit a whiteout (because we're overwriting
      * something in an ancestor snapshot)
      */
-    fn need_whiteout_for_snapshot(&self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
+    fn need_whiteout_for_snapshot(&'a self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
         let snapshot = pos.snapshot;
 
         if self.fs().snapshots.parent(pos.snapshot).is_none_or(|p| p == 0) {
@@ -1170,7 +1170,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
      * to. Overwrite-only callers (not inserting) have no business
      * mutating @new (it's the deleted-dummy stub).
      */
-    pub(crate) fn update_grow(&self, btree: Btree, level: u32, pos: Bpos, needed_u64s: u32)
+    pub(crate) fn update_grow(&'a self, btree: Btree, level: u32, pos: Bpos, needed_u64s: u32)
         -> Result<*mut BkeyI<Val>, BchError>
     {
         let mut paths = self.trans().paths();
@@ -1188,7 +1188,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(new.as_ptr())
     }
 
-    fn key_has_snapshot_overwrites(&self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
+    fn key_has_snapshot_overwrites(&'a self, btree: Btree, pos: Bpos) -> Result<bool, BchError> {
         if !btree.has_snapshots() || self.fs().snapshots.is_leaf(pos.snapshot) == Ok(true) {
             return Ok(false);
         }
@@ -1199,7 +1199,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// A key moved from @old_pos to @new_pos, in the same snapshot: in every
     /// descendant snapshot where it was overwritten at @old_pos, whiteout
     /// @new_pos too, so it stays hidden there.
-    pub fn insert_snapshot_whiteouts(&self, btree: Btree, old_pos: Bpos, new_pos: Bpos)
+    pub fn insert_snapshot_whiteouts(&'a self, btree: Btree, old_pos: Bpos, new_pos: Bpos)
         -> Result<(), BchError>
     {
         assert_eq!(old_pos.snapshot, new_pos.snapshot);
@@ -1245,7 +1245,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// @btree is a bitset btree.
-    pub fn bit_mod(&self, btree: Btree, pos: Bpos, set: bool) -> Result<(), BchError> {
+    pub fn bit_mod(&'a self, btree: Btree, pos: Bpos, set: bool) -> Result<(), BchError> {
         let mut iter = BtreeIter::new(self, btree, pos, BtreeIterFlags::INTENT);
         iter.traverse(self)?;
         self.bit_mod_iter(&iter, set)
@@ -1254,7 +1254,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// Point @iter, intent locked, at the first empty slot in @btree between
     /// @start and @end, after the last key: ENOSPC_btree_slot if there's none.
     pub fn bkey_get_empty_slot(
-        &self,
+        &'a self,
         iter:  &mut BtreeIter<'a>,
         btree: Btree,
         start: Bpos,
@@ -1280,7 +1280,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// bit_mod(), through the write buffer.
-    pub fn bit_mod_buffered(&self, btree: Btree, pos: Bpos, set: bool) -> Result<(), BchError> {
+    pub fn bit_mod_buffered(&'a self, btree: Btree, pos: Bpos, set: bool) -> Result<(), BchError> {
         if set {
             self.update_buffered_key(btree, BkeyI::<Set>::at(pos).as_ref())
         } else {
@@ -1289,7 +1289,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// bit_mod(), at @iter's position.
-    pub fn bit_mod_iter(&self, iter: &BtreeIter<'a>, set: bool) -> Result<(), BchError> {
+    pub fn bit_mod_iter(&'a self, iter: &BtreeIter<'a>, set: bool) -> Result<(), BchError> {
         let mut k = self.bkey_alloc(BKEY_U64S as u32)?;
         let h = k.k_mut();
         *h = Bkey::new();
@@ -1305,11 +1305,11 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// @key, for write buffered @btree, through the write buffer. Copied -
     /// into the transaction's journal entries, or before journal replay's
     /// done, an update of its own.
-    pub fn update_buffered(&self, btree: Btree, key: impl AsRef<BkeyI>) -> Result<(), BchError> {
+    pub fn update_buffered(&'a self, btree: Btree, key: impl AsRef<BkeyI>) -> Result<(), BchError> {
         self.update_buffered_key(btree, key.as_ref())
     }
 
-    fn update_buffered_key(&self, btree: Btree, k: &BkeyI) -> Result<(), BchError> {
+    fn update_buffered_key(&'a self, btree: Btree, k: &BkeyI) -> Result<(), BchError> {
         insert_checks(self.fs(), btree, k)?;
 
         /*
@@ -1334,7 +1334,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     pub fn insert<V: ?Sized + ValidatedVal>(
-        &self,
+        &'a self,
         btree: impl Into<u32>,
         key:   TransBkey<'a, 't, V>,
         flags: UpdateTriggerFlags,
@@ -1344,7 +1344,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// As insert(), with flags for the iterator the insert goes through, too.
     pub fn insert_with<V: ?Sized + ValidatedVal>(
-        &self,
+        &'a self,
         btree:      impl Into<u32>,
         key:        TransBkey<'a, 't, V>,
         iter_flags: BtreeIterFlags,
@@ -1354,7 +1354,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// @iter_flags for the lookup, @flags for the update.
-    fn insert_raw(&self, btree: Btree, k: TransBkey<'a, 't>, iter_flags: BtreeIterFlags, flags: UpdateTriggerFlags)
+    fn insert_raw(&'a self, btree: Btree, k: TransBkey<'a, 't>, iter_flags: BtreeIterFlags, flags: UpdateTriggerFlags)
         -> Result<(), BchError>
     {
         let mut iter = BtreeIter::new(self, btree, k.k().p,
@@ -1364,7 +1364,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     pub fn insert_nonextent<V: ?Sized + ValidatedVal>(
-        &self,
+        &'a self,
         btree: impl Into<u32>,
         key:   TransBkey<'a, 't, V>,
         flags: UpdateTriggerFlags,
@@ -1372,7 +1372,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.insert_nonextent_raw(Btree(btree.into()), key.into_any(), flags)
     }
 
-    fn insert_nonextent_raw(&self, btree: Btree, k: TransBkey<'a, 't>, flags: UpdateTriggerFlags)
+    fn insert_nonextent_raw(&'a self, btree: Btree, k: TransBkey<'a, 't>, flags: UpdateTriggerFlags)
         -> Result<(), BchError>
     {
         let mut iter = BtreeIter::new(self, btree, k.k().p,
@@ -1382,7 +1382,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     pub fn delete_at(
-        &self,
+        &'a self,
         iter:  &BtreeIter<'a>,
         flags: UpdateTriggerFlags,
     ) -> Result<(), BchError> {
@@ -1393,7 +1393,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     pub fn delete(
-        &self,
+        &'a self,
         btree: impl Into<u32>,
         pos:   Bpos,
         flags: UpdateTriggerFlags,
@@ -1445,7 +1445,7 @@ impl BtreeTrans<'_> {
     }
 }
 
-fn delete_range_one<'t>(t: &TransAttempt<'_, 't>, iter: &mut BtreeIter<'t>, end: Bpos, flags: UpdateTriggerFlags)
+fn delete_range_one<'t>(t: &TransAttempt<'t>, iter: &mut BtreeIter<'t>, end: Bpos, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
     let Some((it, k)) = iter.peek_with(t, &mut t.trans().paths(), |i, t, p| i.peek_max_in(t, p, end))? else {

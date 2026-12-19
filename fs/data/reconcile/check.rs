@@ -65,7 +65,7 @@ fn btrees_to_text(out: &mut Printbuf, want: Option<Btree>, set: crate::Btrees) {
 
 /// The bit at @pos in work btree @iter's made whether it's @want's:
 /// fix_reconcile_work_btree().
-fn fix_work_btree(t: &TransAttempt<'_, '_>, want: Option<Btree>, pos: Bpos,
+fn fix_work_btree(t: &TransAttempt<'_>, want: Option<Btree>, pos: Bpos,
                   (iter, k): WorkKey<'_, '_>) -> Result<(), BchError> {
     let should = Some(iter.btree()) == want;
     let have = k.is_some_and(|k| k.is::<Set>());
@@ -81,7 +81,7 @@ fn fix_work_btree(t: &TransAttempt<'_, '_>, want: Option<Btree>, pos: Bpos,
 /// backpointer is made, so they go stale if the device's rotational flag
 /// changes while the work's pending. @bp's made @want, its phys btree entries
 /// moved with them: backpointer_set_reconcile_phys().
-fn backpointer_set_reconcile_phys(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>,
+fn backpointer_set_reconcile_phys(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                                   want: ReconcileWorkId) -> Result<(), BchError> {
     let have = bp.v().reconcile_phys();
 
@@ -99,7 +99,7 @@ fn backpointer_set_reconcile_phys(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backp
 
 /// @bp's reconcile phys bits, not @want - for @extent, if it's found -
 /// reported, and fixed: whether they were. reconcile_phys_wrong().
-fn reconcile_phys_wrong(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, want: ReconcileWorkId,
+fn reconcile_phys_wrong(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>, want: ReconcileWorkId,
                         extent: Option<BkeySC<'_>>) -> Result<bool, BchError> {
     let fs = t.fs();
     let for_extent = Msg(|out: &mut Printbuf| if let Some(e) = extent {
@@ -118,7 +118,7 @@ fn reconcile_phys_wrong(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, w
 /// only extents with work past pending have phys bits to check - so this
 /// costs a backpointer lookup per pointer, but only on those:
 /// check_extent_reconcile_phys().
-fn check_extent_reconcile_phys(t: &TransAttempt<'_, '_>, btree: Btree, k: BkeySC<'_>,
+fn check_extent_reconcile_phys(t: &TransAttempt<'_>, btree: Btree, k: BkeySC<'_>,
                                last_flushed: &mut WbMaybeFlush) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(kp) = k.arm::<Ptrs>() else { return Ok(()) };
@@ -156,7 +156,7 @@ fn check_extent_reconcile_phys(t: &TransAttempt<'_, '_>, btree: Btree, k: BkeySC
 /// One step of the walk of data btree @data_iter's against the work btrees
 /// @rb - work, hipri, pending - from @cur_pos, a work btree position, left
 /// where the step was: check_reconcile_work_one().
-fn check_reconcile_work_one<'t>(t: &TransAttempt<'_, 't>, data_iter: &mut BtreeIter<'t>, rb: &mut [BtreeIter<'t>; 3],
+fn check_reconcile_work_one<'t>(t: &TransAttempt<'t>, data_iter: &mut BtreeIter<'t>, rb: &mut [BtreeIter<'t>; 3],
                             s: &mut PerSnapshotIoOpts, last_flushed: &mut WbMaybeFlush, cur_pos: &mut Bpos)
     -> Result<(), BchError>
 {
@@ -267,7 +267,7 @@ fn check_reconcile_work_data_btrees(trans: &TransGuard<'_>) -> Result<(), BchErr
 /// One step of the walk of the backpointers against the phys btrees @phys -
 /// work, hipri - from @cur_pos, left where the step was:
 /// check_reconcile_work_phys_one().
-fn check_reconcile_work_phys_one<'t>(t: &TransAttempt<'_, 't>, bp_iter: &mut BtreeIter<'t>,
+fn check_reconcile_work_phys_one<'t>(t: &TransAttempt<'t>, bp_iter: &mut BtreeIter<'t>,
                                  phys: &mut [BtreeIter<'t>; 2], last_flushed: &mut WbMaybeFlush,
                                  cur_pos: &mut Bpos) -> Result<(), BchError>
 {
@@ -360,7 +360,7 @@ fn check_reconcile_work_phys(trans: &TransGuard<'_>) -> Result<(), BchError> {
 /// btree node pointer @k, at @level in @iter's btree: its reconcile options
 /// brought up to date, and its reconcile backpointer there and its, or made:
 /// check_reconcile_work_btree_key().
-fn check_reconcile_work_btree_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32,
+fn check_reconcile_work_btree_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, level: u32,
                                   k: BkeySC<'_, BtreePtrs>) -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -471,7 +471,7 @@ fn check_reconcile_btree_bps(trans: &TransGuard<'_>) -> Result<(), BchError> {
 /// refresh it: check_stripe_can_widen_one(). The reconcile_scan_stripes pass
 /// refreshes it when devices' RW state changes, and get_old_stripe() demotes
 /// it lazily on reuse; this surfaces one stuck out of sync.
-fn check_stripe_can_widen_one(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
+fn check_stripe_can_widen_one(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
                               cache: &mut WidenCache, scan_pending: bool) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(s) = k.arm::<Stripe>() else { return Ok(()) };

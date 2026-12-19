@@ -18,7 +18,7 @@ use crate::util::alloc::Vec;
 #[cstruct_macros::incoherent]
 impl PosixAcl {
     /// May unlock to allocate: a restart then.
-    pub(crate) fn from_entries(t: &TransAttempt<'_, '_>, entries: &[AclEntry])
+    pub(crate) fn from_entries(t: &TransAttempt<'_>, entries: &[AclEntry])
         -> Result<Option<Self>, BchError>
     {
         if entries.is_empty() {

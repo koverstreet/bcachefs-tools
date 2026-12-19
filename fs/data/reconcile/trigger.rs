@@ -220,7 +220,7 @@ pub(crate) fn rb_bp(btree: Btree, level: u32, k: BkeySC<'_>) -> Backpointer {
 /// Delete btree node pointer @k's reconcile backpointer at @bp_pos - if it is
 /// @k's; else that's reported, and there's nothing to delete:
 /// reconcile_bp_del().
-fn del_reconcile_bp(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_>,
+fn del_reconcile_bp(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
                     bp_pos: Bpos) -> Result<(), BchError> {
     let fs = t.fs();
     let mut iter = BtreeIter::new(t, Btree::reconcile_scan, bp_pos, BtreeIterFlags::INTENT);
@@ -237,7 +237,7 @@ fn del_reconcile_bp(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeyS
 
 /// A reconcile backpointer to btree node pointer @k, in the first empty slot
 /// of work id @work's: where it went. reconcile_bp_add().
-pub(crate) fn add_reconcile_bp(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_>,
+pub(crate) fn add_reconcile_bp(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
                     work: u64) -> Result<Bpos, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
     t.bkey_get_empty_slot(&mut iter, Btree::reconcile_scan, pos(work, 1), pos(work, u64::MAX))?;
@@ -270,7 +270,7 @@ fn rb_accounting_counters(r: Option<&ExtentReconcile>) -> ReconcileTypes {
 /// dev_leaving accounting for @k's pointers moving off their devices - @r's
 /// ptrs_moving, by index among the pointers - unless the move is pending:
 /// trigger_dev_counters().
-fn trigger_dev_counters(t: &TransAttempt<'_, '_>, sectors: Option<u32>, k: BkeySC<'_>,
+fn trigger_dev_counters(t: &TransAttempt<'_>, sectors: Option<u32>, k: BkeySC<'_>,
                         r: Option<&ExtentReconcile>, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let Some(r) = r.filter(|r| r.ptrs_moving() != 0 && !r.pending()) else { return Ok(()) };
     let Some(k) = k.arm::<Ptrs>() else { return Ok(()) };
@@ -292,7 +292,7 @@ fn trigger_dev_counters(t: &TransAttempt<'_, '_>, sectors: Option<u32>, k: BkeyS
 /// - or a btree node pointer's reconcile backpointer, moved to its new work
 /// id's and recorded in its reconcile_bp entry - then the reconcile_work
 /// accounting and dev_leaving counters.
-pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn trigger_extent_reconcile(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
     let old_r = op.old.arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
     let new_r = op.new.as_sc().arm::<Ptrs>().and_then(|k| k.reconcile_opts(fs).copied());
@@ -451,7 +451,7 @@ pub fn extent_reconcile_to_text(out: &mut Printbuf, fs: Option<&Fs>, r: &ExtentR
 /// The node is peeked a level down, so it's the node that's locked, not its
 /// parent - for btree_node_update_key() on a node not yet written - and it's
 /// copied while it is.
-pub(crate) fn reconcile_bp_get_key<'t>(t: &TransAttempt<'t, '_>, iter: &mut BtreeIter<'t>,
+pub(crate) fn reconcile_bp_get_key<'t>(t: &'t TransAttempt<'_>, iter: &mut BtreeIter<'t>,
                                        bp: BkeySC<'_, Backpointer>) -> Result<Option<BkeyBuf>, BchError> {
     let fs = t.fs();
     let v = *bp.v();
@@ -495,7 +495,7 @@ pub(crate) fn reconcile_bp_get_key<'t>(t: &TransAttempt<'t, '_>, iter: &mut Btre
     Ok(None)
 }
 
-fn delete_bp(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
+fn delete_bp(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
     t.delete(Btree::reconcile_scan, bp.k.p, UpdateTriggerFlags::empty())?;
     t.commit(None, CommitFlags::NO_ENOSPC)
 }

@@ -902,7 +902,7 @@ pub fn extent_nonce(version: Bversion, crc: &ExtentCrcUnpacked) -> Nonce {
 
 /// Drop @k's stale cached pointers, if it has any, as an update through @iter:
 pub fn drop_stale_ptrs<'a, 't>(
-    t:    &TransAttempt<'a, 't>,
+    t:    &'a TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {

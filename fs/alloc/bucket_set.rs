@@ -158,7 +158,7 @@ impl Fs {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Fresh buckets for @req, a device at a time in @stripe's order, re-sorted
     /// after each copy, until it's done - their pins in req.ptrs, as are those
     /// it got before an error. Running out of devices, the last one's error,

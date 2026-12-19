@@ -133,7 +133,7 @@ pub fn hash(info: &HashInfo<'_>, name: &OsStr) -> u64 {
 
 /// A dirent key at @pos with room for any name, to be filled in with
 /// set_target() and init_name().
-pub fn alloc_max<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos)
+pub fn alloc_max<'a, 't>(t: &'a TransAttempt<'t>, pos: Bpos)
     -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError>
 {
     t.bkey_alloc_init::<dirent_format::Dirent>(u8::MAX as usize - BKEY_U64S, pos)
@@ -226,7 +226,7 @@ fn casefold_name<S: KeyState + InPlace>(
 /// casefolded name @cf_name if the caller has it. Its position in the
 /// directory is for the caller to fill in.
 pub fn create_key<'a, 't>(
-    t:         &TransAttempt<'a, 't>,
+    t:         &'a TransAttempt<'t>,
     hash_info: &HashInfo<'_>,
     dir:       u64,
     name:      &OsStr,
@@ -243,7 +243,7 @@ pub fn create_key<'a, 't>(
 /// pointing at @target. Where it went is returned in @dir_offset.
 #[allow(clippy::too_many_arguments)]
 pub fn create_snapshot(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     subvol:       u32,
     snapshot:     u32,
     dir:          &InodeUnpacked,
@@ -269,7 +269,7 @@ pub fn create_snapshot(
 /// is returned in @dir_offset.
 #[allow(clippy::too_many_arguments)]
 pub fn create(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     dir:          SubvolInum,
     dir_u:        &InodeUnpacked,
     name:         &OsStr,
@@ -290,7 +290,7 @@ pub fn create(
 /// @name casefolded with @map, in transaction memory.
 #[cfg(CONFIG_UNICODE)]
 pub fn casefold<'a>(
-    t:    &TransAttempt<'a, '_>,
+    t:    &'a TransAttempt<'_>,
     map:  &UnicodeMap,
     name: &OsStr,
 ) -> Result<&'a OsStr, BchError> {
@@ -303,7 +303,7 @@ pub fn casefold<'a>(
 
 #[cfg(not(CONFIG_UNICODE))]
 pub fn casefold<'a>(
-    _t:    &TransAttempt<'a, '_>,
+    _t:    &'a TransAttempt<'_>,
     map:   &UnicodeMap,
     _name: &OsStr,
 ) -> Result<&'a OsStr, BchError> {
@@ -313,7 +313,7 @@ pub fn casefold<'a>(
 /// The name @name is hashed and looked up by in a directory with @info -
 /// casefolded, if the directory is.
 pub fn maybe_casefold<'a>(
-    t:    &TransAttempt<'a, '_>,
+    t:    &'a TransAttempt<'_>,
     info: &HashInfo<'_>,
     name: &'a OsStr,
 ) -> Result<&'a OsStr, BchError> {
@@ -329,7 +329,7 @@ pub fn maybe_casefold<'a>(
 /// subvolume, or a subvolume's root. None for a subvolume's dirent that lists
 /// in another subvolume.
 pub fn read_target(
-    t:   &TransAttempt<'_, '_>,
+    t:   &TransAttempt<'_>,
     dir: SubvolInum,
     d:   Dirent<'_>,
 ) -> Result<Option<SubvolInum>, BchError> {
@@ -345,7 +345,7 @@ pub fn read_target(
 
 /// What a lookup found: its target - ENOENT for a dirent @dir doesn't list.
 pub fn lookup_target(
-    t:   &TransAttempt<'_, '_>,
+    t:   &TransAttempt<'_>,
     dir: SubvolInum,
     k:   BkeySC<'_, dirent_format::Dirent<Validated>>,
 ) -> Result<SubvolInum, BchError> {
@@ -357,7 +357,7 @@ pub fn lookup_target(
 /// left at the dirent.
 #[allow(clippy::too_many_arguments)]
 pub fn lookup_snapshot<'a>(
-    t:         &TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &mut BtreeIter<'a>,
     dir:       SubvolInum,
     snapshot:  u32,
@@ -374,7 +374,7 @@ pub fn lookup_snapshot<'a>(
 /// The dirent @name in directory @dir, through @iter - looked up by its
 /// casefolded name, in a casefolded directory.
 pub fn lookup_key<'i, 'a>(
-    t:         &'i TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &'i mut BtreeIter<'a>,
     dir:       SubvolInum,
     hash_info: &HashInfo<'_>,
@@ -387,7 +387,7 @@ pub fn lookup_key<'i, 'a>(
 
 /// What @name in directory @dir points at. @iter is left at the dirent.
 pub fn lookup_trans<'a>(
-    t:         &TransAttempt<'a, '_>,
+    t:         &'a TransAttempt<'_>,
     iter:      &mut BtreeIter<'a>,
     dir:       SubvolInum,
     hash_info: &HashInfo<'_>,
@@ -415,7 +415,7 @@ pub fn lookup(
 /// Whether directory @dir is empty as seen in @snapshot - subvolume dirents
 /// count only in their parent, @subvol. ENOTEMPTY_dir_not_empty if it isn't.
 pub fn empty_dir_snapshot(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     dir:      u64,
     subvol:   u32,
     snapshot: u32,
@@ -433,7 +433,7 @@ pub fn empty_dir_snapshot(
 
 /// Whether directory @dir is empty, as its subvolume sees it.
 /// ENOTEMPTY_dir_not_empty if it isn't.
-pub fn empty_dir_trans(t: &TransAttempt<'_, '_>, dir: SubvolInum) -> Result<(), BchError> {
+pub fn empty_dir_trans(t: &TransAttempt<'_>, dir: SubvolInum) -> Result<(), BchError> {
     let snapshot = subvolume::lookup_live(t, dir.subvol)?.snapshot();
     empty_dir_snapshot(t, dir.inum, dir.subvol, snapshot)
 }
@@ -449,7 +449,7 @@ pub trait DirEmit {
 
 /// Emit @d, pointing at @target, unlocking @t. False once the buffer is
 /// full.
-fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_, '_>, d: Dirent<'_>, target: SubvolInum) -> bool {
+fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_>, d: Dirent<'_>, target: SubvolInum) -> bool {
     let offset = d.k().k.p.offset;
 
     // Although not required by the kernel code, updating ctx->pos is
@@ -568,7 +568,7 @@ pub struct Renamed {
 /// Whether dst exists isn't checked for a plain rename: the VFS has.
 #[allow(clippy::too_many_arguments)]
 pub fn rename(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     src_dir:  SubvolInum,
     src_hash: &HashInfo<'_>,
     dst_dir:  SubvolInum,
@@ -696,7 +696,7 @@ pub fn rename(
 // ── fsck ─────────────────────────────────────────────────────────────────
 
 /// Delete the dirent at @pos, as fsck repair.
-pub fn fsck_remove(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<(), BchError> {
+pub fn fsck_remove(t: &TransAttempt<'_>, pos: Bpos) -> Result<(), BchError> {
     let inum = pos.inode;
     let dir = t.fs().log().err_msg(inode::find_any_snapshot(t, inum),
                                    crate::message!("fetching inode {inum}"));

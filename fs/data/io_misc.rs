@@ -48,7 +48,7 @@ use crate::format::{Bpos, Btree, MetadataVersion, SbFeature, Deleted};
 /// there cut to @sectors - as a reservation, or unwritten extents of space
 /// allocated now; @i_sectors_delta has what it added, @iter's past it after.
 /// Space short of a block per replica is ENOSPC.
-pub fn extent_fallocate<'t>(t: &TransAttempt<'_, 't>, inum: SubvolInum, iter: &mut BtreeIter<'t>,
+pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut BtreeIter<'t>,
                             sectors: u64, opts: &IoOpts, i_sectors_delta: &mut i64,
                             write_point: WritePointSpecifier) -> Result<(), BchError> {
     let fs = t.fs();
@@ -161,7 +161,7 @@ pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result
 /// committed, in @t, @iter moved past it - or with none left, @iter moved to
 /// @end, and true.
 pub fn fpunch_one<'t>(
-    t:               &TransAttempt<'_, 't>,
+    t:               &TransAttempt<'t>,
     iter:            &mut BtreeIter<'t>,
     inum:            SubvolInum,
     end:             u64,
@@ -230,7 +230,7 @@ impl BkeyOps for LoggedOpTruncate {
     }
 }
 
-fn truncate_set_isize(t: &TransAttempt<'_, '_>, inum: SubvolInum, new_i_size: u64, warn: bool)
+fn truncate_set_isize(t: &TransAttempt<'_>, inum: SubvolInum, new_i_size: u64, warn: bool)
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::uninit(t.trans());
@@ -307,7 +307,7 @@ impl BkeyOps for LoggedOpFinsert {
     }
 }
 
-fn adjust_i_size(t: &TransAttempt<'_, '_>, inum: SubvolInum, offset: u64, len: i64, warn: bool)
+fn adjust_i_size(t: &TransAttempt<'_>, inum: SubvolInum, offset: u64, len: i64, warn: bool)
     -> Result<(), BchError>
 {
     let offset = offset << 9;
@@ -347,7 +347,7 @@ fn adjust_i_size(t: &TransAttempt<'_, '_>, inum: SubvolInum, offset: u64, len: i
  * collide, the space is counted twice, and a move of one leaves the other
  * pointing at freed space.
  */
-fn finsert_take_ancestor_extent<'a, 't>(t: &TransAttempt<'a, 't>, k: BkeySC<'_>)
+fn finsert_take_ancestor_extent<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     let fs = t.fs();
@@ -381,7 +381,7 @@ fn finsert_take_ancestor_extent<'a, 't>(t: &TransAttempt<'a, 't>, k: BkeySC<'_>)
  * fallocate promised: space reserved, reading as zeroes. A reservation, which
  * the caller takes disk space for.
  */
-fn finsert_ancestor_unwritten<'a, 't>(t: &TransAttempt<'a, 't>, k: BkeySC<'_>)
+fn finsert_ancestor_unwritten<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     let mut r = t.bkey_alloc_init::<Reservation>(1, k.k.p)?;

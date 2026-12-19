@@ -185,7 +185,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
  * means the restart re-runs only the check - which re-queues the log - never
  * the non-transactional mutation, which must run exactly once.
  */
-fn commit_topology_repair_log(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+fn commit_topology_repair_log(t: &TransAttempt<'_>) -> Result<(), BchError> {
     if t.has_updates() {
         t.commit(None, CommitFlags::NO_ENOSPC)?;
     }
@@ -220,7 +220,7 @@ fn bounds(paths: &Paths<'_>, iter: &BtreeNodeIter<'_>) -> Bounds {
 /// the transaction, which may borrow the path table to drop locks.
 // not inlined: keeps the repair path off check_children()'s frame, which node reads run under
 #[inline(never)]
-fn check_node_boundaries(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, b: &Bounds,
+fn check_node_boundaries(t: &TransAttempt<'_>, btree: Btree, level: Level, b: &Bounds,
                          prev: Option<&Bounds>, cur: &Bounds) -> Result<Repair, BchError> {
     let fs = t.fs();
     let trans = t.trans();
@@ -292,7 +292,7 @@ fn check_node_boundaries(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, b
 
 /// A node at @level, by its key @k: had by a node iterator at the key's
 /// position, which lands in it whatever its range says.
-fn node_at<'t>(t: &TransAttempt<'t, 't>, btree: Btree, level: Level, k: &BkeyI,
+fn node_at<'t>(t: &'t TransAttempt<'t>, btree: Btree, level: Level, k: &BkeyI,
                flags: BtreeIterFlags) -> Result<BtreeNodeIter<'t>, BchError> {
     let locks_want = if flags.contains(BtreeIterFlags::INTENT) { u32::from(level) + 1 } else { 0 };
     let mut iter = BtreeNodeIter::new(t, btree, k.k.p, locks_want, u32::from(level), flags);
@@ -302,7 +302,7 @@ fn node_at<'t>(t: &TransAttempt<'t, 't>, btree: Btree, level: Level, k: &BkeyI,
 
 /// The child key of @parent's node at or after @pos: from its keys and the
 /// journal's.
-fn child_key(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, parent: &BtreeNodeIter<'_>, pos: Bpos)
+fn child_key(t: &TransAttempt<'_>, paths: &mut Paths<'_>, parent: &BtreeNodeIter<'_>, pos: Bpos)
     -> Result<Option<BkeyBuf>, BchError>
 {
     let fs = t.fs();
@@ -333,7 +333,7 @@ fn child_key(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, parent: &BtreeNode
 
 /// The child of @node at or after @pos, checked against the one before it:
 /// None if there's none.
-fn check_child(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &BkeyI, pos: Bpos,
+fn check_child(t: &TransAttempt<'_>, btree: Btree, level: Level, node: &BkeyI, pos: Bpos,
                prev: Option<&BkeyI>) -> Result<Option<(BkeyBuf, Repair)>, BchError> {
     let fs = t.fs();
     let parent = node_at(t, btree, level, node, BtreeIterFlags::empty())?;
@@ -373,7 +373,7 @@ fn check_child(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &Bkey
 
 // not inlined: keeps the repair path off check_children()'s frame, which node reads run under
 #[inline(never)]
-fn repair_node_end(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &BkeyI,
+fn repair_node_end(t: &TransAttempt<'_>, btree: Btree, level: Level, node: &BkeyI,
                    last: &BkeyI) -> Result<Repair, BchError> {
     let fs = t.fs();
     let parent = node_at(t, btree, level, node, BtreeIterFlags::empty())?;
@@ -465,7 +465,7 @@ fn check_children(trans: &BtreeTrans<'_>, btree: Btree, level: Level, node: &Bke
 }
 
 /// The child key of the node at @node at or after @pos, and the child read.
-fn next_child(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, node: &BkeyI,
+fn next_child(t: &TransAttempt<'_>, btree: Btree, level: Level, node: &BkeyI,
               pos: Bpos) -> Result<Option<BkeyBuf>, BchError> {
     let parent = node_at(t, btree, level, node, BtreeIterFlags::empty())?;
 
@@ -546,7 +546,7 @@ fn repair_topology_recurse(trans: &BtreeTrans<'_>, btree: Btree, level: Level,
     trans.fs().log().err_fn(ret)
 }
 
-fn topology_check_root(t: &TransAttempt<'_, '_>, btree: Btree,
+fn topology_check_root(t: &TransAttempt<'_>, btree: Btree,
                        reconstructed_root: &mut bool) -> Result<(), BchError> {
     let fs = t.fs();
     let trans = t.trans();
@@ -594,7 +594,7 @@ fn topology_check_root(t: &TransAttempt<'_, '_>, btree: Btree,
     t.commit(None, CommitFlags::NO_ENOSPC)
 }
 
-fn check_root_boundaries(t: &TransAttempt<'_, '_>, btree: Btree) -> Result<(Level, BkeyBuf), BchError> {
+fn check_root_boundaries(t: &TransAttempt<'_>, btree: Btree) -> Result<(Level, BkeyBuf), BchError> {
     let fs = t.fs();
     let (level, root_k) = {
         let b = fs.btree_id_root(btree.0).expect("a root, after topology_check_root()");
@@ -633,7 +633,7 @@ fn check_root_boundaries(t: &TransAttempt<'_, '_>, btree: Btree) -> Result<(Leve
 
 /// The root at @k, at @level, emptied by repair: out of the cache, and out of
 /// roots_b[].
-fn drop_root(t: &TransAttempt<'_, '_>, btree: Btree, level: Level, k: &BkeyI) -> Result<(), BchError> {
+fn drop_root(t: &TransAttempt<'_>, btree: Btree, level: Level, k: &BkeyI) -> Result<(), BchError> {
     let fs = t.fs();
     let trans = t.trans();
     let bc = &fs.btree.cache;

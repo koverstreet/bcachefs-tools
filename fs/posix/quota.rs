@@ -678,7 +678,7 @@ mod vfs {
 
     /// Charge inode @k to its tree's master subvolume's ids. Its other
     /// snapshot versions are the caller's to skip.
-    fn read_inode(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
+    fn read_inode(t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
         let fs = t.fs();
         let tree = fs.snapshots.tree(k.k.p.snapshot);
 
@@ -941,7 +941,7 @@ mod vfs {
 
     /// The new limits in @qdq onto @new_quota - the key there is, if there is
     /// one - and the update.
-    fn set_quota_trans(t: &TransAttempt<'_, '_>, new_quota: &mut BkeyI<Quota>, qdq: &c::qc_dqblk)
+    fn set_quota_trans(t: &TransAttempt<'_>, new_quota: &mut BkeyI<Quota>, qdq: &c::qc_dqblk)
         -> Result<(), BchError>
     {
         let mut iter = BtreeIter::new(t, Btree::quotas, new_quota.k.p,

@@ -107,7 +107,7 @@ pub enum Plan {
 }
 
 /// The plan for @k, its io options @opts: reconcile_set_data_opts().
-pub fn plan(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Plan, BchError> {
+pub fn plan(t: &TransAttempt<'_>, k: BkeySC<'_>, opts: &IoOpts) -> Result<Plan, BchError> {
     use crate::data::reconcile::format::ReconcileOpt as o;
     use crate::data::write::WriteFlags as w;
     let fs = t.fs();
@@ -241,7 +241,7 @@ fn ec_pending(fs: &Fs, k: &impl BkeyVPtrs) -> bool {
 /// @k's pointers to drop for data_replicas @r: kill and kill_ec, as masks.
 /// At or under: those on bad or evacuating devices. Over: the drop
 /// simulation, at the top of the file.
-fn ptrs_to_drop<'id>(t: &TransAttempt<'_, '_>, k: &Branded<'id, BkeySC<'_, Ptrs>>, r: &ExtentReconcile)
+fn ptrs_to_drop<'id>(t: &TransAttempt<'_>, k: &Branded<'id, BkeySC<'_, Ptrs>>, r: &ExtentReconcile)
     -> Result<(PtrMask<'id>, PtrMask<'id>), BchError>
 {
     let fs = t.fs();
@@ -329,7 +329,7 @@ pub fn pending_sectors(fs: &Fs, k: BkeySC<'_>) -> u64 {
 /// Park @k, at @iter at @level, for @why: traced, and marked pending. A
 /// restart the trace takes - can_do_data_update() can, getting a stripe head -
 /// is returned before it's marked.
-pub fn park(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, why: ParkReason<'_>)
+pub fn park(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, why: ParkReason<'_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -453,7 +453,7 @@ pub fn move_err_parks(e: BchError) -> bool {
 /// @k's reconcile entry marked pending, if @set, or not - committed, @k at
 /// @iter; at @level, a btree node pointer, its node's key updated in place.
 /// Nothing without work, or if it's already so.
-pub fn pending_mod(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, set: bool)
+pub fn pending_mod(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, set: bool)
     -> Result<(), BchError>
 {
     let fs = t.fs();

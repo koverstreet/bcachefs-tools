@@ -458,7 +458,7 @@ enum Outcome {
     Lost,
 }
 
-fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_, '_>, r: &Repair) -> Result<Outcome, BchError> {
+fn repair_one(m: &Moving<'_>, t: &TransAttempt<'_>, r: &Repair) -> Result<Outcome, BchError> {
     let fs = t.fs();
     let (btree, stashed) = (r.key.btree, r.key.key());
 

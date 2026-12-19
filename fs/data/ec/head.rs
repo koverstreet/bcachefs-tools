@@ -267,7 +267,7 @@ fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, cha
 /// Locked, made if there's none, its devices brought up to date.
 // not inlined: head_get() allocates the stripe's buckets under its frame
 #[inline(never)]
-pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'_, 'f>, key: HeadKey)
+pub(crate) fn stripe_head_get<'f>(t: &TransAttempt<'f>, key: HeadKey)
     -> Result<(&'f EcStripeHead, HeadGuard<'f>), BchError>
 {
     let fs = t.fs();
@@ -435,7 +435,7 @@ fn claim_block(s: &StripeNew, i: &mut Internal, idx: usize) -> OpenBucket {
 
 /// @h's stripe allocated, its buffers made and its task started, and a block
 /// claimed for this write if given @wp_stripe.
-fn head_stage(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, h: &EcStripeHead, g: &mut HeadGuard<'_>,
+fn head_stage(t: &TransAttempt<'_>, req: &mut AllocRequest<'_, '_>, h: &EcStripeHead, g: &mut HeadGuard<'_>,
               wp_stripe: Option<&mut DevStripeState>) -> Result<Option<OpenBucket>, BchError> {
     let fs = t.fs();
     if g.s.is_none() {
@@ -495,7 +495,7 @@ fn head_stage(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, h: &EcSt
 
 /// Errors are ec_alloc_failed subtypes naming the reason: not fatal to the
 /// write, which falls back to replication.
-pub(crate) fn head_get<'f>(t: &TransAttempt<'_, 'f>, req: &mut AllocRequest<'_, '_>, algo: u32,
+pub(crate) fn head_get<'f>(t: &TransAttempt<'f>, req: &mut AllocRequest<'_, '_>, algo: u32,
                            wp_stripe: Option<&mut DevStripeState>)
     -> Result<(&'f EcStripeHead, HeadGuard<'f>, Option<OpenBucket>), BchError>
 {

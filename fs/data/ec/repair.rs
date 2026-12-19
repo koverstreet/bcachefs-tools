@@ -145,7 +145,7 @@ fn readable_now(fs: &Fs, k: BkeySC<'_>) -> bool {
 /// removed device goes, and an extent with no copy left becomes an error key.
 /// Reconcile re-replicates the rest. Damage is recorded uncounted: validate
 /// counted the failure once.
-fn drop_block_extent(t: &TransAttempt<'_, '_>, idx: u64, block: u32, bp: BkeySC<'_, Backpointer>,
+fn drop_block_extent(t: &TransAttempt<'_>, idx: u64, block: u32, bp: BkeySC<'_, Backpointer>,
                      ext: Extent<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -279,7 +279,7 @@ fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Str
 
 /// Clear needs_reconcile, or the stripe stays on the hipri queue and reconcile
 /// revisits it forever.
-fn stripe_repair_nothing_to_do(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, s: BkeySC<'_, Stripe<Validated>>)
+fn stripe_repair_nothing_to_do(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, s: BkeySC<'_, Stripe<Validated>>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -303,7 +303,7 @@ fn live_sectors(s: BkeySC<'_, Stripe<Validated>>) -> u64 {
     s.v().blockcounts().map_or(0, |c| c.iter().take(s.v().nr_data() as usize).map(|n| u64::from(n.get())).sum())
 }
 
-fn evacuate_block_extent(r: &RepairRound<'_, '_>, t: &TransAttempt<'_, '_>, idx: u64, block: u32,
+fn evacuate_block_extent(r: &RepairRound<'_, '_>, t: &TransAttempt<'_>, idx: u64, block: u32,
                          ext: Extent<'_, '_>, parks: &mut Option<BchError>) -> Result<(), BchError> {
     let Some((iter, k)) = ext else { return Ok(()) };
     let opts = get_io_opts(t, None, k)?;
@@ -362,7 +362,7 @@ fn stripe_repair_narrow<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 }
 
 /// Our own extent updates change its block counts.
-fn stripe_repair_reload(t: &TransAttempt<'_, '_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
+fn stripe_repair_reload(t: &TransAttempt<'_>, key: &mut BkeyBuf, s: Bpos) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
     key.set_key(iter.peek_slot_typed::<Stripe>(t)?);
     Ok(())

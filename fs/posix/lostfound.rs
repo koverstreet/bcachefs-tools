@@ -42,7 +42,7 @@ const CREATE: (str_hash::SetFlags, UpdateTriggerFlags) =
 /// The inode lost+found names in @root at @snapshot. Not a directory is an
 /// error, not None: we'd fail to create one over it.
 fn lostfound_dirent(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     root_hash: &HashInfo<'_>,
     root:      SubvolInum,
     snapshot:  u32,
@@ -66,7 +66,7 @@ fn lostfound_dirent(
 }
 
 /// Any subvolume in @tree: master_subvol may have been deleted.
-fn find_snapshot_tree_subvol(t: &TransAttempt<'_, '_>, tree: u32) -> Result<u32, BchError> {
+fn find_snapshot_tree_subvol(t: &TransAttempt<'_>, tree: u32) -> Result<u32, BchError> {
     let mut iter = BtreeIter::new(t, Btree::snapshots, POS_MIN, BtreeIterFlags::empty());
     iter.for_each_norestart(t, |_, k| Ok(
         match k.arm::<Snapshot>().map(|k| k.v()) {
@@ -79,7 +79,7 @@ fn find_snapshot_tree_subvol(t: &TransAttempt<'_, '_>, tree: u32) -> Result<u32,
 
 /// @msg goes out at err if this fails.
 fn create_lostfound_dirent(
-    t:          &TransAttempt<'_, '_>,
+    t:          &TransAttempt<'_>,
     msg:        &mut LogMsg<'_>,
     root_inum:  SubvolInum,
     root_inode: &mut InodeUnpacked,
@@ -104,7 +104,7 @@ fn create_lostfound_dirent(
 
 /// Create lost+found in @snapshot, the snapshot tree's root.
 fn create_lostfound(
-    t:          &TransAttempt<'_, '_>,
+    t:          &TransAttempt<'_>,
     snapshot:   u32,
     root_inum:  SubvolInum,
     root_inode: &mut InodeUnpacked,
@@ -140,7 +140,7 @@ fn create_lostfound(
 /// than removing the whiteout. Different positions in different snapshots are
 /// what a directory renamed after a snapshot has anyway.
 fn restore_lostfound(
-    t:             &TransAttempt<'_, '_>,
+    t:             &TransAttempt<'_>,
     snapshot:      u32,
     root_snapshot: u32,
     root_inum:     SubvolInum,
@@ -178,7 +178,7 @@ fn restore_lostfound(
 
 /// Written at @snapshot, not where the version it reads lives: that would give
 /// the link to branches without a lost+found.
-fn lostfound_dir_link(t: &TransAttempt<'_, '_>, dir_inum: u64, snapshot: u32)
+fn lostfound_dir_link(t: &TransAttempt<'_>, dir_inum: u64, snapshot: u32)
     -> Result<(), BchError>
 {
     let mut r = inode::find_by_inum_snapshot(t, dir_inum, snapshot, BtreeIterFlags::empty());
@@ -193,7 +193,7 @@ fn lostfound_dir_link(t: &TransAttempt<'_, '_>, dir_inum: u64, snapshot: u32)
 #[cold]
 #[inline(never)]
 fn create_or_restore_lostfound(
-    t:          &TransAttempt<'_, '_>,
+    t:          &TransAttempt<'_>,
     tree:       u32,
     snapshot:   u32,
     root_inum:  SubvolInum,
@@ -235,7 +235,7 @@ fn create_or_restore_lostfound(
 }
 
 /// lost+found as @snapshot sees it, created if it doesn't exist.
-fn lookup_lostfound(t: &TransAttempt<'_, '_>, snapshot: u32)
+fn lookup_lostfound(t: &TransAttempt<'_>, snapshot: u32)
     -> Result<InodeUnpacked, BchError>
 {
     let fs = t.fs();
@@ -300,7 +300,7 @@ pub fn inode_should_reattach(inode: &InodeUnpacked) -> bool {
 
 /// Hide the dirent at @d_pos from @snapshot, a descendant of its snapshot,
 /// if it's visible there.
-fn maybe_delete_dirent(t: &TransAttempt<'_, '_>, d_pos: Bpos, snapshot: u32)
+fn maybe_delete_dirent(t: &TransAttempt<'_>, d_pos: Bpos, snapshot: u32)
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::new(t, Btree::dirents,
@@ -319,7 +319,7 @@ fn maybe_delete_dirent(t: &TransAttempt<'_, '_>, d_pos: Bpos, snapshot: u32)
 }
 
 /// Link @inode into lost+found.
-pub fn reattach_inode(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
+pub fn reattach_inode(t: &TransAttempt<'_>, inode: &mut InodeUnpacked)
     -> Result<(), BchError>
 {
     let fs = t.fs();

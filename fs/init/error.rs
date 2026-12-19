@@ -162,18 +162,18 @@ pub type id = SbErrorId;
 /// fsck_err() can drop its locks while it waits on a question; an error
 /// reported against just the filesystem must not have one held.
 pub trait FsckErrCtx {
-    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_, '_>>);
+    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_>>);
 }
 
 impl FsckErrCtx for Fs {
-    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_, '_>>) {
+    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_>>) {
         crate::warn_on!(self.current_has_btree_trans());
         (self, None)
     }
 }
 
-impl FsckErrCtx for TransAttempt<'_, '_> {
-    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_, '_>>) {
+impl FsckErrCtx for TransAttempt<'_> {
+    fn fsck_err_ctx(&self) -> (&Fs, Option<&TransAttempt<'_>>) {
         (self.fs(), Some(self))
     }
 }
@@ -208,7 +208,7 @@ pub fn mustfix_fsck_err(ctx: &impl FsckErrCtx, err: SbErrorId, msg: &dyn ToText)
     fsck_err_flags(ctx, POS_MIN, FsckFlags::CAN_FIX, err, msg)
 }
 
-pub fn inode_fsck_err(t: &TransAttempt<'_, '_>, pos: Bpos, err: SbErrorId, msg: &dyn ToText)
+pub fn inode_fsck_err(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId, msg: &dyn ToText)
     -> Result<bool, BchError>
 {
     fsck_err_flags(t, pos, FsckFlags::CAN_FIX | FsckFlags::CAN_IGNORE, err, msg)
@@ -245,7 +245,7 @@ pub fn sb_error_count(fs: &Fs, err: SbErrorId) {
 }
 
 /// fs_inconsistent(), with what the transaction has queued in the message.
-pub fn trans_inconsistent(t: &TransAttempt<'_, '_>, msg: &dyn ToText) -> bool {
+pub fn trans_inconsistent(t: &TransAttempt<'_>, msg: &dyn ToText) -> bool {
     fs_trans_inconsistent(t.fs(), Some(t), msg)
 }
 
@@ -388,7 +388,7 @@ const CHOICES: &[Choice<Answer>] = &[
 /// The answer from whoever's running fsck, through its stdio redirect - No
 /// without one: with @trans unlocked, and after two seconds, unlocked long.
 #[cfg(kernel)]
-fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, q: &Question<'_, Answer>) -> Answer {
+fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_>>, q: &Question<'_, Answer>) -> Answer {
     use crate::util::prompt::Slow;
 
     let Some(p) = Prompt::for_fs(fs) else {
@@ -411,7 +411,7 @@ fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, q: &Question<'_, An
 
 /// The answer on stdin, or through an agent; its end is fatal.
 #[cfg(not(kernel))]
-fn ask_answer(fs: &Fs, _: Option<&TransAttempt<'_, '_>>, q: &Question<'_, Answer>) -> Answer {
+fn ask_answer(fs: &Fs, _: Option<&TransAttempt<'_>>, q: &Question<'_, Answer>) -> Answer {
     let reply = match Prompt::detect() {
         Some(p) => p.put(q, None).ok(),
         None => {
@@ -430,7 +430,7 @@ fn ask_answer(fs: &Fs, _: Option<&TransAttempt<'_, '_>>, q: &Question<'_, Answer
 
 /// @question asked, ending ", @action": the answer, with @trans relocked - a
 /// restart if it can't be.
-fn ask(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, question: &mut Printbuf, action: &[u8])
+fn ask(fs: &Fs, trans: Option<&TransAttempt<'_>>, question: &mut Printbuf, action: &[u8])
     -> Result<Answer, BchError>
 {
     write!(question, ", ");
@@ -480,7 +480,7 @@ fn error_action_name(a: ErrorAction) -> &'static str {
 /// takes @trans; with @trans, a fix is logged in the journal with the repair,
 /// and asking drops its locks.
 #[cold]
-pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, pos: Bpos, mut flags: FsckFlags,
+pub fn fsck_err_verdict(fs: &Fs, trans: Option<&TransAttempt<'_>>, pos: Bpos, mut flags: FsckFlags,
                         err: SbErrorId, msg: &dyn ToText) -> BchError {
     flags |= declared_flags(err);
 
@@ -660,7 +660,7 @@ fn report(fs: &Fs, out: &mut Printbuf, s: Option<&mut FsckErrState>, cnt: Counte
 
 /// After the lock: a fix logged in the journal with its repair, and the
 /// filesystem's error flags.
-fn finish(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, flags: FsckFlags, err: SbErrorId,
+fn finish(fs: &Fs, trans: Option<&TransAttempt<'_>>, flags: FsckFlags, err: SbErrorId,
           errors_lock: impl Sized, mut ret: BchError) -> BchError {
     drop(errors_lock);
 
@@ -784,7 +784,7 @@ pub fn fsck_damaged(fs: &Fs, pos: Bpos, err: SbErrorId) {
 /// @inum's path in @snapshot - which may itself be dead by the report, as
 /// the deleted keys' entries are - or else in a snapshot of the inode
 /// that's live, which still names the file.
-fn damaged_path_resolve(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32, path: &mut Printbuf)
+fn damaged_path_resolve(t: &TransAttempt<'_>, inum: u64, snapshot: u32, path: &mut Printbuf)
     -> Result<(), BchError>
 {
     path.reset();
@@ -860,7 +860,7 @@ pub(crate) fn fsck_damaged_paths_to_text(out: &mut Printbuf, fs: &Fs) {
 /// "path offset N" for @pos in @subvol - "inum N" for an inode with no
 /// subvolume or snapshot, "inum subvol:N" if there's no path to it - in the
 /// caller's attempt: a restart is the caller's.
-pub fn inum_offset_err_msg(t: &TransAttempt<'_, '_>, out: &mut Printbuf, subvol: u32, pos: Bpos)
+pub fn inum_offset_err_msg(t: &TransAttempt<'_>, out: &mut Printbuf, subvol: u32, pos: Bpos)
     -> Result<(), BchError>
 {
     let ret = if subvol != 0 {
@@ -936,7 +936,7 @@ fn panic_after_error(fs: &Fs) -> ! {
 /// The inconsistency @msg says - in @t, whose queued updates go with it -
 /// acted on, and printed: whether we're going read-only. From atomic context
 /// too: in a NORECLAIM scope, the message doesn't sleep to grow.
-fn fs_trans_inconsistent(fs: &Fs, t: Option<&TransAttempt<'_, '_>>, msg: &dyn ToText) -> bool {
+fn fs_trans_inconsistent(fs: &Fs, t: Option<&TransAttempt<'_>>, msg: &dyn ToText) -> bool {
     let _noreclaim = MemallocFlags::noreclaim();
     let mut out = fs.log().msg();
     msg.to_text(&mut out);

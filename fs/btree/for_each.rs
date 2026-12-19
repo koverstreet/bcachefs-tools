@@ -94,12 +94,12 @@ impl<B: Default> LoopControl for LoopFlow<B> {
 /// nothing may move the iterator while the key is in use. A body that needs
 /// to move it is a loop of its own.
 pub trait KeyFn<'t, R>:
-    for<'a> FnMut(&'a TransAttempt<'_, 't>, &'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>
+    for<'a> FnMut(&'a TransAttempt<'t>, &'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>
 {}
 
 impl<'t, R, F> KeyFn<'t, R> for F
 where
-    F: for<'a> FnMut(&'a TransAttempt<'_, 't>, &'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>,
+    F: for<'a> FnMut(&'a TransAttempt<'t>, &'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>,
 {}
 
 /// The keys a for_each loop walks, and how it goes on from one.
@@ -116,7 +116,7 @@ pub(crate) enum Keys {
 
 impl Keys {
     /// At the start of each attempt.
-    fn begin(self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'_>)
+    fn begin(self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'_>)
         -> Result<(), BchError>
     {
         if let Keys::InSubvolume(_, _, subvol) = self {
@@ -128,7 +128,7 @@ impl Keys {
 
     /// The next key, under attempt @t, and @iter, which it borrows, shared -
     /// so nothing moves the iterator while they're in use.
-    fn peek<'k, 't>(&self, t: &'k TransAttempt<'_, 't>, paths: &mut Paths<'_>, iter: &'k mut BtreeIter<'t>)
+    fn peek<'k, 't>(&self, t: &'k TransAttempt<'t>, paths: &mut Paths<'_>, iter: &'k mut BtreeIter<'t>)
         -> Result<Option<(&'k BtreeIter<'t>, BkeySC<'k>)>, BchError>
     {
         match self {
@@ -160,7 +160,7 @@ impl<'t> BtreeTrans<'t> {
         mut f: F,
     ) -> Result<(), BchError>
     where
-        F: for<'a> FnMut(&TransAttempt<'a, 't>) -> Result<(), BchError>,
+        F: for<'a> FnMut(&'a TransAttempt<'t>) -> Result<(), BchError>,
     {
         let flags = flags.into();
         self.lockrestart_do(|t| {
@@ -179,7 +179,7 @@ impl Fs {
         f: F,
     ) -> Result<(), BchError>
     where
-        F: for<'a> FnMut(&TransAttempt<'a, 't>) -> Result<(), BchError>,
+        F: for<'a> FnMut(&'a TransAttempt<'t>) -> Result<(), BchError>,
     {
         let trans = crate::btree_trans!(self);
         trans.commit_do(disk_res, flags, f)
@@ -189,7 +189,7 @@ impl Fs {
 impl<'t> BtreeIter<'t> {
     /// The next key of the walk @keys, given to @f in attempt @t: where the
     /// walk goes from it, None at the walk's end.
-    fn key<F, R>(&mut self, t: &TransAttempt<'_, 't>, paths: &mut Paths<'_>, keys: Keys, f: &mut F)
+    fn key<F, R>(&mut self, t: &TransAttempt<'t>, paths: &mut Paths<'_>, keys: Keys, f: &mut F)
         -> Result<Option<Step<R::Break>>, BchError>
     where
         F: KeyFn<'t, R>,
@@ -236,7 +236,7 @@ impl<'t> BtreeIter<'t> {
 
     /// walk(), inside the caller's attempt @t: a restart is returned, for the
     /// loop the caller is in.
-    fn walk_norestart<F, R>(&mut self, t: &TransAttempt<'_, 't>, keys: Keys, mut f: F)
+    fn walk_norestart<F, R>(&mut self, t: &TransAttempt<'t>, keys: Keys, mut f: F)
         -> Result<R::Break, BchError>
     where
         F: KeyFn<'t, R>,
@@ -272,7 +272,7 @@ impl<'t> BtreeIter<'t> {
 
     /// walk_in_trans()'s keys in attempt @t: what the walk returns, or None
     /// if a key ended the attempt with ignore_restarts().
-    fn walk_attempt<F, R>(&mut self, t: &TransAttempt<'_, 't>, paths: &mut Paths<'_>, keys: Keys, f: &mut F)
+    fn walk_attempt<F, R>(&mut self, t: &TransAttempt<'t>, paths: &mut Paths<'_>, keys: Keys, f: &mut F)
         -> Result<Option<R::Break>, BchError>
     where
         F: KeyFn<'t, R>,
@@ -312,7 +312,7 @@ impl<'t> BtreeIter<'t> {
     /// Walk the keys from the iterator's position, inside the caller's attempt
     /// @t. Unlike the rest of the family this doesn't begin or retry anything -
     /// a restart is returned, for the loop the caller is in.
-    pub fn for_each_norestart<F, R>(&mut self, t: &TransAttempt<'_, 't>, f: F)
+    pub fn for_each_norestart<F, R>(&mut self, t: &TransAttempt<'t>, f: F)
         -> Result<R::Break, BchError>
     where
         F: for<'a> FnMut(&'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>,
@@ -322,7 +322,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// As for_each_norestart(), up to and including @end.
-    pub fn for_each_max_norestart<F, R>(&mut self, t: &TransAttempt<'_, 't>, end: Bpos, mut f: F)
+    pub fn for_each_max_norestart<F, R>(&mut self, t: &TransAttempt<'t>, end: Bpos, mut f: F)
         -> Result<R::Break, BchError>
     where
         F: for<'a> FnMut(&'a BtreeIter<'t>, BkeySC<'a>) -> Result<R, BchError>,
@@ -334,7 +334,7 @@ impl<'t> BtreeIter<'t> {
     /// As for_each_max_norestart(), stopping at the first key @f picks: that
     /// key, borrowed from the iterator, which is left at it, and no longer
     /// than attempt @t; None if @f picks none. As Iterator::find().
-    pub fn find_max_norestart<'i, F>(&'i mut self, t: &'i TransAttempt<'_, 't>, end: Bpos,
+    pub fn find_max_norestart<'i, F>(&'i mut self, t: &'i TransAttempt<'t>, end: Bpos,
                                      mut f: F)
         -> Result<Option<BkeySC<'i>>, BchError>
     where
@@ -357,7 +357,7 @@ impl<'t> BtreeIter<'t> {
 
     /// As for_each_norestart(), backwards from the iterator's position down to
     /// @min.
-    pub fn for_each_reverse_norestart<F, R>(&mut self, t: &TransAttempt<'_, 't>, min: Bpos,
+    pub fn for_each_reverse_norestart<F, R>(&mut self, t: &TransAttempt<'t>, min: Bpos,
                                             mut f: F)
         -> Result<R::Break, BchError>
     where
@@ -557,7 +557,7 @@ impl BtreeLevels {
         mut f:    F,
     ) -> Result<(), BchError>
     where
-        F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'a>, u32, BkeySC<'k, BtreePtrs>)
+        F: for<'a, 'k> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'a>, u32, BkeySC<'k, BtreePtrs>)
             -> Result<(), BchError>,
     {
         assert!(self.levels.start >= 1, "btree node pointers start at level 1, not {}", self.levels.start);
@@ -576,7 +576,7 @@ impl BtreeLevels {
         f:        F,
     ) -> Result<(), BchError>
     where
-        F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
+        F: for<'a, 'k> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
             -> Result<(), BchError>,
     {
         self.walk(trans, Some((disk_res, flags.into())), f)
@@ -586,7 +586,7 @@ impl BtreeLevels {
     /// anything: for a body that leaves the transaction unlocked - a move's.
     pub fn for_each<'t, F>(&self, trans: &'t BtreeTrans<'t>, f: F) -> Result<(), BchError>
     where
-        F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
+        F: for<'a, 'k> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
             -> Result<(), BchError>,
     {
         self.walk(trans, None, f)
@@ -595,7 +595,7 @@ impl BtreeLevels {
     fn walk<'t, F>(&self, trans: &'t BtreeTrans<'t>, commit: Option<(Option<&DiskReserved>, CommitOpts)>,
                    mut f: F) -> Result<(), BchError>
     where
-        F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
+        F: for<'a, 'k> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'a>, u32, BkeySC<'k>)
             -> Result<(), BchError>,
     {
         let iter_flags = BtreeIterFlags::PREFETCH | BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::ALL_SNAPSHOTS;

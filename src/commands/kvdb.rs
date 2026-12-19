@@ -668,7 +668,7 @@ fn user_err(user_err: &mut Option<anyhow::Error>, e: anyhow::Error) -> BchError 
 fn commit_user(
     fs:    &Fs,
     what:  &str,
-    mut f: impl FnMut(&TransAttempt<'_, '_>, &mut Option<anyhow::Error>) -> Result<(), BchError>,
+    mut f: impl FnMut(&TransAttempt<'_>, &mut Option<anyhow::Error>) -> Result<(), BchError>,
 ) -> Result<String> {
     let trans = bcachefs_kernel::btree_trans!(fs);
     let mut err = None;

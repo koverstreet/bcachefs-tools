@@ -53,7 +53,7 @@ type Node<'n> = LockedNode<'n, BtreeNode>;
 
 /// @insert put in @b at @node_iter, moved to it: what changed, for the paths'
 /// iterators at @b.
-fn insert_fixup_btree_ptr(t: &TransAttempt<'_, '_>, b: &mut LockedNode<'_, BtreeNode, Write>,
+fn insert_fixup_btree_ptr(t: &TransAttempt<'_>, b: &mut LockedNode<'_, BtreeNode, Write>,
                           node_iter: &mut KeyIter, pos: &Bpos, insert: &mut BkeyI) -> Option<KeyInsert> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -111,7 +111,7 @@ fn interior_insert_range(b: Node<'_>, node_iter: &mut KeyIter, list: &ParentKeys
 /// The keys at the front of @list that go in interior node @b - path @path's at
 /// @level, which it holds write locked - inserted from @node_iter, and taken
 /// off the list.
-pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+pub(crate) fn insert_keys_interior(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                                    mut node_iter: KeyIter, list: &mut ParentKeys) -> Result<(), BchError> {
     let trans = t.trans();
     let pos = paths[path].pos;
@@ -132,7 +132,7 @@ pub(crate) fn insert_keys_interior(t: &TransAttempt<'_, '_>, paths: &mut Paths<'
 
 /// @list's first @inserted keys, inserted into @b, taken off it - once @b's
 /// topology is checked.
-fn interior_insert_done(t: &TransAttempt<'_, '_>, b: Node<'_>, list: &mut ParentKeys, inserted: usize)
+fn interior_insert_done(t: &TransAttempt<'_>, b: Node<'_>, list: &mut ParentKeys, inserted: usize)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -170,7 +170,7 @@ fn interior_insert_done(t: &TransAttempt<'_, '_>, b: Node<'_>, list: &mut Parent
 ///
 /// @b is a new node, from the update's reserve: no path is at it yet, for its
 /// iterators to be fixed - @node_iter is fixed as at @pos, the split path's.
-pub(crate) fn split_insert_keys(t: &TransAttempt<'_, '_>, pos: &Bpos, b: &mut LockedNode<'_, BtreeNode, Write>,
+pub(crate) fn split_insert_keys(t: &TransAttempt<'_>, pos: &Bpos, b: &mut LockedNode<'_, BtreeNode, Write>,
                                 list: &mut ParentKeys) -> Result<(), BchError> {
     let Some(front) = list.front().map(|k| k.k().p) else { return Ok(()) };
 
@@ -209,7 +209,7 @@ fn prev_end(prev: &BkeyBuf) -> Option<Bpos> {
 /*
  * Verify that child nodes correctly span parent node's range:
  */
-pub(crate) fn check_topology_msg(t: &TransAttempt<'_, '_>, b: Node<'_>, out: &mut Printbuf) -> Result<(), BchError> {
+pub(crate) fn check_topology_msg(t: &TransAttempt<'_>, b: Node<'_>, out: &mut Printbuf) -> Result<(), BchError> {
     let fs = t.fs();
     let contents = b.contents();
     let data = contents.data();
@@ -280,7 +280,7 @@ pub(crate) fn check_topology_msg(t: &TransAttempt<'_, '_>, b: Node<'_>, out: &mu
     Ok(())
 }
 
-pub(crate) fn check_topology(t: &TransAttempt<'_, '_>, b: Node<'_>) -> Result<(), BchError> {
+pub(crate) fn check_topology(t: &TransAttempt<'_>, b: Node<'_>) -> Result<(), BchError> {
     let mut msg = t.fs().log().msg();
     msg.set_suppressed(true);
     check_topology_msg(t, b, &mut msg)
@@ -310,7 +310,7 @@ struct SplitLayout {
  *     or deleted-in-@inserting cross-key (parent reference can't point at a
  *     to-be-deleted key). The eventual pivot is the last unshifted side[0] key.
  */
-fn predict_split(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], inserting: Option<&InteriorUpdate<'_>>,
+fn predict_split(t: &TransAttempt<'_>, srcs: &[Node<'_>], inserting: Option<&InteriorUpdate<'_>>,
                  n1_target_u64s: usize, mut pivot: Bpos) -> SplitLayout {
     let mut state = [BkeyFormatState::new(), BkeyFormatState::new()];
     let mut nr_keys = [0; 2];
@@ -378,7 +378,7 @@ fn predict_split(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], inserting: Option<
  * caller is committed to splitting. A per-side predicted format that
  * overflows the node buf is replaced by @b's own.
  */
-fn split_layout(t: &TransAttempt<'_, '_>, b: Node<'_>, inserting: Option<&InteriorUpdate<'_>>) -> SplitLayout {
+fn split_layout(t: &TransAttempt<'_>, b: Node<'_>, inserting: Option<&InteriorUpdate<'_>>) -> SplitLayout {
     let fs = t.fs();
     let contents = b.contents();
     let shard_pivot = b.shard_pivot(contents, fs);
@@ -411,7 +411,7 @@ fn split_layout(t: &TransAttempt<'_, '_>, b: Node<'_>, inserting: Option<&Interi
  * the one minimizing max(size[0], size[1]) with non-empty sides. Bail if
  * best exceeds split_thresh.
  */
-fn merge_layout(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>]) -> Option<SplitLayout> {
+fn merge_layout(t: &TransAttempt<'_>, srcs: &[Node<'_>]) -> Option<SplitLayout> {
     let fs = t.fs();
     let shard_pivot = srcs[0].shard_pivot(srcs[0].contents(), fs);
 
@@ -506,7 +506,7 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
  * merge_layouts for merge) and pack every src key into the
  * appropriate dst, partitioning by key.p vs dsts[0]'s max_key.
  */
-fn pack_into_dsts(t: &TransAttempt<'_, '_>, srcs: &[Node<'_>], dsts: &mut [NewNode<'_>; 2]) {
+fn pack_into_dsts(t: &TransAttempt<'_>, srcs: &[Node<'_>], dsts: &mut [NewNode<'_>; 2]) {
     let pivot = dsts[0].held().contents().data().max_key;
     let mut dsts = dsts.each_mut().map(|n| n.locked());
     let mut sets = dsts.each_mut().map(|n| n.set_mut(0));
@@ -809,7 +809,7 @@ pub(crate) fn insert_node(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, pa
     Ok(())
 }
 
-pub(crate) fn foreground_maybe_merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+pub(crate) fn foreground_maybe_merge(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                                      commit: CommitOpts, merge_count: Option<&mut u64>) -> Result<(), BchError> {
     let trans = t.trans();
     trans.verify_not_unlocked_or_in_restart();
@@ -824,7 +824,7 @@ pub(crate) fn foreground_maybe_merge(t: &TransAttempt<'_, '_>, paths: &mut Paths
 
 /// The node at @iter merged with its siblings, if it needs it, or @iter moved
 /// on past it: whether the walk is done.
-fn merge_btree_node_one<'t>(t: &TransAttempt<'_, 't>, progress: &Progress<'_>, iter: &mut BtreeNodeIter<'t>,
+fn merge_btree_node_one<'t>(t: &TransAttempt<'t>, progress: &Progress<'_>, iter: &mut BtreeNodeIter<'t>,
                             merge_count: &mut u64) -> Result<bool, BchError> {
     iter.iter().traverse(t)?;
 
@@ -972,7 +972,7 @@ fn merge_topology_check(fs: &Fs, srcs: &[Node<'_>]) -> Result<(), BchError> {
  * Ok on push or any skip; Err a real error (trans restart from path
  * traverse), the path put before returning.
  */
-fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut ArrayVec<Src, 3>,
+fn merge_push_pos(t: &TransAttempt<'_>, paths: &mut Paths<'_>, srcs: &mut ArrayVec<Src, 3>,
                   level: Level, pivot_path: PathIdx, sib: BtreeNodeSibling) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1018,7 +1018,7 @@ fn merge_push_pos(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, srcs: &mut Ar
 /// The live u64s of the node @path is at, and whether it was read - traversed -
 /// for them, or they're an estimate from the evicted-size table; None if its
 /// parent has no key there.
-fn merge_sibling(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
+fn merge_sibling(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx,
                  level: Level) -> Result<Option<(bool, u16)>, BchError> {
     let trans = t.trans();
     match trans.path_traverse(t, paths, path, BtreeIterFlags::NOFILL) {
@@ -1157,7 +1157,7 @@ fn merge_fits(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, level: Level, pivot
  * None if the merge doesn't fit, or merge_layout found no candidate pivot
  * whose worst dst stays under split_thresh.
  */
-fn merge_layouts(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, level: Level, pivot: PathIdx,
+fn merge_layouts(t: &TransAttempt<'_>, paths: &mut Paths<'_>, level: Level, pivot: PathIdx,
                  srcs: &mut ArrayVec<Src, 3>) -> Option<ArrayVec<DstLayout, 2>> {
     let (nr_dsts, total_u64s, new_f) = merge_fits(t.trans(), paths, level, pivot, srcs)?;
     let paths = &*paths;
@@ -1192,7 +1192,7 @@ fn merge_layouts(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, level: Level, 
 /// The node at @level of @path merged with its siblings, if together they're
 /// small enough: into one node - or three into two. A merge that's done
 /// counts in @merge_count.
-pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+pub(crate) fn merge(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                     commit: CommitOpts, merge_count: Option<&mut u64>) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1223,7 +1223,7 @@ pub(crate) fn merge(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathI
 
 /// merge(), the srcs' paths it takes in @srcs, for merge() to put: whether it
 /// merged.
-fn merge_in(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, level: Level, commit: CommitOpts,
+fn merge_in(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, level: Level, commit: CommitOpts,
             srcs: &mut ArrayVec<Src, 3>) -> Result<bool, BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1502,7 +1502,7 @@ fn merge_locked(update: &InteriorUpdate<'_>, paths: &mut Paths<'_>, path: PathId
 
 /// @path's leaf split - or compacted - so a key of @new_key_u64s fits, and
 /// the nodes above it merged if they've gotten small.
-pub(crate) fn split_leaf(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, new_key_u64s: u32,
+pub(crate) fn split_leaf(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, new_key_u64s: u32,
                          commit: CommitOpts) -> Result<(), BchError> {
     let trans = t.trans();
     let level = paths[path].level().expect("a leaf split, its path at it");
@@ -1521,7 +1521,7 @@ pub(crate) fn split_leaf(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: 
     Ok(())
 }
 
-pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
+pub(crate) fn increase_depth(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx,
                              commit: CommitOpts) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
@@ -1567,7 +1567,7 @@ pub(crate) fn increase_depth(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pa
 
 /// @node, which @iter's path holds at its level, replaced by a compacted copy -
 /// written to @target, if it's one.
-pub(crate) fn node_rewrite<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>,
+pub(crate) fn node_rewrite<'t>(t: &'t TransAttempt<'t>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>,
                                node: BtreeNodeRef, target: TargetEncoded, commit: CommitOpts,
                                write: WriteFlags) -> Result<(), BchError> {
     let level = paths[iter.path].level().expect("a rewrite, its path at the node");
@@ -1581,7 +1581,7 @@ pub(crate) fn node_rewrite<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, 
     ret
 }
 
-fn node_rewrite_in<'t>(t: &TransAttempt<'t, 't>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>, level: Level,
+fn node_rewrite_in<'t>(t: &'t TransAttempt<'t>, paths: &mut Paths<'_>, iter: &mut BtreeIter<'t>, level: Level,
                        node: BtreeNodeRef, opts: StartOpts) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();

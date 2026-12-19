@@ -135,7 +135,7 @@ impl BtreeTrans<'_> {
         k
     }
 
-    pub(crate) fn path_traverse(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    pub(crate) fn path_traverse(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                                 flags: BtreeIterFlags) -> Result<(), BchError>
     {
         self.verify_not_unlocked_or_in_restart();
@@ -367,7 +367,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn node_gap_err(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, idx: PathIdx, level: Level,
+    fn node_gap_err(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, idx: PathIdx, level: Level,
                     k: &BkeyI) -> BchError {
         let fs = self.fs();
         let path = &paths[idx];
@@ -447,7 +447,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn node_iter_and_journal_peek(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    fn node_iter_and_journal_peek(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                                   level: Level, down: &mut NodeKey, flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -472,7 +472,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(always)]
-    fn path_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
+    fn path_down(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
                  flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -525,7 +525,7 @@ impl BtreeTrans<'_> {
     /// A restarted transaction's paths traversed again, in lock order, in @t -
     /// the attempt begin() is making, which a restart here ends: begin()
     /// begins another.
-    pub(crate) fn path_traverse_all(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
+    pub(crate) fn path_traverse_all(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         if self.in_traverse_all() {
             return Err(self.restart(Errcode::transaction_restart_in_traverse_all));
         }
@@ -655,7 +655,7 @@ impl BtreeTrans<'_> {
     /// fill traverses a btree path from inside the cached traverse, and that
     /// shouldn't be under the btree walk's frame.
     #[inline]
-    pub(crate) fn path_traverse_one(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    pub(crate) fn path_traverse_one(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                                     flags: BtreeIterFlags) -> Result<(), BchError>
     {
         if paths[idx].cached() {
@@ -666,7 +666,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn path_traverse_cached(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    fn path_traverse_cached(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                             flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let ret = self.path_traverse_start(paths, idx)
@@ -676,7 +676,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn path_traverse_btree(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    fn path_traverse_btree(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                            flags: BtreeIterFlags) -> Result<(), BchError>
     {
         let ret = self.path_traverse_start(paths, idx)
@@ -723,7 +723,7 @@ impl BtreeTrans<'_> {
         None
     }
 
-    fn path_walk_down(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx, flags: BtreeIterFlags)
+    fn path_walk_down(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx, flags: BtreeIterFlags)
         -> Result<(), BchError>
     {
         let Some(depth_want) = paths[idx].level() else {

@@ -520,7 +520,7 @@ impl<'a, S: InPlace> InodeValMut<'a> for &'a mut InodeV3<S> {
 // ── Lookups and writes ───────────────────────────────────────────────────
 
 /// The inode at @iter's position: ENOENT_inode if there isn't one.
-fn peek_slot<'t>(t: &TransAttempt<'_, 't>, iter: &mut BtreeIter<'t>)
+fn peek_slot<'t>(t: &TransAttempt<'t>, iter: &mut BtreeIter<'t>)
     -> Result<InodeUnpacked, BchError>
 {
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
@@ -534,7 +534,7 @@ fn peek_slot<'t>(t: &TransAttempt<'_, 't>, iter: &mut BtreeIter<'t>)
 /// isn't there. With @warn - C passes its __func__ - an error is logged,
 /// naming it.
 fn peek_snapshot<'a>(
-    t:        &TransAttempt<'a, '_>,
+    t:        &'a TransAttempt<'_>,
     iter:     &mut BtreeIter<'a>,
     inum:     SubvolInum,
     snapshot: u32,
@@ -554,7 +554,7 @@ fn peek_snapshot<'a>(
 
 /// As peek_snapshot(), in @inum's subvolume's snapshot.
 pub(crate) fn peek_warn<'a>(
-    t:     &TransAttempt<'a, '_>,
+    t:     &'a TransAttempt<'_>,
     iter:  &mut BtreeIter<'a>,
     inum:  SubvolInum,
     flags: BtreeIterFlags,
@@ -571,7 +571,7 @@ pub(crate) fn peek_warn<'a>(
 /// Peek inode @inum through @iter - for updating it through @iter.
 /// ENOENT_inode if it isn't there.
 pub fn peek<'a>(
-    t:     &TransAttempt<'a, '_>,
+    t:     &'a TransAttempt<'_>,
     iter:  &mut BtreeIter<'a>,
     inum:  SubvolInum,
     flags: BtreeIterFlags,
@@ -581,7 +581,7 @@ pub fn peek<'a>(
 
 /// peek(), into @out: an inode its caller has room for, as namei's do.
 pub fn peek_into<'a>(
-    t:     &TransAttempt<'a, '_>,
+    t:     &'a TransAttempt<'_>,
     iter:  &mut BtreeIter<'a>,
     inum:  SubvolInum,
     flags: BtreeIterFlags,
@@ -595,7 +595,7 @@ pub fn peek_into<'a>(
 
 /// peek_into(), as seen in @snapshot, without the warning.
 pub fn peek_snapshot_into<'a>(
-    t:        &TransAttempt<'a, '_>,
+    t:        &'a TransAttempt<'_>,
     iter:     &mut BtreeIter<'a>,
     inum:     SubvolInum,
     snapshot: u32,
@@ -611,7 +611,7 @@ pub fn peek_snapshot_into<'a>(
 /// Inode @inum as seen in @snapshot: ENOENT_inode if there's no inode there.
 /// In the caller's transaction attempt.
 pub fn find_by_inum_snapshot(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     u64,
     snapshot: u32,
     flags:    BtreeIterFlags,
@@ -624,7 +624,7 @@ pub fn find_by_inum_snapshot(
 /// naming @warn, if it isn't there. In
 /// the caller's transaction attempt.
 pub fn find_by_inum_in_snapshot(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     SubvolInum,
     snapshot: u32,
     warn:     Option<&CStr>,
@@ -636,7 +636,7 @@ pub fn find_by_inum_in_snapshot(
 /// The inode @inum, in a transaction. An error is logged, naming @warn - pass
 /// here!(), as C passes __func__. In the caller's transaction attempt.
 pub fn find_by_inum_trans(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     inum: SubvolInum,
     warn: &CStr,
 ) -> Result<InodeUnpacked, BchError> {
@@ -645,7 +645,7 @@ pub fn find_by_inum_trans(
 }
 
 /// find_by_inum_trans(), logging nothing.
-pub fn find_by_inum_nowarn_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum)
+pub fn find_by_inum_nowarn_trans(t: &TransAttempt<'_>, inum: SubvolInum)
     -> Result<InodeUnpacked, BchError>
 {
     let mut iter = BtreeIter::uninit(t.trans());
@@ -665,7 +665,7 @@ pub fn find_by_inum(fs: &Fs, inum: SubvolInum) -> Result<InodeUnpacked, BchError
 /// version that's an ancestor is the oldest. The first is the nearest -
 /// @snapshot's own, if it has one.
 pub fn find_oldest_snapshot(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     u64,
     snapshot: u32,
 ) -> Result<InodeUnpacked, BchError> {
@@ -697,7 +697,7 @@ pub fn find_oldest_snapshot(
 /// str_hash::repair_inode_hash_info() enforces. Anything that needs the
 /// authoritative version wants find_oldest_snapshot() instead - a
 /// descendant's other fields are not a valid stand-in for an ancestor's.
-pub fn find_any_snapshot(t: &TransAttempt<'_, '_>, inum: u64)
+pub fn find_any_snapshot(t: &TransAttempt<'_>, inum: u64)
     -> Result<InodeUnpacked, BchError>
 {
     let fs = t.fs();
@@ -713,7 +713,7 @@ pub fn find_any_snapshot(t: &TransAttempt<'_, '_>, inum: u64)
 
 /// @inode packed, in transaction memory - at no snapshot, which is for the
 /// caller to set: as pack().
-fn pack_trans<'a, 't>(t: &TransAttempt<'a, 't>, inode: &InodeUnpacked)
+fn pack_trans<'a, 't>(t: &'a TransAttempt<'t>, inode: &InodeUnpacked)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     t.bkey_copy(&pack(inode))
@@ -721,7 +721,7 @@ fn pack_trans<'a, 't>(t: &TransAttempt<'a, 't>, inode: &InodeUnpacked)
 
 /// Queue writing @inode back through @iter, which peeked it, with @flags.
 pub fn write_flags<'t>(
-    t:     &TransAttempt<'_, 't>,
+    t:     &TransAttempt<'t>,
     iter:  &mut BtreeIter<'t>,
     inode: &mut InodeUnpacked,
     flags: UpdateTriggerFlags,
@@ -733,7 +733,7 @@ pub fn write_flags<'t>(
 
 /// Queue writing @inode back through @iter, which peeked it.
 pub fn write<'t>(
-    t:     &TransAttempt<'_, 't>,
+    t:     &TransAttempt<'t>,
     iter:  &mut BtreeIter<'t>,
     inode: &mut InodeUnpacked,
 ) -> Result<(), BchError> {
@@ -742,7 +742,7 @@ pub fn write<'t>(
 
 /// Queue writing back @inode, at its own snapshot, for fsck repair - the
 /// caller commits.
-pub fn fsck_write(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
+pub fn fsck_write(t: &TransAttempt<'_>, inode: &mut InodeUnpacked)
     -> Result<(), BchError>
 {
     let mut k = pack_trans(t, inode)?;
@@ -778,7 +778,7 @@ pub fn write_cached(fs: &Fs, inode: &InodeUnpacked) -> Result<(), BchError> {
 /// leaves it - in transaction memory. ENOENT if it isn't an inode.
 // not inlined: its unpacked inode would be a slot of every data write's index update
 #[inline(never)]
-pub fn to_v3<'a, 't>(t: &TransAttempt<'a, 't>, k: &BkeyI) -> Result<TransBkey<'a, 't>, BchError> {
+pub fn to_v3<'a, 't>(t: &'a TransAttempt<'t>, k: &BkeyI) -> Result<TransBkey<'a, 't>, BchError> {
     let Some(k) = BkeySC::from(k).arm::<Inodes>() else {
         return t.fs().throw(Errcode::ENOENT_inode_to_v3_not_inode);
     };
@@ -981,7 +981,7 @@ fn cursor_range(fs: &Fs, idx: u64) -> (u64, u64) {
 /// thread's shard's - updated to its current shard bits, and to its range:
 /// wrapped, a new generation, if it's at the end - not yet queued, with the
 /// iterator to queue it at. Its range, too.
-fn alloc_cursor_get<'a, 't>(t: &TransAttempt<'a, 't>, is_32bit: bool)
+fn alloc_cursor_get<'a, 't>(t: &'a TransAttempt<'t>, is_32bit: bool)
     -> Result<(BtreeIter<'a>, TransBkey<'a, 't, InodeAllocCursor>, u64, u64), BchError>
 {
     let fs = t.fs();
@@ -1025,7 +1025,7 @@ fn alloc_cursor_get<'a, 't>(t: &TransAttempt<'a, 't>, is_32bit: bool)
 /// and the cursor's. From the cursor to the end of its range, then from the
 /// start of it, once, in a new generation; ENOSPC_inode_create if it's full.
 pub fn create<'a>(
-    t:        &TransAttempt<'a, '_>,
+    t:        &'a TransAttempt<'_>,
     iter:     &mut BtreeIter<'a>,
     inode:    &mut InodeUnpacked,
     snapshot: u32,
@@ -1116,7 +1116,7 @@ pub(crate) fn to_delete(flags: InodeFlags) -> bool {
 /// ancestor's - through @iter, left at it; None if there's none. Skips
 /// non-inode keys, going on up from each.
 fn snapshot_parent<'i, 'a>(
-    t:     &'i TransAttempt<'a, '_>,
+    t:     &'a TransAttempt<'_>,
     iter:  &'i mut BtreeIter<'a>,
     mut p: Bpos,
 ) -> Result<Option<BkeySC<'i, Inodes>>, BchError> {
@@ -1142,7 +1142,7 @@ fn snapshot_parent<'i, 'a>(
 /// Whether the inode at @pos has versions in descendant snapshots - only
 /// looked for if @pos's snapshot has any. In the caller's transaction
 /// attempt.
-pub fn has_child_snapshots(t: &TransAttempt<'_, '_>, p: Bpos) -> Result<bool, BchError> {
+pub fn has_child_snapshots(t: &TransAttempt<'_>, p: Bpos) -> Result<bool, BchError> {
     // As C: if leafness can't be told, look.
     if let Ok(true) = t.fs().snapshots.is_leaf(p.snapshot) {
         return Ok(false);
@@ -1161,7 +1161,7 @@ pub fn has_child_snapshots(t: &TransAttempt<'_, '_>, p: Bpos) -> Result<bool, Bc
 /// the first time, to whether this snapshot's descendants have versions of it.
 /// @k is a copy of the version it inherited, whose flag is about that
 /// version's snapshot, not this one.
-fn set_has_child_snapshot(t: &TransAttempt<'_, '_>, k: BkeyS<'_, Inodes>) -> Result<(), BchError> {
+fn set_has_child_snapshot(t: &TransAttempt<'_>, k: BkeyS<'_, Inodes>) -> Result<(), BchError> {
     let have_child = has_child_snapshots(t, k.k.p)?;
 
     let mut f = k.as_sc().flags();
@@ -1175,7 +1175,7 @@ fn set_has_child_snapshot(t: &TransAttempt<'_, '_>, k: BkeyS<'_, Inodes>) -> Res
 /// The inode at @p was made or deleted: the version it inherited, in an
 /// ancestor, has a child snapshot version - or with @have_child false, may
 /// no longer. As update_parent_inode_has_children().
-fn update_parent_has_children(t: &TransAttempt<'_, '_>, p: Bpos, have_child: bool)
+fn update_parent_has_children(t: &TransAttempt<'_>, p: Bpos, have_child: bool)
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::uninit(t.trans());
@@ -1209,7 +1209,7 @@ fn update_parent_has_children(t: &TransAttempt<'_, '_>, p: Bpos, have_child: boo
 ///       it when that's no longer true;
 ///    3. an inode made or deleted in a snapshot with a parent updates
 ///       has_child_snapshot on the version it inherited.
-pub fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
 
     if op.flags.contains(UpdateTriggerFlags::ATOMIC) &&
@@ -1280,7 +1280,7 @@ enum DeadInode {
 /// A has_child_snapshot flag found missing is set: from rm(), that's
 /// committed, and an error.
 fn may_delete_deleted_inode(
-    t:                   &TransAttempt<'_, '_>,
+    t:                   &TransAttempt<'_>,
     p:                   Bpos,
     inode:               &mut InodeUnpacked,
     from_deleted_inodes: bool,
@@ -1383,7 +1383,7 @@ fn may_delete_deleted_inode(
 }
 
 /// may_delete_deleted_inode(), for inode @inum: as may_delete_deleted_inum().
-fn may_delete_deleted_inum(t: &TransAttempt<'_, '_>, inum: SubvolInum,
+fn may_delete_deleted_inum(t: &TransAttempt<'_>, inum: SubvolInum,
                            inode: &mut InodeUnpacked) -> Result<DeadInode, BchError> {
     let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     may_delete_deleted_inode(t, spos(0, inum.inum, snapshot), inode, false)
@@ -1418,7 +1418,7 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
 
 /// Delete the inode @inum's key, and its damage record; its snapshot. It not
 /// being there is an inconsistency.
-fn rm_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<u32, BchError> {
+fn rm_trans(t: &TransAttempt<'_>, inum: SubvolInum) -> Result<u32, BchError> {
     let fs = t.fs();
     let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
 
@@ -1745,7 +1745,7 @@ pub fn cf_encoding<'f>(fs: &'f Fs, inode: &InodeUnpacked) -> Option<&'f UnicodeM
 /// its dirents would need rehashing - and the filesystem able to casefold,
 /// which marks the filesystem as using it.
 pub fn set_casefold(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inum:  SubvolInum,
     inode: &mut InodeUnpacked,
     v:     bool,
@@ -1898,7 +1898,7 @@ const LINK_MAX: u32 = u32::MAX;
 
 /// One more link to @inode - or none less, for an unlinked inode coming back.
 /// too_many_links at LINK_MAX.
-pub fn nlink_inc(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
+pub fn nlink_inc(t: &TransAttempt<'_>, inode: &mut InodeUnpacked)
     -> Result<(), BchError>
 {
     if inode.flag(InodeFlags::unlinked) {
@@ -1919,7 +1919,7 @@ pub fn nlink_inc(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked)
 /// pass that recounts it - check_dirents for a directory, check_nlinks
 /// otherwise. In fsck, if that pass has already run, scheduling it returns the
 /// error that rewinds recovery to it, for the caller to pass up.
-pub fn nlink_add(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, delta: i32)
+pub fn nlink_add(t: &TransAttempt<'_>, inode: &mut InodeUnpacked, delta: i32)
     -> Result<(), BchError>
 {
     match inode.bi_nlink.checked_add_signed(delta) {
@@ -1932,7 +1932,7 @@ pub fn nlink_add(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, delta: i32
 }
 
 #[cold]
-fn nlink_out_of_range(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, delta: i32)
+fn nlink_out_of_range(t: &TransAttempt<'_>, inode: &mut InodeUnpacked, delta: i32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -1956,7 +1956,7 @@ fn nlink_out_of_range(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, delta
 
 /// One link fewer to @inode - unlinked, when it had none left. An unlinked
 /// inode losing a link is a transaction inconsistency, and changes nothing.
-pub fn nlink_dec(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked) {
+pub fn nlink_dec(t: &TransAttempt<'_>, inode: &mut InodeUnpacked) {
     let unlinked = inode.flag(InodeFlags::unlinked);
 
     if unlinked && inode.bi_nlink != 0 {

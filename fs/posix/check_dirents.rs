@@ -57,7 +57,7 @@ struct CheckDirents<'f> {
 /// The subdirectories of @inum as @snapshot sees them. In the caller's attempt,
 /// a restart returned, not retried: a walk of its own would begin, retrying the
 /// key even when the repair is declined (see check_dir_nlink()).
-fn count_subdirs(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
+fn count_subdirs(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
     let mut subdirs = 0;
     let mut iter = BtreeIter::new(t, Btree::dirents, spos(inum, 0, snapshot),
                                   BtreeIterFlags::empty());
@@ -76,7 +76,7 @@ fn count_subdirs(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u
 /// counted for it - recounting from the btree if the count disagrees, or
 /// is known to be partial (@recalculate_sums) - and repair i_nlink.
 fn check_dir_nlink(
-    t:                &TransAttempt<'_, '_>,
+    t:                &TransAttempt<'_>,
     inum:             u64,
     recalculate_sums: bool,
     i:                &mut check::WalkerEntry,
@@ -128,7 +128,7 @@ fn check_dir_nlink(
 /// Check i_nlink of each version of the directory @w has walked against its
 /// subdirectory count. A repair commits for itself, closing the attempt -
 /// see check_subdir_dirents_count().
-fn check_subdir_count_notnested(t: &TransAttempt<'_, '_>, w: &mut InodeWalker)
+fn check_subdir_count_notnested(t: &TransAttempt<'_>, w: &mut InodeWalker)
     -> Result<(), BchError>
 {
     let Some(inum) = w.cur_inum() else { return Ok(()) };
@@ -142,13 +142,13 @@ fn check_subdir_count_notnested(t: &TransAttempt<'_, '_>, w: &mut InodeWalker)
 /// closes the attempt - committing what it queued, the fsck_err log entry
 /// with it - to commit for itself, and the key is retried: the rerun finds
 /// the versions already fixed, and goes on to the rest.
-fn check_subdir_dirents_count(t: &TransAttempt<'_, '_>, w: &mut InodeWalker) -> Result<(), BchError> {
+fn check_subdir_dirents_count(t: &TransAttempt<'_>, w: &mut InodeWalker) -> Result<(), BchError> {
     check_subdir_count_notnested(t, w)
 }
 
 /// A pass after this one gave directory @inum a subdirectory at @snapshot,
 /// linking it in only @snapshot's version: check_nlinks recounts the rest.
-pub fn subdir_linked(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<(), BchError> {
+pub fn subdir_linked(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<(), BchError> {
     let fs = t.fs();
 
     if fs.snapshots.is_leaf(snapshot)? {
@@ -214,7 +214,7 @@ pub fn recount_subdirs(fs: &Fs, inum: u64) -> Result<(), BchError> {
 // DT_SUBVOL dirents
 
 /// A live subvolume whose snapshot is @snapshot or a descendant of it.
-fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Option<u32>, BchError> {
+fn find_snapshot_subvol(t: &TransAttempt<'_>, snapshot: u32) -> Result<Option<u32>, BchError> {
     let mut iter = BtreeIter::new(t, Btree::subvolumes, POS_MIN, BtreeIterFlags::empty());
 
     iter.for_each_norestart(t, |_, k| Ok(
@@ -227,13 +227,13 @@ fn find_snapshot_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Optio
 }
 
 /// Whether the dirent at @d_pos is the one @snapshot sees at its position.
-fn dirent_visible_from(t: &TransAttempt<'_, '_>, d_pos: Bpos, snapshot: u32) -> Result<bool, BchError> {
+fn dirent_visible_from(t: &TransAttempt<'_>, d_pos: Bpos, snapshot: u32) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::dirents, spos(d_pos.inode, d_pos.offset, snapshot),
                                   BtreeIterFlags::empty());
     Ok(iter.peek_slot(t)?.expect("a slot always has a key").k.p == d_pos)
 }
 
-fn parent_named_by_root(t: &TransAttempt<'_, '_>, root: Option<&InodeUnpacked>, d_pos: Bpos)
+fn parent_named_by_root(t: &TransAttempt<'_>, root: Option<&InodeUnpacked>, d_pos: Bpos)
     -> Result<Option<u32>, BchError>
 {
     let Some(root) = root.filter(|r| r.bi_parent_subvol != 0) else { return Ok(None) };
@@ -246,7 +246,7 @@ fn parent_named_by_root(t: &TransAttempt<'_, '_>, root: Option<&InodeUnpacked>, 
 }
 
 fn set_dirent_parent_subvol<'t>(
-    t:      &TransAttempt<'_, 't>,
+    t:      &TransAttempt<'t>,
     iter:   &BtreeIter<'t>,
     k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
     parent: u32,
@@ -262,7 +262,7 @@ fn set_dirent_parent_subvol<'t>(
 /// dirent. Returns the subvolume, after any repair, or None if the dirent was
 /// removed.
 fn check_dirent_parent_subvol<'t>(
-    t:      &TransAttempt<'_, 't>,
+    t:      &TransAttempt<'t>,
     iter:   &BtreeIter<'t>,
     k:      BkeySC<'_, dirent_format::Dirent<Validated>>,
     parent: u32,
@@ -343,7 +343,7 @@ fn check_dirent_parent_subvol<'t>(
 }
 
 fn check_dirent_to_subvol<'t>(
-    t:      &TransAttempt<'_, 't>,
+    t:      &TransAttempt<'t>,
     iter:   &BtreeIter<'t>,
     d:      Dirent<'_>,
     child:  u32,
@@ -415,7 +415,7 @@ fn check_dirent_to_subvol<'t>(
 /// Xattrs count, or a file of only xattrs would lose its name. Whether the
 /// repair was declined: the dirent is then left alone.
 fn maybe_reconstruct_inum(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     u64,
     snapshot: u32,
     d_type:   DType,
@@ -449,7 +449,7 @@ fn maybe_reconstruct_inum(
 /// the dirent would orphan the inodes, so copy it down to each snapshot the
 /// inode exists in, and delete the original.
 fn move_dirent_to_inode_snapshots(
-    t:  &TransAttempt<'_, '_>,
+    t:  &TransAttempt<'_>,
     k:  BkeySC<'_>,
     st: &CheckDirents<'_>,
 ) -> Result<(), BchError> {
@@ -488,7 +488,7 @@ fn move_dirent_to_inode_snapshots(
 
 /// Returns whether the rest of the key is to be skipped.
 fn check_dirent_to_inode<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
     inum: u64,
@@ -588,7 +588,7 @@ fn check_dirent_to_inode<'t>(
 // ---------------------------------------------------------------------------
 
 fn check_dirent<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
     st:   &mut CheckDirents<'t>,

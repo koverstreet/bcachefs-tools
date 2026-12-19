@@ -154,7 +154,7 @@ impl NocowLockBucket {
 
     /// @cond is a trylock, so it's called once per wake and its result kept -
     /// unlike EventCount::wait_until(), which calls it again before sleeping.
-    fn wait_until<T>(&self, trans: Option<&TransAttempt<'_, '_>>, mut cond: impl FnMut() -> Option<T>) -> T {
+    fn wait_until<T>(&self, trans: Option<&TransAttempt<'_>>, mut cond: impl FnMut() -> Option<T>) -> T {
         match trans {
             Some(t) => t.wait_until(&self.wait, cond),
             None    => loop {
@@ -211,7 +211,7 @@ impl NocowLocks {
 
     /// Locks @buckets, waiting if need be - with @trans, as a transaction
     /// waits, its btree locks dropped.
-    pub fn lock(&self, fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, buckets: &[u64], kind: NocowKind) {
+    pub fn lock(&self, fs: &Fs, trans: Option<&TransAttempt<'_>>, buckets: &[u64], kind: NocowKind) {
         if self.trylock(fs, buckets, kind) {
             return;
         }
@@ -347,7 +347,7 @@ pub(crate) fn bkey_trylock<R: Deref<Target = Fs>>(fs: &Fs, k: BkeySC<'_>, devs: 
 }
 
 /// bkey_trylock(), waiting as NocowLocks::lock() does.
-pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>,
+pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAttempt<'_>>, k: BkeySC<'_>,
                                               devs: &[Option<DevRef>], kind: NocowKind, fs_ref: impl FnOnce() -> R)
     -> Locked<R>
 {
@@ -359,7 +359,7 @@ pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAtte
 /// Locks @k's buckets on the devices of @cas, waiting as NocowLocks::lock()
 /// does: the write path's, which unlocks them bucket by bucket as its bios
 /// complete.
-pub(crate) fn bkey_lock_cas(fs: &Fs, trans: Option<&TransAttempt<'_, '_>>, k: BkeySC<'_>, cas: &[DevWriteRef],
+pub(crate) fn bkey_lock_cas(fs: &Fs, trans: Option<&TransAttempt<'_>>, k: BkeySC<'_>, cas: &[DevWriteRef],
                             kind: NocowKind) {
     fs.nocow_locks.lock(fs, trans, &cas_buckets(fs, k, cas), kind)
 }

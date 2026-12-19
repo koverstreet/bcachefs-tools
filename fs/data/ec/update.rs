@@ -94,7 +94,7 @@ impl BlockUpdate<'_, '_> {
 
 /// Its stripe pointer dropped, its pointer moved to the new block with the new
 /// stripe's, then the replicas that's made extra dropped, keeping the new one.
-fn stripe_update_extent(t: &TransAttempt<'_, '_>, u: &mut BlockUpdate<'_, '_>, bp: BkeySC<'_, Backpointer>,
+fn stripe_update_extent(t: &TransAttempt<'_>, u: &mut BlockUpdate<'_, '_>, bp: BkeySC<'_, Backpointer>,
                         ext: Extent<'_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
     let (old, new) = (u.old.stripe(), u.new.stripe());

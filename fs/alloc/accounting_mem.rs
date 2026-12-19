@@ -496,7 +496,7 @@ fn read_walk(trans: &TransGuard<'_>, journal_keys: &JournalKeys, not_rw: &mut No
     })
 }
 
-fn invalid_dev(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos<Unvalidated>, v: &[u64], dev: u32)
+fn invalid_dev(t: &TransAttempt<'_>, pos: &DiskAccountingPos<Unvalidated>, v: &[u64], dev: u32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -513,7 +513,7 @@ fn invalid_dev(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos<Unvalidated>, v
     Err(Errcode::remove_disk_accounting_entry.into())
 }
 
-fn validate_late(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos<Unvalidated>, v: &[u64])
+fn validate_late(t: &TransAttempt<'_>, pos: &DiskAccountingPos<Unvalidated>, v: &[u64])
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -822,7 +822,7 @@ fn applies(flags: CommitOpts) -> bool {
 /// A committing transaction's accounting key - @k and its counters @d, @offset
 /// u64s into the transaction's accounting keys - going into journal
 /// reservation @res.
-pub(crate) fn trans_commit_hook(t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_>, res: &JournalRes,
+pub(crate) fn trans_commit_hook(t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, res: &JournalRes,
                                 k: &mut Bkey, d: &[u64], offset: usize, flags: CommitOpts)
     -> Result<(), BchError>
 {
@@ -836,7 +836,7 @@ pub(crate) fn trans_commit_hook(t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_
     Ok(())
 }
 
-pub(crate) fn trans_commit_revert(t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_>, p: Bpos, d: &[u64],
+pub(crate) fn trans_commit_revert(t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, p: Bpos, d: &[u64],
                                   flags: CommitOpts) {
     if applies(flags) {
         let mut neg = [0u64; MAX_COUNTERS];

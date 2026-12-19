@@ -86,7 +86,7 @@ struct CheckExtents<'f> {
 
 /// The sectors allocated to inode @inum, as its version in @snapshot sees
 /// them.
-fn count_inode_sectors(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
+fn count_inode_sectors(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
     let mut sectors = 0;
     let mut iter = BtreeIter::new(t, Btree::extents, spos(inum, 0, snapshot),
                                   BtreeIterFlags::TRIM);
@@ -104,7 +104,7 @@ fn count_inode_sectors(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Re
 /// The inode just walked: i_sectors against the extents counted for each
 /// version. A repair commits on its own, closing the attempt: the first
 /// returns the restart.
-fn check_i_sectors_notnested(t: &TransAttempt<'_, '_>, w: &mut InodeWalker)
+fn check_i_sectors_notnested(t: &TransAttempt<'_>, w: &mut InodeWalker)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -157,7 +157,7 @@ fn check_i_sectors_notnested(t: &TransAttempt<'_, '_>, w: &mut InodeWalker)
 /// the attempt to commit for itself, and the key is retried: the rerun finds
 /// the versions already fixed - their counts and i_sectors agree in the walker
 /// - and goes on to the rest.
-fn check_i_sectors(t: &TransAttempt<'_, '_>, w: &mut InodeWalker) -> Result<(), BchError> {
+fn check_i_sectors(t: &TransAttempt<'_>, w: &mut InodeWalker) -> Result<(), BchError> {
     let fs = t.fs();
     fs.log().err_fn(check_i_sectors_notnested(t, w))
 }
@@ -165,7 +165,7 @@ fn check_i_sectors(t: &TransAttempt<'_, '_>, w: &mut InodeWalker) -> Result<(), 
 /// Overwrite @old, a copy of the extent at @iter, with @new where they
 /// overlap - or, if @old is an extent whiteout, turn it into a whiteout.
 fn overwrite_extent<'a, 't>(
-    t:       &TransAttempt<'a, 't>,
+    t:       &'a TransAttempt<'t>,
     iter:    &mut BtreeIter<'t>,
     mut old: TransBkey<'a, 't>,
     new:     BkeySC<'_>,
@@ -186,7 +186,7 @@ fn overwrite_extent<'a, 't>(
 /// being checked: report it, and overwrite one with the other. Returns
 /// whether it did.
 fn overlapping_extents_found(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     res:  &DiskReservation<&Fs>,
     e1:   &mut ExtentEnd,
     inum: u64,
@@ -280,7 +280,7 @@ fn overlapping_extents_found(
 /// Check @k against the extents before it that it could overlap. Returns
 /// whether any overlap was repaired.
 fn check_overlapping_extents(
-    t:           &TransAttempt<'_, '_>,
+    t:           &TransAttempt<'_>,
     res:         &DiskReservation<&Fs>,
     s:           &mut SnapshotsSeen,
     extent_ends: &mut ExtentEnds,
@@ -330,7 +330,7 @@ fn check_extent_overbig(fs: &Fs, k: BkeySC<'_>) {
 /// it goes and so ends with transaction_restart_nested: its own commit loop
 /// always begins.
 fn check_extent_past_end(
-    t:  &TransAttempt<'_, '_>,
+    t:  &TransAttempt<'_>,
     st: &mut CheckExtents<'_>,
     k:  BkeySC<'_>,
 ) -> Result<(), BchError> {
@@ -364,7 +364,7 @@ fn check_extent_past_end(
 }
 
 fn check_extent<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
     st:   &mut CheckExtents<'_>,

@@ -385,7 +385,7 @@ impl BtreeIter<'_> {
 
     /// The next key up to @end, walking as @flags say: backwards with prev, a
     /// slot at a time - holes included - with slots. The static inline
-    pub(super) fn peek_max_type_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos,
+    pub(super) fn peek_max_type_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos,
                                    flags: BtreeIterFlags) -> Peeked {
         let slots = flags.contains(BtreeIterFlags::SLOTS);
         let prev  = flags.contains(BtreeIterFlags::PREV);
@@ -408,7 +408,7 @@ impl BtreeIter<'_> {
     }
 
     /// The previous key, or with slots the slot here: the static inline
-    fn peek_prev_type_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, flags: BtreeIterFlags) -> Peeked {
+    fn peek_prev_type_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, flags: BtreeIterFlags) -> Peeked {
         if flags.contains(BtreeIterFlags::SLOTS) {
             // reverse slots aren't defined for extents: peek_slot() is the slot from @pos on
             assert!(!self.is_extents(), "reverse slots on an extents iterator");
@@ -581,7 +581,7 @@ impl<'t> BtreeIter<'t> {
         }, "iterator at {}, its key {}", self.pos, self.k);
     }
 
-    fn verify_ret_now(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, k: Peeked) -> Result<(), BchError> {
+    fn verify_ret_now(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, k: Peeked) -> Result<(), BchError> {
         let trans = self.trans;
 
         if !self.iter_flags().contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
@@ -629,7 +629,7 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    fn verify_ret(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, k: Peeked) -> Result<(), BchError> {
+    fn verify_ret(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, k: Peeked) -> Result<(), BchError> {
         if Self::checks() {
             self.verify_ret_now(t, paths, k)
         } else {
@@ -653,11 +653,11 @@ impl<'t> BtreeIter<'t> {
 
     /* Btree iterators: */
 
-    pub(super) fn traverse_at_pos_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
+    pub(super) fn traverse_at_pos_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         self.trans.path_traverse(t, paths, self.path, self.iter_flags())
     }
 
-    pub(super) fn traverse_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
+    pub(super) fn traverse_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         let trans = self.trans;
         let search_key = self.search_key();
 
@@ -676,7 +676,7 @@ impl<'t> BtreeIter<'t> {
 
     /// Whether there's a node at the iterator's level: held by the iterator's
     /// path after, for its caller to borrow from @paths.
-    pub(super) fn peek_node_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<bool, BchError> {
+    pub(super) fn peek_node_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<bool, BchError> {
         let trans = self.trans;
 
         ebug_assert!(!paths[self.path].cached());
@@ -711,7 +711,7 @@ impl<'t> BtreeIter<'t> {
 
     /// peek_node_in() under @paths, kept for the node.
     #[inline(never)]
-    fn peek_node_held<'a>(&mut self, t: &TransAttempt<'_, '_>, mut paths: Paths<'a>)
+    fn peek_node_held<'a>(&mut self, t: &TransAttempt<'_>, mut paths: Paths<'a>)
         -> Result<Option<IterNode<'a>>, BchError>
     {
         if !self.peek_node_in(t, &mut paths)? {
@@ -802,7 +802,7 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    fn journal_peek<'k>(&mut self, t: &TransAttempt<'k, '_>, paths: &Paths<'_>, search_pos: Bpos, end_pos: Bpos)
+    fn journal_peek<'k>(&mut self, t: &'k TransAttempt<'_>, paths: &Paths<'_>, search_pos: Bpos, end_pos: Bpos)
         -> Option<&'k BkeyI>
     {
         /*
@@ -819,14 +819,14 @@ impl<'t> BtreeIter<'t> {
     }
 
     #[inline(never)]
-    fn trans_peek_slot_journal(&mut self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> Option<KeyVal> {
+    fn trans_peek_slot_journal(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>) -> Option<KeyVal> {
         let pos = paths[self.path].pos;
 
         self.journal_peek(t, paths, pos, pos).map(|k| self.found_i(k))
     }
 
     #[inline(never)]
-    fn trans_peek_journal(&mut self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, search_key: Bpos,
+    fn trans_peek_journal(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>, search_key: Bpos,
                           k: &mut Option<KeyVal>) {
         let end = if k.is_some() {
             self.k.p
@@ -839,7 +839,7 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    fn journal_peek_prev<'k>(&mut self, t: &TransAttempt<'k, '_>, paths: &Paths<'_>, search_key: Bpos,
+    fn journal_peek_prev<'k>(&mut self, t: &'k TransAttempt<'_>, paths: &Paths<'_>, search_key: Bpos,
                              end_pos: Bpos) -> Option<&'k BkeyI>
     {
         let jk = t.journal_keys()?;
@@ -850,7 +850,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     #[inline(never)]
-    fn trans_peek_prev_journal(&mut self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, search_key: Bpos,
+    fn trans_peek_prev_journal(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>, search_key: Bpos,
                                k: &mut Option<KeyVal>) {
         let end = if k.is_some() {
             self.k.p
@@ -869,7 +869,7 @@ impl<'t> BtreeIter<'t> {
      * bkey_s_c_null:
      */
     #[inline(never)]
-    fn trans_peek_key_cache(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, k: &mut Option<KeyVal>)
+    fn trans_peek_key_cache(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, k: &mut Option<KeyVal>)
         -> Result<(), BchError>
     {
         if k.is_none() || self.k.key_type().is_deleted() {
@@ -921,7 +921,7 @@ impl<'t> BtreeIter<'t> {
         Ok(())
     }
 
-    fn __peek(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, search_key: &mut Bpos, end: Bpos) -> Peeked {
+    fn __peek(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, search_key: &mut Bpos, end: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
 
@@ -1013,7 +1013,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     #[inline(never)]
-    fn filter_snapshots(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, search_key: &mut Bpos, end: Bpos)
+    fn filter_snapshots(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, search_key: &mut Bpos, end: Bpos)
         -> Result<FilterSnapshots, BchError>
     {
         let trans = self.trans;
@@ -1117,7 +1117,7 @@ impl<'t> BtreeIter<'t> {
      * returned replaces only the window.
      */
     #[inline(never)]
-    fn trim(&mut self, t: &TransAttempt<'_, '_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
+    fn trim(&mut self, t: &TransAttempt<'_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
         let u = &mut self.k;
 
         if bkey_le(start, u.start_pos()) && bkey_le(u.p, end) {
@@ -1140,7 +1140,7 @@ impl<'t> BtreeIter<'t> {
         Ok(self.found_i(k.as_mut()))
     }
 
-    fn maybe_trim(&mut self, t: &TransAttempt<'_, '_>, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
+    fn maybe_trim(&mut self, t: &TransAttempt<'_>, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
         let v = match k {
             Ok(Some(v)) if self.trims() => v,
             k => return k,
@@ -1154,7 +1154,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// peek_max()'s search: None past @end.
-    fn peek_max_search(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+    fn peek_max_search(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
         let mut search_key = POS_MIN;
@@ -1216,7 +1216,7 @@ impl<'t> BtreeIter<'t> {
         Ok(Some(v))
     }
 
-    pub(super) fn peek_max_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+    pub(super) fn peek_max_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
 
@@ -1255,7 +1255,7 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    fn __peek_prev(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, mut search_key: Bpos) -> Peeked {
+    fn __peek_prev(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, mut search_key: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
 
@@ -1359,7 +1359,7 @@ impl<'t> BtreeIter<'t> {
      *
      * On success iter->path is the copy's, at the key, and iter->k holds it.
      */
-    fn peek_visible_at(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pos: Bpos) -> Peeked {
+    fn peek_visible_at(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, pos: Bpos) -> Peeked {
         let mut iter2 = self.copy_in(paths);
         iter2.clear_flags(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::NOFILTER_WHITEOUTS);
 
@@ -1381,7 +1381,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// peek_prev_min()'s search: None past @end.
-    fn peek_prev_min_search(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+    fn peek_prev_min_search(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let flags = self.iter_flags();
         let mut search_key = self.pos;
 
@@ -1479,7 +1479,7 @@ impl<'t> BtreeIter<'t> {
         self.maybe_trim(t, Ok(Some(v)), end, self.pos)
     }
 
-    pub(super) fn peek_prev_min_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+    pub(super) fn peek_prev_min_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let flags = self.iter_flags();
 
         /* trimming, the window is [@end, iter->pos): nothing in an empty one */
@@ -1530,7 +1530,7 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    pub(super) fn prev_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Peeked {
+    pub(super) fn prev_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
         if !self.rewind_in(paths) {
             return Ok(None);
         }
@@ -1543,7 +1543,7 @@ impl<'t> BtreeIter<'t> {
     /// its key taken here, if there's one.
     // not inlined: the copy would be in every slot peek's frame, the key cache fill's too
     #[inline(never)]
-    fn peek_slot_past_whiteouts(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, search_end: Bpos) -> Peeked {
+    fn peek_slot_past_whiteouts(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, search_end: Bpos) -> Peeked {
         let mut iter2 = self.copy_in(paths);
         iter2.set_flags(BtreeIterFlags::NOFILTER_WHITEOUTS);
         /* k below is iter2's value under iter->k, a copy of iter2.k: untrimmed, they agree */
@@ -1568,7 +1568,7 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    fn __peek_slot(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos, ip: usize) -> Peeked {
+    fn __peek_slot(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos, ip: usize) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
         let mut k: Peeked;
@@ -1711,13 +1711,13 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    pub(super) fn peek_slot_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Peeked {
+    pub(super) fn peek_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
         let k = self.__peek_slot(t, paths, SPOS_MAX, crate::ret_ip!());
 
         self.maybe_trim(t, k, self.pos, SPOS_MAX)
     }
 
-    pub(super) fn peek_slot_max_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+    pub(super) fn peek_slot_max_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         ebug_assert!(!self.is_extents() || bkey_lt(self.pos, end),
                      "an extents slot at {}, not before its end {}", self.pos, end);
 
@@ -1726,7 +1726,7 @@ impl<'t> BtreeIter<'t> {
         self.maybe_trim(t, k, self.pos, end)
     }
 
-    pub(super) fn prev_slot_in(&mut self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Peeked {
+    pub(super) fn prev_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
         /* reverse slots aren't defined for extents: peek_slot() is the slot from @pos on */
         assert!(!self.is_extents(), "reverse slots on an extents iterator");
 
@@ -1738,7 +1738,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// Whether the iterator is at the root node, held by its path.
-    pub(super) fn peek_root_in(&mut self, t: &TransAttempt<'t, '_>, paths: &mut Paths<'_>, btree: Btree,
+    pub(super) fn peek_root_in(&mut self, t: &'t TransAttempt<'_>, paths: &mut Paths<'_>, btree: Btree,
                                level: u32) -> Result<bool, BchError> {
         let trans = t.trans();
         let fs = trans.fs();
@@ -2013,7 +2013,7 @@ pub(crate) unsafe fn polonius_key<'i, V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> 
 /// ahead. The keys are borrowed from their iterators, shared, as the
 /// iterators are from here.
 pub fn peek_parallel<'k, 't, const N: usize>(
-    t:       &'k TransAttempt<'_, 't>,
+    t:       &'k TransAttempt<'t>,
     mut iters: [&'k mut BtreeIter<'t>; N],
     to_walk:   impl Fn(usize, &BtreeIter<'t>) -> Bpos,
 ) -> Result<(Bpos, [(&'k BtreeIter<'t>, Option<BkeySC<'k>>); N]), BchError>
@@ -2058,7 +2058,7 @@ impl<'t> BtreeIter<'t> {
     /// The key pointing to @btree's root - none unless the root's just below
     /// @level - with this iterator initialized at it, and given back shared
     /// with the key, for BtreeLevels.
-    pub(super) fn peek_root<'i>(&'i mut self, t: &TransAttempt<'t, '_>, btree: Btree, level: u32)
+    pub(super) fn peek_root<'i>(&'i mut self, t: &'t TransAttempt<'_>, btree: Btree, level: u32)
         -> Result<Option<(&'i BtreeIter<'t>, BkeySC<'i>)>, BchError>
     {
         if !self.peek_root_in(t, &mut t.trans().paths(), btree, level)? {
@@ -2071,13 +2071,13 @@ impl<'t> BtreeIter<'t> {
 
     /// The key of the node the iterator's path holds at its level, as a key a
     /// peek returns: the iterator's key, good until it moves.
-    pub(crate) fn node_key_at_iter_level(&mut self, t: &TransAttempt<'_, 't>) -> Option<BkeySC<'_>> {
+    pub(crate) fn node_key_at_iter_level(&mut self, t: &TransAttempt<'t>) -> Option<BkeySC<'_>> {
         let v = self.found_node_key(t)?;
         self.key_of(Some(v))
     }
 
     /// node_key_at_iter_level(), the key's value: its header the iterator's.
-    fn found_node_key(&mut self, t: &TransAttempt<'_, 't>) -> Option<KeyVal> {
+    fn found_node_key(&mut self, t: &TransAttempt<'t>) -> Option<KeyVal> {
         let paths = t.trans().paths();
         let path = &paths[self.path];
         let b = path.locked_btree_node(path.level())?;
@@ -2086,7 +2086,7 @@ impl<'t> BtreeIter<'t> {
 
     /// The btree's key at the iterator's path's position - not the journal
     /// keys over it, which a peek sees - unpacked into @u if it's packed.
-    pub(crate) fn path_peek_slot<'k>(&'k self, t: &TransAttempt<'_, 't>, u: &'k mut Bkey) -> BkeySC<'k> {
+    pub(crate) fn path_peek_slot<'k>(&'k self, t: &TransAttempt<'t>, u: &'k mut Bkey) -> BkeySC<'k> {
         let paths = t.trans().paths();
         let KeyVal(v) = paths[self.path].peek_slot(u).expect("a slot always has a key");
         unsafe { BkeySC::from_parts(u, v) }
@@ -2094,7 +2094,7 @@ impl<'t> BtreeIter<'t> {
 
     /// The node the iterator's path holds at its level, under a borrow of the
     /// path table: None with no btree node held there.
-    pub fn node<'a>(&self, t: &'a TransAttempt<'_, 't>) -> Option<IterNode<'a>> {
+    pub fn node<'a>(&self, t: &'a TransAttempt<'t>) -> Option<IterNode<'a>> {
         let paths = t.trans().paths();
         let level = paths[self.path].level()?;
         paths[self.path].locked_btree_node(level)?;
@@ -2106,7 +2106,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// @k is a key at the iterator's level, above the leaves.
-    pub fn prefetch_child(&self, t: &TransAttempt<'_, 't>, k: &BkeyI) -> Result<(), BchError> {
+    pub fn prefetch_child(&self, t: &TransAttempt<'t>, k: &BkeyI) -> Result<(), BchError> {
         let trans = t.trans();
         let mut paths = trans.paths();
         let path = &paths[self.path];
@@ -2197,27 +2197,27 @@ impl<'t> BtreeIter<'t> {
     // as "no work after a restart" is.
 
     /// Peek with @peek, under attempt @t.
-    fn peek_in<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>,
-                   peek: impl FnOnce(&mut Self, &TransAttempt<'_, '_>, &mut Paths<'_>) -> Peeked)
+    fn peek_in<'k>(&'k mut self, t: &'k TransAttempt<'t>,
+                   peek: impl FnOnce(&mut Self, &TransAttempt<'_>, &mut Paths<'_>) -> Peeked)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         let k = peek(self, t, &mut t.trans().paths())?;
         Ok(self.key_of(k))
     }
 
-    pub fn peek_max<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>, end: Bpos)
+    pub fn peek_max<'k>(&'k mut self, t: &'k TransAttempt<'t>, end: Bpos)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_max_in(t, paths, end))
     }
 
     /// At the iterator's level - new_level()'s; None if the btree isn't that deep.
-    pub fn peek_node<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>) -> Result<Option<IterNode<'k>>, BchError> {
+    pub fn peek_node<'k>(&'k mut self, t: &'k TransAttempt<'t>) -> Result<Option<IterNode<'k>>, BchError> {
         self.peek_node_held(t, t.trans().paths())
     }
 
     /// The key at the iterator's position, or a deleted key for a hole.
-    pub fn peek_slot<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_slot<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_slot_in(t, paths))
@@ -2225,7 +2225,7 @@ impl<'t> BtreeIter<'t> {
 
     /// peek_slot() with an end, past the position: for extents a hole ends
     /// there at the latest, and with TRIM the key is cut to [position, @end).
-    pub fn peek_slot_max<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>, end: Bpos)
+    pub fn peek_slot_max<'k>(&'k mut self, t: &'k TransAttempt<'t>, end: Bpos)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_slot_max_in(t, paths, end))
@@ -2233,7 +2233,7 @@ impl<'t> BtreeIter<'t> {
 
     /// Back one position, and the key there, or a deleted key for a hole -
     /// None if there's nowhere further back to go.
-    pub fn prev_slot<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn prev_slot<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.prev_slot_in(t, paths))
@@ -2241,7 +2241,7 @@ impl<'t> BtreeIter<'t> {
 
     /// The key here as a @K, its value in place: ENOENT_bkey_type_mismatch if
     /// it isn't one.
-    pub fn peek_slot_typed<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_slot_typed<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<BkeySC<'k, In<K, Validated>>, BchError>
     {
         let k = self.peek_slot(t)?.expect("a slot always has a key");
@@ -2251,7 +2251,7 @@ impl<'t> BtreeIter<'t> {
     /// As peek_slot(), for a key to update through this iterator: the
     /// iterator comes back shared, for as long as the key is used, as
     /// peek_slot_typed_shared().
-    pub fn peek_slot_shared<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_slot_shared<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<(&'k Self, BkeySC<'k>), BchError>
     {
         let (this, k) = self.peek_slot_with(t)?.expect("a slot always has a key");
@@ -2261,14 +2261,14 @@ impl<'t> BtreeIter<'t> {
     /// As peek_slot_typed(), for a key to update through this iterator: the
     /// iterator comes back shared, for as long as the key is used - as the
     /// for_each loops pass it - so the key can't be moved out from under.
-    pub fn peek_slot_typed_shared<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_slot_typed_shared<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<(&'k Self, BkeySC<'k, In<K, Validated>>), BchError>
     {
         let (this, k) = self.peek_slot_shared(t)?;
         Ok((this, bkey_arm::<K>(t.fs(), k)?))
     }
 
-    pub fn peek_max_type<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>, end: Bpos,
+    pub fn peek_max_type<'k>(&'k mut self, t: &'k TransAttempt<'t>, end: Bpos,
                                      flags: BtreeIterFlags)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
@@ -2278,8 +2278,8 @@ impl<'t> BtreeIter<'t> {
     /// Peek with @peek, under attempt @t: the key, and the iterator it
     /// borrows, shared - both from the one &mut borrow, so neither outlives
     /// it and nothing moves the iterator while they're in use.
-    pub(super) fn peek_with<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>, paths: &mut Paths<'_>,
-                                peek: impl FnOnce(&mut Self, &TransAttempt<'_, '_>, &mut Paths<'_>) -> Peeked)
+    pub(super) fn peek_with<'k>(&'k mut self, t: &'k TransAttempt<'t>, paths: &mut Paths<'_>,
+                                peek: impl FnOnce(&mut Self, &TransAttempt<'_>, &mut Paths<'_>) -> Peeked)
         -> Result<Option<(&'k BtreeIter<'t>, BkeySC<'k>)>, BchError>
     {
         let k = peek(self, t, paths)?;
@@ -2289,37 +2289,37 @@ impl<'t> BtreeIter<'t> {
 
     /// peek_slot(), and the iterator with the key, shared: for an update at
     /// the key's position.
-    pub fn peek_slot_with<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_slot_with<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<(&'k BtreeIter<'t>, BkeySC<'k>)>, BchError>
     {
         self.peek_with(t, &mut t.trans().paths(), |iter, t, paths| iter.peek_slot_in(t, paths))
     }
 
-    pub fn peek<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_max(t, SPOS_MAX)
     }
 
-    pub fn peek_prev_min<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>, min: Bpos)
+    pub fn peek_prev_min<'k>(&'k mut self, t: &'k TransAttempt<'t>, min: Bpos)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_prev_min_in(t, paths, min))
     }
 
-    pub fn peek_prev<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>)
+    pub fn peek_prev<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_prev_min(t, Bpos { inode: 0, offset: 0, snapshot: 0 })
     }
 
-    pub fn traverse(&mut self, t: &TransAttempt<'_, 't>) -> Result<(), BchError> {
+    pub fn traverse(&mut self, t: &TransAttempt<'t>) -> Result<(), BchError> {
         self.traverse_in(t, &mut t.trans().paths())
     }
 
     /// traverse(), its path at the iterator's position, not its search key -
     /// one past it, for extents.
-    pub fn traverse_at_pos(&mut self, t: &TransAttempt<'_, 't>) -> Result<(), BchError> {
+    pub fn traverse_at_pos(&mut self, t: &TransAttempt<'t>) -> Result<(), BchError> {
         self.traverse_at_pos_in(t, &mut t.trans().paths())
     }
 
@@ -2341,7 +2341,7 @@ impl<'t> BtreeIter<'t> {
     /// sequence, so the relock of anything that decided on the key fails.
     /// The iterator holds its leaf intent locked, so an entry isn't created
     /// meanwhile - the fill write locks the leaf.
-    pub fn with_key_cache_write_lock<R>(&self, t: &TransAttempt<'_, '_>, f: impl FnOnce() -> R)
+    pub fn with_key_cache_write_lock<R>(&self, t: &TransAttempt<'_>, f: impl FnOnce() -> R)
         -> Result<R, BchError>
     {
         let trans = t.trans();
@@ -2394,21 +2394,21 @@ impl<'t> BtreeNodeIter<'t> {
         BtreeNodeIter { raw }
     }
 
-    pub fn peek<'k>(&'k mut self, t: &'k TransAttempt<'_, 't>) -> Result<Option<IterNode<'k>>, BchError> {
+    pub fn peek<'k>(&'k mut self, t: &'k TransAttempt<'t>) -> Result<Option<IterNode<'k>>, BchError> {
         self.raw.peek_node_held(t, t.trans().paths())
     }
 
     /// peek(), the node held to update its key: btree_node_update_key()
     /// takes it, with iter().
     #[inline(never)]
-    pub(crate) fn peek_ref(&mut self, t: &TransAttempt<'_, 't>) -> Result<Option<BtreeNodeRef>, BchError> {
+    pub(crate) fn peek_ref(&mut self, t: &TransAttempt<'t>) -> Result<Option<BtreeNodeRef>, BchError> {
         Ok(self.peek(t)?.map(|n| BtreeNodeRef::from(n.node())))
     }
 
     /// At node @b, intent locked; btree_node_dying if @b's been freed. @b's key
     /// is stable - the caller holds @b, or is writing it - or what's found may
     /// be another node.
-    pub(crate) fn at_node(t: &TransAttempt<'t, 't>, b: &BtreeNode) -> Result<Self, BchError> {
+    pub(crate) fn at_node(t: &'t TransAttempt<'t>, b: &BtreeNode) -> Result<Self, BchError> {
         let level = b.c.level();
         let pos = b.key_peek().k.p;
         let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, BTREE_MAX_DEPTH, b.c.level.get().into(),
@@ -2433,7 +2433,7 @@ impl<'t> BtreeNodeIter<'t> {
 
     pub fn peek_max_type<'i>(
         &'i mut self,
-        t: &TransAttempt<'_, 't>,
+        t: &TransAttempt<'t>,
         end: Bpos,
         flags: BtreeIterFlags,
     ) -> Result<Option<BkeySC<'i>>, BchError> {

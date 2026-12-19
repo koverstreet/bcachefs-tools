@@ -447,7 +447,7 @@ impl<'a> Worker<'a> {
 
     /// Discard @bucket - or, on a device that doesn't discard, mark it free -
     /// unless something says not yet, which is counted.
-    fn one_bucket(&self, t: &TransAttempt<'_, '_>, bucket: Bpos, bucket_size: u64) -> Result<(), BchError> {
+    fn one_bucket(&self, t: &TransAttempt<'_>, bucket: Bpos, bucket_size: u64) -> Result<(), BchError> {
         let fs = t.fs();
 
         if unlikely(dev_bucket_nouse(fs, bucket)) {
@@ -514,7 +514,7 @@ impl<'a> Worker<'a> {
 
     /// @a, its bucket discarded or on a device that doesn't discard, committed
     /// free - the one path a bucket takes to free from need_discard.
-    fn mark_free_key<'b, 't>(&self, t: &TransAttempt<'b, 't>, iter: &BtreeIter<'b>, mut a: TransBkey<'b, 't, AllocV4>)
+    fn mark_free_key<'b, 't>(&self, t: &'b TransAttempt<'t>, iter: &BtreeIter<'b>, mut a: TransBkey<'b, 't, AllocV4>)
         -> Result<(), BchError>
     {
         let fs = t.fs();
@@ -861,7 +861,7 @@ fn dev_is_rw(ca: &Dev) -> bool {
 
 /// Drop @ca's pointers from what backpointer @bp points to - its data's lost,
 /// recorded, if that leaves it unreadable.
-fn invalidate_one_bp(t: &TransAttempt<'_, '_>, ca: &Dev, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
+fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -899,7 +899,7 @@ fn invalidate_one_bucket_by_bps(trans: &BtreeTrans<'_>, ca: &Dev, bucket: Bpos, 
 
 /// Invalidate the bucket lru entry @lru_k is for, if it's still cached and
 /// still due - and count it off @nr.
-fn invalidate_one_bucket(t: &TransAttempt<'_, '_>, ca: &Dev, lru_k: BkeySC<'_>,
+fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
                          last_flushed: &mut WbMaybeFlush, nr: &mut i64) -> Result<(), BchError>
 {
     let fs = t.fs();

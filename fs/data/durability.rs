@@ -80,7 +80,7 @@ struct StripeDev {
 /// fills its place, and isn't summed again. The desired sum is deduplicated
 /// within the stripe, not by @seen: it's per pointer, for accounting.
 ///
-fn stripe_durability(t: &TransAttempt<'_, '_>, ec: ExtentStripePtr, ptr: &ExtentPtr, ret: &mut BkeyDurability,
+fn stripe_durability(t: &TransAttempt<'_>, ec: ExtentStripePtr, ptr: &ExtentPtr, ret: &mut BkeyDurability,
                      seen: &mut Seen, desired_total: Option<&mut u32>) -> Result<StripeRedundancy, BchError> {
     let fs = t.fs();
     let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, ec.idx()), BtreeIterFlags::CACHED);
@@ -167,7 +167,7 @@ fn stripe_devs_durability(devs: &mut [StripeDev], nr_blocks: u8, nr_redundant: u
 
 /// A pointer's durability: none for a cached one, its stripe's for an
 /// erasure coded one.
-pub fn extent_ptr_durability(t: &TransAttempt<'_, '_>, p: &ExtentPtrDecoded) -> Result<u32, BchError> {
+pub fn extent_ptr_durability(t: &TransAttempt<'_>, p: &ExtentPtrDecoded) -> Result<u32, BchError> {
     if p.ptr.cached() {
         return Ok(0);
     }
@@ -219,7 +219,7 @@ pub trait BkeyVDurability: BkeyV {
     /// replica and pointer counts, the per-pointer sum of desired durability
     /// (acct) and the least of it (min_durability, an evacuating device's
     /// none). Its stripes are looked up in @t.
-    fn durability(&self, t: &TransAttempt<'_, '_>) -> Result<BkeyDurability, BchError>
+    fn durability(&self, t: &TransAttempt<'_>) -> Result<BkeyDurability, BchError>
     where Self::Holds: BkeyVal<State = Validated>
     {
         let key = self.as_sc();
@@ -348,7 +348,7 @@ impl<K: BkeyV> BkeyVDurability for K {}
 /// on a copy, the whole key's online durability recomputed - a per-pointer
 /// delta can't count devices pointers share. Either renumbers the pointers,
 /// so @k comes back unbranded.
-pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &IoOpts,
+pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_>, opts: &IoOpts,
                                           k: Branded<'id, TransBkey<'a, 't, PtrsMut>>, mask: PtrMask<'id>,
                                           kill: bool)
     -> Result<TransBkey<'a, 't, PtrsMut>, BchError>
@@ -384,7 +384,7 @@ pub fn drop_extra_durability<'id, 'a, 't>(t: &TransAttempt<'_, '_>, opts: &IoOpt
 /// Of @k's pointers in @mask, the stripe_ptrs it can do without, dropped -
 /// tried on a copy, as drop_extra_durability().
 /// The devices are gathered first: dropping a stripe_ptr moves the entries.
-pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_, '_>, opts: &IoOpts,
+pub fn drop_extra_ec_durability<'id>(t: &TransAttempt<'_>, opts: &IoOpts,
                                      k: &mut Branded<'id, TransBkey<'_, '_, PtrsMut>>, mask: PtrMask<'id>)
     -> Result<(), BchError>
 {

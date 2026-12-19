@@ -447,7 +447,7 @@ impl<'a, const PCPU: bool> NewEntry<'a, PCPU> {
     /// Not inlined: bkey_cached_alloc() has one for each PCPU, and only one
     /// runs.
     #[inline(never)]
-    fn alloc(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, pending: &'a Pending<PCPU>, key_u64s: usize)
+    fn alloc(t: &TransAttempt<'_>, paths: &mut Paths<'_>, pending: &'a Pending<PCPU>, key_u64s: usize)
         -> Result<LockedEntry<'a>, BchError>
     {
         let enomem = || BchError::from(Errcode::ENOMEM_btree_key_cache_create);
@@ -485,7 +485,7 @@ impl<const PCPU: bool> Drop for NewEntry<'_, PCPU> {
 impl BtreeTrans<'_> {
     /// An entry with its key's buffer of @key_u64s, locked; None if there's no
     /// memory for one.
-    fn bkey_cached_alloc(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, btree: Btree, key_u64s: usize)
+    fn bkey_cached_alloc(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, btree: Btree, key_u64s: usize)
         -> Result<Option<LockedEntry<'_>>, BchError>
     {
         let bc = &self.fs().btree.key_cache;

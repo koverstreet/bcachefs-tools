@@ -116,7 +116,7 @@ pub(crate) fn inodes_32bit(fs: &Fs, dir: &InodeUnpacked) -> bool {
 /// subvolume, or the new one if one's created.
 #[allow(clippy::too_many_arguments)]
 pub fn create_trans(
-    t:                &TransAttempt<'_, '_>,
+    t:                &TransAttempt<'_>,
     dir:              SubvolInum,
     dir_u:            &mut InodeUnpacked,
     new_inode:        &mut InodeUnpacked,
@@ -267,7 +267,7 @@ pub fn create_trans(
 /// or into a directory whose options it would have to take on. @dir_u and
 /// @inode_u are read and returned.
 pub fn link_trans(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     dir:     SubvolInum,
     dir_u:   &mut InodeUnpacked,
     inum:    SubvolInum,
@@ -315,7 +315,7 @@ pub fn link_trans(
 /// read-only, and say so with @wanted's path.
 #[cold]
 fn report_bad_unlink(
-    t:      &TransAttempt<'_, '_>,
+    t:      &TransAttempt<'_>,
     wanted: SubvolInum,
     got:    SubvolInum,
     name:   &OsStr,
@@ -341,7 +341,7 @@ fn report_bad_unlink(
 /// the subvolume. @dir_u and @inode_u are read and returned.
 #[allow(clippy::too_many_arguments)]
 pub fn unlink_trans(
-    t:               &TransAttempt<'_, '_>,
+    t:               &TransAttempt<'_>,
     dir:             SubvolInum,
     dir_u:           &mut InodeUnpacked,
     inode:           SubvolInum,
@@ -425,7 +425,7 @@ pub fn unlink_trans(
 
 /// Subvolume @subvol's path in the filesystem now starts in subvolume
 /// @new_parent.
-fn subvol_update_parent(t: &TransAttempt<'_, '_>, subvol: u32, new_parent: u32)
+fn subvol_update_parent(t: &TransAttempt<'_>, subvol: u32, new_parent: u32)
     -> Result<(), BchError>
 {
     t.bkey_get_mut::<Subvolume, _>(Btree::subvolumes, pos(0, subvol as u64),
@@ -443,7 +443,7 @@ fn subvol_update_parent(t: &TransAttempt<'_, '_>, subvol: u32, new_parent: u32)
 /// so: their finish(), after the commit, acts on them.
 #[allow(clippy::too_many_arguments)]
 pub fn rename_trans(
-    t:              &TransAttempt<'_, '_>,
+    t:              &TransAttempt<'_>,
     src_dir:        SubvolInum,
     src_dir_u:      &mut InodeUnpacked,
     dst_dir:        SubvolInum,
@@ -641,7 +641,7 @@ pub fn rename_trans(
 /// look, and on return where the lookup looked - a subvolume root is named in
 /// its parent subvolume.
 pub fn inode_get_dirent<'i, 'a>(
-    t:        &'i TransAttempt<'a, '_>,
+    t:        &'a TransAttempt<'_>,
     iter:     &'i mut BtreeIter<'a>,
     inode:    &InodeUnpacked,
     snapshot: &mut u32,
@@ -705,7 +705,7 @@ impl PathUp {
 }
 
 /// The snapshot of the first version of inode @inum.
-fn first_inode_snapshot(t: &TransAttempt<'_, '_>, inum: u64) -> Result<u32, BchError> {
+fn first_inode_snapshot(t: &TransAttempt<'_>, inum: u64) -> Result<u32, BchError> {
     let mut iter = BtreeIter::new(t, Btree::inodes, pos(0, inum),
                                   BtreeIterFlags::ALL_SNAPSHOTS);
 
@@ -723,7 +723,7 @@ fn first_inode_snapshot(t: &TransAttempt<'_, '_>, inum: u64) -> Result<u32, BchE
 /// into @path. A loop, or a walk that can't go on, ends it with a note in
 /// @path. Allocation failure is an error.
 fn inum_to_path_up(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     mut subvol:   u32,
     mut inum:     u64,
     mut snapshot: u32,
@@ -795,7 +795,7 @@ fn inum_to_path_up(
 /// Print @inum's path, as inum_to_path_up() finds it, to @out - nothing on a
 /// restart, which is retried, but what was found on any other error.
 fn __inum_to_path(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     subvol:   u32,
     inum:     u64,
     snapshot: u32,
@@ -814,7 +814,7 @@ fn __inum_to_path(
 
 /// Print @inum's path - its names through its dirents, from the root - to
 /// @out. In the caller's transaction attempt.
-pub fn inum_to_path(t: &TransAttempt<'_, '_>, inum: SubvolInum, out: &mut Printbuf)
+pub fn inum_to_path(t: &TransAttempt<'_>, inum: SubvolInum, out: &mut Printbuf)
     -> Result<(), BchError>
 {
     __inum_to_path(t, inum.subvol, inum.inum, 0, out)
@@ -823,7 +823,7 @@ pub fn inum_to_path(t: &TransAttempt<'_, '_>, inum: SubvolInum, out: &mut Printb
 /// Print the path of inode @inum as seen in @snapshot. In the caller's
 /// transaction attempt.
 pub fn inum_snapshot_to_path(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     u64,
     snapshot: u32,
     out:      &mut Printbuf,
@@ -887,7 +887,7 @@ fn dirent_is_subvol_root_name(d: Dirent<'_>, target: &InodeUnpacked) -> bool {
 /// @in_fsck; otherwise, for a directory or subvolume with two names, the
 /// filesystem is inconsistent. Whether @d is still there.
 fn check_dirent_inode_dirent(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     d:       Dirent<'_>,
     target:  &mut InodeUnpacked,
     in_fsck: bool,
@@ -1015,7 +1015,7 @@ fn check_dirent_inode_dirent(
 
 /// The slow path of check_dirent_target().
 fn __check_dirent_target(
-    t:           &TransAttempt<'_, '_>,
+    t:           &TransAttempt<'_>,
     dirent_iter: &BtreeIter<'_>,
     d:           Dirent<'_>,
     target:      &mut InodeUnpacked,
@@ -1066,7 +1066,7 @@ fn __check_dirent_target(
 /// fsck may remove it, as one of a directory's two names, or as pointing at a
 /// subvolume root by inode number.
 pub fn check_dirent_target(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     iter:    &BtreeIter<'_>,
     d:       Dirent<'_>,
     target:  &mut InodeUnpacked,
@@ -1083,7 +1083,7 @@ pub fn check_dirent_target(
 
 /// Set BCH_INODE_has_case_insensitive on directory @inum and up from it, as
 /// far as a directory that has it already.
-fn propagate_has_case_insensitive(t: &TransAttempt<'_, '_>, mut inum: SubvolInum)
+fn propagate_has_case_insensitive(t: &TransAttempt<'_>, mut inum: SubvolInum)
     -> Result<(), BchError>
 {
     loop {
@@ -1111,7 +1111,7 @@ fn propagate_has_case_insensitive(t: &TransAttempt<'_, '_>, mut inum: SubvolInum
 /// Directory @inode, which is @inum, was made or moved: if it's casefolded,
 /// or has a casefolded directory below it, its parents have to say so.
 pub fn maybe_propagate_has_case_insensitive(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inum:  SubvolInum,
     inode: &mut InodeUnpacked,
 ) -> Result<(), BchError> {
@@ -1134,7 +1134,7 @@ pub fn maybe_propagate_has_case_insensitive(
 /// on up, repairing as it goes, and commits - restarting the caller, to see
 /// the repairs.
 pub fn check_inode_has_case_insensitive(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     inode:     &mut InodeUnpacked,
     do_update: &mut bool,
 ) -> Result<(), BchError> {
@@ -1221,7 +1221,7 @@ impl InodeInfo {
     #[allow(clippy::too_many_arguments)]
     pub fn create(&self, owner: Owner, name: Option<&OsStr>, mode: umode_t, rdev: dev_t,
                   umask: Option<umode_t>, snapshot_src: SubvolInum, flags: CreateFlags,
-                  mut security: impl FnMut(&TransAttempt<'_, '_>, &mut NewInode, SubvolInum, &InodeUnpacked)
+                  mut security: impl FnMut(&TransAttempt<'_>, &mut NewInode, SubvolInum, &InodeUnpacked)
                                            -> Result<(), BchError>)
         -> Result<InodeRef, BchError>
     {
@@ -1379,7 +1379,7 @@ impl InodeInfo {
     }
 
     pub fn symlink(&self, owner: Owner, name: &OsStr, target: &[u8],
-                   security: impl FnMut(&TransAttempt<'_, '_>, &mut NewInode, SubvolInum, &InodeUnpacked)
+                   security: impl FnMut(&TransAttempt<'_>, &mut NewInode, SubvolInum, &InodeUnpacked)
                                         -> Result<(), BchError>)
         -> Result<InodeRef, BchError>
     {
@@ -1511,7 +1511,7 @@ impl InodeInfo {
 /// Dirent @d, in @dir, points at @inum, which isn't there: @err, looking for
 /// it in @snapshot. Not a reason to take the filesystem read-only - logged, and
 /// check_dirents scheduled.
-fn dirent_to_missing_inode(t: &TransAttempt<'_, '_>, d: Dirent<'_>, dir: SubvolInum,
+fn dirent_to_missing_inode(t: &TransAttempt<'_>, d: Dirent<'_>, dir: SubvolInum,
                            inum: SubvolInum, snapshot: u32, err: &BchError)
     -> Result<(), BchError>
 {

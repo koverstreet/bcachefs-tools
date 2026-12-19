@@ -44,7 +44,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
 
     /// @new with room for @needed_u64s, to edit: in place, if it has the
     /// room. An insert's.
-    pub fn new_with_room(&mut self, t: &TransAttempt<'_, '_>, needed_u64s: u32)
+    pub fn new_with_room(&mut self, t: &TransAttempt<'_>, needed_u64s: u32)
         -> Result<TransBkey<'_, 't>, BchError>
     {
         assert!(self.flags.contains(UpdateTriggerFlags::INSERT), "growing the key of a trigger that isn't an insert's");
@@ -60,7 +60,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
     /// atomic phase.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, t: &TransAttempt<'_, '_>, needed_u64s: u32) -> Result<(), BchError> {
+    fn grow(&mut self, t: &TransAttempt<'_>, needed_u64s: u32) -> Result<(), BchError> {
         assert!(!self.flags.contains(UpdateTriggerFlags::ATOMIC), "growing a trigger's key in the atomic phase");
 
         let k = t.update_grow(self.btree, self.level, self.new.k().p, needed_u64s)?;
@@ -90,7 +90,7 @@ impl<'a, 't> TriggerOp<'a, 't> {
 /// A key type's trigger - a static: types share a trigger, and an update from
 /// one to another of them runs it once, with both keys, so it's compared by
 /// address, which a static's is unique to it and a fn's isn't.
-pub struct Trigger(pub fn(&TransAttempt<'_, '_>, &mut TriggerOp<'_, '_>) -> Result<(), BchError>);
+pub struct Trigger(pub fn(&TransAttempt<'_>, &mut TriggerOp<'_, '_>) -> Result<(), BchError>);
 
 /// The same trigger - or none, both.
 fn same_trigger(a: Option<&'static Trigger>, b: Option<&'static Trigger>) -> bool {
@@ -100,7 +100,7 @@ fn same_trigger(a: Option<&'static Trigger>, b: Option<&'static Trigger>) -> boo
     }
 }
 
-fn run_trigger(t: &TransAttempt<'_, '_>, trigger: Option<&'static Trigger>, op: &mut TriggerOp<'_, '_>)
+fn run_trigger(t: &TransAttempt<'_>, trigger: Option<&'static Trigger>, op: &mut TriggerOp<'_, '_>)
     -> Result<(), BchError>
 {
     trigger.map_or(Ok(()), |trigger| (trigger.0)(t, op))
@@ -112,7 +112,7 @@ fn type_trigger(k: BkeySC<'_>) -> Option<&'static Trigger> {
 
 /// @op's key's trigger - the old key's type's, the new key's if it's a
 /// deletion - then its snapshot's count of keys.
-pub(crate) fn key_trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn key_trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let trigger = match op.old.k.key_type().is_deleted() {
         true  => type_trigger(BkeySC::from(&op.new)),
         false => type_trigger(op.old),
@@ -132,7 +132,7 @@ pub(crate) fn key_trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) 
 
 /// verify_update_old_key(): @i's old key is the one at its position - the
 /// btree's, or before replay's done, the journal's. Debug builds only.
-pub(crate) fn verify_update_old_key(t: &TransAttempt<'_, '_>, paths: &Paths<'_>, i: &BtreeInsertEntry) {
+pub(crate) fn verify_update_old_key(t: &TransAttempt<'_>, paths: &Paths<'_>, i: &BtreeInsertEntry) {
     if !cfg!(CONFIG_BCACHEFS_DEBUG) || i.bits.key_cache_flushing() {
         return;
     }
@@ -167,7 +167,7 @@ pub(crate) fn verify_update_old_key(t: &TransAttempt<'_, '_>, paths: &Paths<'_>,
 /// # Safety
 /// @i is queued: its key is the triggers' to edit while the commit runs, and
 /// its old value stays where it is while @t is borrowed.
-unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'_, 't>, i: &BtreeInsertEntry, old_k: &'a Bkey,
+unsafe fn update_op<'a, 't>(t: &'a TransAttempt<'t>, i: &BtreeInsertEntry, old_k: &'a Bkey,
                             flags: UpdateTriggerFlags) -> TriggerOp<'a, 't> {
     TriggerOp {
         btree: i.bits.btree_id(),
@@ -186,7 +186,7 @@ pub(crate) fn deleted_room(p: Bpos) -> DstRoomIn<BkeyI, [u64; BKEY_U64S]> {
 }
 
 /// @k's transactional triggers for its deletion, at @level in @btree.
-pub(crate) fn key_delete_trigger(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: &BkeyI)
+pub(crate) fn key_delete_trigger(t: &TransAttempt<'_>, btree: Btree, level: u32, k: &BkeyI)
     -> Result<(), BchError>
 {
     let mut deleted = deleted_room(k.k.p);
@@ -199,7 +199,7 @@ pub(crate) fn key_delete_trigger(t: &TransAttempt<'_, '_>, btree: Btree, level: 
 /// @flags - its snapshot's count of keys first, from its old key to its new,
 /// then its key type's trigger, once, with both keys, where the old and new
 /// types share one.
-fn run_one_mem_trigger(t: &TransAttempt<'_, '_>, paths: &Paths<'_>, i: &BtreeInsertEntry,
+fn run_one_mem_trigger(t: &TransAttempt<'_>, paths: &Paths<'_>, i: &BtreeInsertEntry,
                        flags: UpdateTriggerFlags) -> Result<(), BchError>
 {
     verify_update_old_key(t, paths, i);
@@ -240,7 +240,7 @@ fn run_one_mem_trigger(t: &TransAttempt<'_, '_>, paths: &Paths<'_>, i: &BtreeIns
 /// both at once where the old and new types share one, else the overwrite,
 /// then the insert - then its snapshot's count of keys. A trigger can queue
 /// more updates, so it's handed copies, and the path table's lent across it.
-fn run_one_trans_trigger(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: usize) -> Result<(), BchError> {
+fn run_one_trans_trigger(t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: usize) -> Result<(), BchError> {
     verify_update_old_key(t, paths, &paths.updates()[idx]);
 
     let i = paths.update_mut(idx);
@@ -285,7 +285,7 @@ fn trans_triggers_run(i: &BtreeInsertEntry) -> bool {
 
 /// The commit's transactional triggers - its updates', and those of the
 /// updates they queue.
-pub(crate) fn run_trans_triggers(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
+pub(crate) fn run_trans_triggers(t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
     let mut sort_id_start = 0;
 
     while sort_id_start < paths.updates().len() {
@@ -344,7 +344,7 @@ pub(crate) fn run_trans_triggers(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>
 
 /// The commit's atomic triggers, then gc's, if it's running: those for the
 /// updates its walk has passed. In the atomic phase, which has @paths.
-pub(crate) fn run_mem_triggers(t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> Result<(), BchError> {
+pub(crate) fn run_mem_triggers(t: &TransAttempt<'_>, paths: &Paths<'_>) -> Result<(), BchError> {
     for i in paths.updates() {
         let flags = i.flags;
 
@@ -360,7 +360,7 @@ pub(crate) fn run_mem_triggers(t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> R
 }
 
 #[cold]
-fn run_gc_triggers(t: &TransAttempt<'_, '_>, paths: &Paths<'_>) -> Result<(), BchError> {
+fn run_gc_triggers(t: &TransAttempt<'_>, paths: &Paths<'_>) -> Result<(), BchError> {
     let gc = &t.fs().gc;
 
     for i in paths.updates() {

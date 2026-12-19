@@ -28,7 +28,7 @@ use crate::{fsck_err, fsck_err_flags, fsck_err_on};
 use crate::format::{Bpos, Btree, Set};
 
 /// Its bucket_to_stripe entry and its alloc key's stripe_refcount, together.
-fn bucket_stripe_ref_mod(t: &TransAttempt<'_, '_>, bucket: Bpos, stripe: u64, set: bool)
+fn bucket_stripe_ref_mod(t: &TransAttempt<'_>, bucket: Bpos, stripe: u64, set: bool)
     -> Result<(), BchError>
 {
     t.start_alloc_update(bucket, UpdateTriggerFlags::empty(), |a| {
@@ -40,7 +40,7 @@ fn bucket_stripe_ref_mod(t: &TransAttempt<'_, '_>, bucket: Bpos, stripe: u64, se
     t.bit_mod(Btree::bucket_to_stripe, pos(bucket_to_u64(bucket), stripe), set)
 }
 
-fn check_stripe_refs_one(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, last_flushed: &mut WbMaybeFlush)
+fn check_stripe_refs_one(t: &TransAttempt<'_>, k: BkeySC<'_>, last_flushed: &mut WbMaybeFlush)
     -> Result<(), BchError>
 {
     let Some(s) = k.arm::<Stripe>() else { return Ok(()) };
@@ -81,7 +81,7 @@ fn bucket_matches_stripe(fs: &Fs, bucket: Bpos, s: &Stripe<Validated>) -> bool {
 }
 
 /// Dropped if its stripe's gone, or has no block in its bucket.
-fn check_bucket_to_stripe_ref(t: &TransAttempt<'_, '_>, r: Bpos) -> Result<(), BchError> {
+fn check_bucket_to_stripe_ref(t: &TransAttempt<'_>, r: Bpos) -> Result<(), BchError> {
     let fs = t.fs();
     let bucket = u64_to_bucket(r.inode);
     let stripe = r.offset;

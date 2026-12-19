@@ -32,7 +32,7 @@ use crate::format::{Bpos, Btree};
 /// We find versions leaves first: walk @inode up to the oldest version that
 /// also needs reattaching.
 fn find_oldest_inode_needs_reattach(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inode: &mut InodeUnpacked,
 ) -> Result<(), BchError> {
     // U32_MAX is a root: nothing is older
@@ -71,7 +71,7 @@ fn find_oldest_inode_needs_reattach(
 ///
 /// A copy: the caller holds it across fsck_err(), which can drop locks.
 fn find_attached_dirent_in_descendant<'a, 't>(
-    t:     &TransAttempt<'a, 't>,
+    t:     &'a TransAttempt<'t>,
     inode: &InodeUnpacked,
 ) -> Result<Option<TransBkey<'a, 't>>, BchError> {
     // A subvolume root's dirent is in the parent subvolume's snapshots
@@ -115,7 +115,7 @@ fn find_attached_dirent_in_descendant<'a, 't>(
 
 /// The first attached version of @inode in a strict descendant snapshot.
 fn attached_descendant_version(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inode: &InodeUnpacked,
 ) -> Result<Option<InodeUnpacked>, BchError> {
     // Descendants have smaller IDs (and 0 is never one)
@@ -156,7 +156,7 @@ enum DstSlot {
 }
 
 fn dst_slot(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     pos:   Bpos,
     inode: &InodeUnpacked,
     flags: BtreeIterFlags,
@@ -180,7 +180,7 @@ fn dst_slot(
 /// Copy @new, a descendant version's dirent, to @inode's snapshot - unless
 /// it's there already - and point the backpointer at it.
 fn reattach_via_descendant_dirent<'a, 't>(
-    t:       &TransAttempt<'a, 't>,
+    t:       &'a TransAttempt<'t>,
     inode:   &mut InodeUnpacked,
     mut new: TransBkey<'a, 't>,
 ) -> Result<(), BchError> {
@@ -215,7 +215,7 @@ fn reattach_via_descendant_dirent<'a, 't>(
 }
 
 fn check_unreachable_inode(
-    t: &TransAttempt<'_, '_>,
+    t: &TransAttempt<'_>,
     k: crate::btree::bkey::BkeySC<'_>,
 ) -> Result<(), BchError> {
     let Some(k) = k.arm::<inode::Inodes>() else {

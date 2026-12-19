@@ -1150,7 +1150,7 @@ impl Journal {
 
     #[inline(always)]
     pub fn res_get(&self, res: &mut JournalRes, u64s: u32, watermark: Watermark, flags: JournalResFlags,
-                   trans: Option<&TransAttempt<'_, '_>>)
+                   trans: Option<&TransAttempt<'_>>)
         -> Result<(), BchError>
     {
         self.res_get_waiting(res, u64s, watermark, flags, |ev, cond, timeout| match trans {

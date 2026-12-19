@@ -100,7 +100,7 @@ fn leaf<'p>(paths: &'p Paths<'_>, i: &BtreeInsertEntry) -> LockedNode<'p, BtreeN
 }
 
 /// The transaction's journal entries: its own, made by its updates, so trusted.
-fn journal_entries<R>(t: &TransAttempt<'_, '_>,
+fn journal_entries<R>(t: &TransAttempt<'_>,
                       f: impl FnOnce(Entries<'_, JsetEntry<Validated>, Validated>) -> R) -> R {
     t.trans().journal_entries.get().iter(t, f)
 }
@@ -125,7 +125,7 @@ impl BtreeTrans<'_> {
         }
     }
 
-    fn lock_updates_write(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
+    fn lock_updates_write(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         ebug_assert!(!self.write_locked());
 
         let mut pu = paths.paths_and_updates();
@@ -210,7 +210,7 @@ impl BtreeTrans<'_> {
 
     /// This may unlock and relock.
     #[inline(never)]
-    fn key_can_insert_cached_slowpath(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, flags: CommitOpts,
+    fn key_can_insert_cached_slowpath(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, flags: CommitOpts,
                                       path: PathIdx, u64s: usize)
         -> Result<(), BchError>
     {
@@ -277,7 +277,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn accounting_revert(&self, t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_>, flags: CommitOpts, end: usize) {
+    fn accounting_revert(&self, t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, flags: CommitOpts, end: usize) {
         self.accounting.get().iter(t, |keys| {
             for (at, k) in keys.with_offsets() {
                 if at >= end {
@@ -327,7 +327,7 @@ impl BtreeTrans<'_> {
     /// Whether, checking, a key the transaction writes was overwritten in the
     /// journal since: the commit restarts.
     #[cold]
-    fn check_drop_overwrites_from_journal(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, jk: &JournalKeys,
+    fn check_drop_overwrites_from_journal(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, jk: &JournalKeys,
                                           g: &mut journal_overlay::OverwriteGuard<'_>, check: bool) -> bool {
         /*
          * Accounting keys aren't deduped in the journal: we have to compare
@@ -353,7 +353,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn commit_to_journal_replay_pre<'k>(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>,
+    fn commit_to_journal_replay_pre<'k>(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>,
                                         jk: &'k JournalKeys, flags: CommitOpts)
         -> Result<journal_overlay::OverwriteGuard<'k>, BchError>
     {
@@ -371,7 +371,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn commit_to_journal_replay_post(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, jk: &JournalKeys,
+    fn commit_to_journal_replay_post(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, jk: &JournalKeys,
                                      mut g: journal_overlay::OverwriteGuard<'_>, ok: bool) {
         if ok {
             self.check_drop_overwrites_from_journal(t, paths, jk, &mut g, false);
@@ -384,7 +384,7 @@ impl BtreeTrans<'_> {
         })
     }
 
-    fn commit_error_inner(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
+    fn commit_error_inner(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, res: &mut JournalRes,
                           flags: CommitOpts, i: Option<usize>, err: BchError)
         -> Result<(), BchError>
     {
@@ -448,7 +448,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn commit_error(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
+    fn commit_error(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, res: &mut JournalRes,
                     flags: CommitOpts, i: Option<usize>, err: BchError)
         -> Result<(), BchError>
     {
@@ -466,7 +466,7 @@ impl BtreeTrans<'_> {
     /// The transaction's accounting keys applied to the in-memory counters,
     /// unless replay already did: @Err(at) at the one that failed, the ones
     /// before it applied.
-    fn commit_accounting_apply(&self, t: &TransAttempt<'_, '_>, mark: &mut MarkRead<'_>, flags: CommitOpts)
+    fn commit_accounting_apply(&self, t: &TransAttempt<'_>, mark: &mut MarkRead<'_>, flags: CommitOpts)
         -> Result<(), (BchError, usize)>
     {
         if flags.flags.contains(CommitFlags::SKIP_ACCOUNTING_APPLY) {
@@ -481,7 +481,7 @@ impl BtreeTrans<'_> {
         }))
     }
 
-    fn journal_replay_insert_keys(&self, t: &TransAttempt<'_, '_>, not_rw: &mut NotRw<'_>) -> Result<(), BchError> {
+    fn journal_replay_insert_keys(&self, t: &TransAttempt<'_>, not_rw: &mut NotRw<'_>) -> Result<(), BchError> {
         let fs = self.fs();
 
         for (i, k) in self.paths().update_keys() {
@@ -509,7 +509,7 @@ impl BtreeTrans<'_> {
      * do.
      */
     #[inline(never)]
-    fn commit_to_journal_replay(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
+    fn commit_to_journal_replay(&self, t: &TransAttempt<'_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -549,7 +549,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn commit_extra_disk_res(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
+    fn commit_extra_disk_res(&self, t: &TransAttempt<'_>, disk_res: Option<&DiskReserved>, flags: CommitOpts)
         -> Result<(), BchError>
     {
         /* Every site that charges extra_disk_res records what it charged at */
@@ -604,7 +604,7 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn commit_merge(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, flags: CommitOpts, i: &mut usize,
+    fn commit_merge(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, flags: CommitOpts, i: &mut usize,
                     dst: &mut usize) -> Result<(), BchError>
     {
         let Some(_write) = self.fs().writes.tryget() else {
@@ -650,7 +650,7 @@ impl BtreeTrans<'_> {
      * write buffer btree re-drives at the same position, cannot see its own
      * buffered write, and reissues the identical commit forever.
      */
-    fn commit_became_noop(&self, t: &TransAttempt<'_, '_>, dropped_noops: bool) -> bool {
+    fn commit_became_noop(&self, t: &TransAttempt<'_>, dropped_noops: bool) -> bool {
         if !dropped_noops || self.nr_updates.get() != 0 || self.accounting.get().u64s() != 0 {
             return false;
         }
@@ -666,7 +666,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline]
-    fn commit_journal_fill(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>, res: &mut JournalRes) {
+    fn commit_journal_fill(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, res: &mut JournalRes) {
         let names = self.journal_transaction_names();
 
         /*
@@ -722,7 +722,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline]
-    fn commit_write_locked(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
+    fn commit_write_locked(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, res: &mut JournalRes,
                            disk_res: Option<&DiskReserved>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
                            stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
@@ -907,7 +907,7 @@ impl BtreeTrans<'_> {
      * Get journal reservation, take write locks, and attempt to do btree update(s):
      */
     #[inline]
-    fn do_commit(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, res: &mut JournalRes,
+    fn do_commit(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, res: &mut JournalRes,
                  disk_res: Option<&DiskReserved>, journal: CommitJournal<'_, '_>, flags: CommitOpts,
                  stopped_at: &mut Option<usize>)
         -> Result<(), BchError>
@@ -946,7 +946,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn commit_btree_write_ratelimit(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+    fn commit_btree_write_ratelimit(&self, t: &TransAttempt<'_>) -> Result<(), BchError> {
         let bc = &self.fs().btree.cache;
 
         t.drop_locks_do(|| {
@@ -958,7 +958,7 @@ impl BtreeTrans<'_> {
         })
     }
 
-    fn commit_updates(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, disk_res: Option<&DiskReserved>,
+    fn commit_updates(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, disk_res: Option<&DiskReserved>,
                       mut journal: CommitJournal<'_, '_>, mut flags: CommitOpts, lazy: bool)
         -> Result<(), BchError>
     {
@@ -1133,7 +1133,7 @@ impl BtreeTrans<'_> {
 
     /// The commit, then @committed handed the updates as committed - their
     /// keys as their triggers left them - before they're reset.
-    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_, '_>, disk_res: Option<&DiskReserved>,
+    pub(crate) fn commit_trans<R>(&self, t: &TransAttempt<'_>, disk_res: Option<&DiskReserved>,
                                   journal: CommitJournal<'_, '_>, flags: CommitOpts, lazy: bool,
                                   committed: impl FnOnce(&Paths<'_>) -> R) -> Result<R, BchError> {
         let mut paths = self.paths();

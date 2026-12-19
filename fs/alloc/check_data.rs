@@ -60,7 +60,7 @@ const KEY_ROOM: usize = BKEY_EXTENT_U64s_MAX * size_of::<u64>();
 /// node still cached is the only copy, for @cached to save - true; else the
 /// node is lost: the pointer's deletion queued, and the btree flagged as
 /// having lost data, for topology repair to fill the hole.
-fn btree_ptr_unreadable<'a>(t: &TransAttempt<'a, '_>, btree: Btree, level: u32, n: BkeySC<'_>,
+fn btree_ptr_unreadable<'a>(t: &'a TransAttempt<'_>, btree: Btree, level: u32, n: BkeySC<'_>,
                             cached: impl FnOnce(&mut BtreeIter<'a>, BtreeNodeRef) -> Result<(), BchError>)
     -> Result<bool, BchError>
 {
@@ -91,7 +91,7 @@ fn btree_ptr_unreadable<'a>(t: &TransAttempt<'a, '_>, btree: Btree, level: u32, 
 /// it's cached: the walked one is its parent's copy, which for a node not yet
 /// reachable - always cached - is the split's. Not read in for it: it may have
 /// nothing left to read.
-fn btree_ptr_node_key<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>)
+fn btree_ptr_node_key<'a, 't>(t: &'a TransAttempt<'t>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>)
     -> Result<TransBkey<'a, 't, Ptrs>, BchError>
 {
     let mut node_iter = BtreeNodeIter::new(t, btree, k.k.p, 0, level - 1, BtreeIterFlags::NOFILL);
@@ -106,7 +106,7 @@ fn btree_ptr_node_key<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, level: u32
     }
 }
 
-pub(super) fn drop_double_allocation(t: &TransAttempt<'_, '_>, loser: &Claim<'_>, dev: u32)
+pub(super) fn drop_double_allocation(t: &TransAttempt<'_>, loser: &Claim<'_>, dev: u32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -146,7 +146,7 @@ pub(super) fn drop_double_allocation(t: &TransAttempt<'_, '_>, loser: &Claim<'_>
 /// wrong - or for a btree node, not the node it points to. @other is the key
 /// with a replica in the same space, for the report. Unchecksummed data, and
 /// a device that can't be read, can't say: false.
-pub(super) fn kill_replica_if_checksum_bad(t: &TransAttempt<'_, '_>, c: &Claim<'_>, other: &Claim<'_>, dev: u32)
+pub(super) fn kill_replica_if_checksum_bad(t: &TransAttempt<'_>, c: &Claim<'_>, other: &Claim<'_>, dev: u32)
     -> Result<bool, BchError>
 {
     let fs = t.fs();
@@ -220,7 +220,7 @@ pub enum PtrFixFlag {
 /// needs. A bucket the alloc btree didn't have takes the pointer's gen; one of
 /// another data type is moved over if it was journal, loses the pointer if
 /// it's a superblock's, and is otherwise multiple.
-fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) -> Result<PtrFix, BchError> {
+fn check_fix_ptr(t: &TransAttempt<'_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) -> Result<PtrFix, BchError> {
     let fs = t.fs();
     let p = &d.p;
     let dev = u32::from(p.ptr.dev());
@@ -364,7 +364,7 @@ fn check_fix_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, d: &DecodedPtr<'_>) ->
 
 /// @k, a key in @btree with nothing to read, rewritten without its triggers -
 /// no_valid_pointers_fix() - and returned, to check in @k's place.
-fn no_valid_pointers_repair<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, k: BkeySC<'_, Ptrs>)
+fn no_valid_pointers_repair<'a, 't>(t: &'a TransAttempt<'t>, btree: Btree, k: BkeySC<'_, Ptrs>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     let new = no_valid_pointers_fix(t, btree, t.bkey_reassemble_room(k, KEY_ROOM)?)?;
@@ -382,7 +382,7 @@ fn no_valid_pointers_repair<'a, 't>(t: &TransAttempt<'a, 't>, btree: Btree, k: B
 /// pointer that's still good made dirty, or if there's none, @new made an
 /// error key - the loss reported, and recorded against its file. Given back
 /// untyped, as an error key has no pointers.
-fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_, '_>, btree: Btree, mut new: TransBkey<'a, 't, Ptrs>)
+fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_>, btree: Btree, mut new: TransBkey<'a, 't, Ptrs>)
     -> Result<TransBkey<'a, 't>, BchError>
 {
     let fs = t.fs();
@@ -424,7 +424,7 @@ fn no_valid_pointers_fix<'a, 't>(t: &TransAttempt<'_, '_>, btree: Btree, mut new
     Ok(new)
 }
 
-pub(crate) fn check_fix_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btree: Btree, level: u32,
+pub(crate) fn check_fix_ptrs(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, btree: Btree, level: u32,
                   k: BkeySC<'_, Ptrs>) -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -443,7 +443,7 @@ pub(crate) fn check_fix_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btr
 /// error key, with no pointers: each pointer checked, and @k replaced by a
 /// copy with the fixes they need. A btree node pointer's replacement is an
 /// update of the node's key, then a restart.
-fn repair_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, btree: Btree, level: u32, k: BkeySC<'_>)
+fn repair_ptrs(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, btree: Btree, level: u32, k: BkeySC<'_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();

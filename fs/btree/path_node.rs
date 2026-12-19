@@ -68,14 +68,14 @@ impl BtreeTrans<'_> {
     }
 
     /// revalidate_updates_in_node(), of the node path @idx holds at @level.
-    pub(in crate::btree) fn revalidate_updates_at(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    pub(in crate::btree) fn revalidate_updates_at(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                                                   idx: PathIdx, level: Level) {
         let paths = &*pu.paths;
         let b = paths[idx].locked_btree_node(level).expect("a node changed, held by its path");
         self.revalidate_updates_in_node(t, paths, pu.updates, b);
     }
 
-    pub(in crate::btree) fn revalidate_updates_in_node(&self, t: &TransAttempt<'_, '_>, paths: &Paths<'_>,
+    pub(in crate::btree) fn revalidate_updates_in_node(&self, t: &TransAttempt<'_>, paths: &Paths<'_>,
                                                        updates: &mut [BtreeInsertEntry],
                                                        b: LockedNode<'_, BtreeNode>) {
         let data = b.contents().data();
@@ -108,7 +108,7 @@ impl BtreeTrans<'_> {
      * A btree node is being replaced - update the iterator to point to the new
      * node:
      */
-    pub(in crate::btree) fn node_add(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    pub(in crate::btree) fn node_add(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                                      b: &BtreeNode, hold: &SixHold<'_>) {
         let b = LockedNode::of_hold(b, hold);
         let level = b.c.level();
@@ -184,7 +184,7 @@ impl BtreeTrans<'_> {
      * A btree node has been modified in such a way as to invalidate iterators - fix
      * them:
      */
-    pub(in crate::btree) fn node_reinit_iter(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    pub(in crate::btree) fn node_reinit_iter(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                                              idx: PathIdx, level: Level) {
         let fs = self.fs();
         let paths = &mut *pu.paths;

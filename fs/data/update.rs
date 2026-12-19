@@ -469,7 +469,7 @@ fn put_found(found: Option<&BadRef>, bad: Bad) {
 
 /// For an update with nothing to write: drops @k's killed pointers and extra
 /// cached pointers, and commits.
-fn extent_drop_ptrs(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
+fn extent_drop_ptrs(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
                     io_opts: &IoOpts, data_opts: &DataUpdateOpts) -> Result<(), BchError> {
     let fs = t.fs();
     // an extents btree update always wants a reservation passed in
@@ -624,7 +624,7 @@ impl DataUpdate {
     /// its buffer made, last, once there's a read. On error everything taken
     /// has been given back, and data_update_done_* means there's nothing to
     /// read.
-    pub(crate) fn setup(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>,
+    pub(crate) fn setup(&mut self, t: &TransAttempt<'_>, iter: Option<&BtreeIter<'_>>,
                         moving: Option<&Moving<'_>>, io_opts: &IoOpts) -> Result<(), BchError> {
         let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, moving, unwritten));
         if let Err(e) = r {
@@ -659,7 +659,7 @@ impl DataUpdate {
     // not inlined: its locals would stay in setup()'s frame, under hold()'s
     // index update of an unwritten extent and that update's whole commit
     #[inline(never)]
-    fn check(&mut self, t: &TransAttempt<'_, '_>, iter: Option<&BtreeIter<'_>>, io_opts: &IoOpts)
+    fn check(&mut self, t: &TransAttempt<'_>, iter: Option<&BtreeIter<'_>>, io_opts: &IoOpts)
         -> Result<bool, BchError>
     {
         let fs = t.fs();
@@ -789,7 +789,7 @@ impl DataUpdate {
     /// buffer made.
     // not inlined: its frame would be check()'s, under its durability lookups
     #[inline(never)]
-    fn hold(&mut self, t: &TransAttempt<'_, '_>, moving: Option<&Moving<'_>>,
+    fn hold(&mut self, t: &TransAttempt<'_>, moving: Option<&Moving<'_>>,
             unwritten: bool) -> Result<(), BchError>
     {
         let fs = t.fs();

@@ -245,12 +245,12 @@ impl AclType {
     }
 }
 
-fn invalid(t: &TransAttempt<'_, '_>, err: AclError) -> BchError {
+fn invalid(t: &TransAttempt<'_>, err: AclError) -> BchError {
     t.fs().log().err(message!("invalid acl: {err}"));
     t.fs().err(Errcode::EINVAL_acl_from_disk)
 }
 
-fn collect(t: &TransAttempt<'_, '_>, entries: impl Iterator<Item = AclEntry> + Clone)
+fn collect(t: &TransAttempt<'_>, entries: impl Iterator<Item = AclEntry> + Clone)
     -> Result<Vec<AclEntry>, BchError>
 {
     let nr = entries.clone().count();
@@ -263,7 +263,7 @@ fn collect(t: &TransAttempt<'_, '_>, entries: impl Iterator<Item = AclEntry> + C
 
 /// The xattr key storing ACL @entries, of @ty: E2BIG if it doesn't fit in a
 /// key.
-fn xattr_of<'a, 't>(t: &TransAttempt<'a, 't>, ty: AclType, entries: &[AclEntry])
+fn xattr_of<'a, 't>(t: &'a TransAttempt<'t>, ty: AclType, entries: &[AclEntry])
     -> Result<TransBkey<'a, 't, Xattr<Validated>>, BchError>
 {
     let mut k = xattr::new_key(t, ty.xattr_type(), b"", encoded_len(entries.iter().copied()))?
@@ -275,7 +275,7 @@ fn xattr_of<'a, 't>(t: &TransAttempt<'a, 't>, ty: AclType, entries: &[AclEntry])
 /// Inode @inode's (@inum's) ACL of @ty, @iter pointed at its xattr - None if
 /// it has none, or one with no entries. May unlock to allocate: a restart
 /// then.
-pub fn lookup<'a>(t: &TransAttempt<'a, '_>, iter: &mut BtreeIter<'a>,
+pub fn lookup<'a>(t: &'a TransAttempt<'_>, iter: &mut BtreeIter<'a>,
                   inode: &InodeUnpacked, inum: SubvolInum, ty: AclType,
                   flags: BtreeIterFlags) -> Result<Option<Vec<AclEntry>>, BchError> {
     let Some(k) = xattr::lookup(t, iter, inode, inum, ty.xattr_type(), OsStr::from_bytes(b""), flags)
@@ -295,7 +295,7 @@ pub struct NewAcls {
     pub access:  Option<Vec<AclEntry>>,
 }
 
-pub fn create_acls(t: &TransAttempt<'_, '_>, dir: SubvolInum, dir_u: &InodeUnpacked,
+pub fn create_acls(t: &TransAttempt<'_>, dir: SubvolInum, dir_u: &InodeUnpacked,
                    mode: &mut umode_t, umask: umode_t)
     -> Result<NewAcls, BchError>
 {
@@ -323,7 +323,7 @@ pub fn create_acls(t: &TransAttempt<'_, '_>, dir: SubvolInum, dir_u: &InodeUnpac
 /// flag saying it has one. @inode is the inode to write; a default ACL is
 /// only for directories.
 pub fn set_acl_trans(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inum:  SubvolInum,
     inode: &mut InodeUnpacked,
     acl:   Option<&[AclEntry]>,
@@ -351,7 +351,7 @@ pub fn set_acl_trans(
 /// Apply new mode @mode to inode @inum's access ACL, if it has one. The new
 /// ACL, which the caller caches once this has committed.
 pub fn acl_chmod(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inum:  SubvolInum,
     inode: &InodeUnpacked,
     mode:  umode_t,

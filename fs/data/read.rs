@@ -754,7 +754,7 @@ pub(crate) struct Extent<'a> {
     pub(crate) sectors:  u32,
 }
 
-fn locate<'a>(t: &TransAttempt<'a, '_>, at: Locate<'a>, range: BioRange<'_>) -> Result<Extent<'a>, BchError> {
+fn locate<'a>(t: &'a TransAttempt<'_>, at: Locate<'a>, range: BioRange<'_>) -> Result<Extent<'a>, BchError> {
     let (key, btree) = match at {
         Locate::Inode(inum) => {
             let mut iter = BtreeIter::new(t, Btree::extents, pos(inum.inum, range.pos().bi_sector),
@@ -775,7 +775,7 @@ fn locate<'a>(t: &TransAttempt<'a, '_>, at: Locate<'a>, range: BioRange<'_>) -> 
 
 /// Its key copied into the attempt's memory: fragment_of() unlocks the
 /// transaction before it's done with it.
-pub(crate) fn extent_of<'a>(t: &TransAttempt<'a, '_>, read_pos: Bpos, k: BkeySC<'_>) -> Result<Extent<'a>, BchError> {
+pub(crate) fn extent_of<'a>(t: &'a TransAttempt<'_>, read_pos: Bpos, k: BkeySC<'_>) -> Result<Extent<'a>, BchError> {
     let mut offset = (read_pos.offset - k.k.start_offset()) as i64;
     let sectors = k.k.size - offset as u32;
 
@@ -807,7 +807,7 @@ fn read_err_msg(trans: &BtreeTrans<'_>, out: &mut Printbuf, read: &Rbio, read_po
 /// read_err_msg(), inside @t's attempt: the inode's path is looked up in it,
 /// so a restart there is the caller's, and the message is dropped.
 #[cold]
-fn read_err_msg_in_attempt(t: &TransAttempt<'_, '_>, out: &mut Printbuf, read: &Rbio, read_pos: Bpos)
+fn read_err_msg_in_attempt(t: &TransAttempt<'_>, out: &mut Printbuf, read: &Rbio, read_pos: Bpos)
     -> Result<(), BchError>
 {
     write!(out, "data read error at ");
@@ -951,7 +951,7 @@ fn trace_read<E: Event<Kind = Sectors>>(fs: &Fs, read: &Rbio, e: E, sectors: u64
 // Out of line, and into @indirect: a IoOpts returned through
 // fragment_of()'s frame is two of them there
 #[inline(never)]
-fn read_opts<'o>(t: &TransAttempt<'_, '_>, orig: &'o Rbio, k: BkeySC<'_>, indirect: &'o mut Option<IoOpts>)
+fn read_opts<'o>(t: &TransAttempt<'_>, orig: &'o Rbio, k: BkeySC<'_>, indirect: &'o mut Option<IoOpts>)
     -> Result<&'o IoOpts, BchError>
 {
     if !k.is::<Indirect>() {
@@ -961,7 +961,7 @@ fn read_opts<'o>(t: &TransAttempt<'_, '_>, orig: &'o Rbio, k: BkeySC<'_>, indire
 }
 
 #[inline(never)]
-fn read_inline(t: &TransAttempt<'_, '_>, read: &Rbio, mut r: BioRange<'_>, e: Extent<'_>, flags: F,
+fn read_inline(t: &TransAttempt<'_>, read: &Rbio, mut r: BioRange<'_>, e: Extent<'_>, flags: F,
                in_retry: bool) -> Result<(), BchError> {
     let fs = t.fs();
     trace_read(fs, read, events::data_read_inline, (r.len() >> 9).into(), e.k, e.read_pos, flags);
@@ -991,7 +991,7 @@ fn read_inline(t: &TransAttempt<'_, '_>, read: &Rbio, mut r: BioRange<'_>, e: Ex
  * whichever read's poisoning commits first - reads of it fail early after.
  */
 #[cold]
-fn read_inline_csum_err(t: &TransAttempt<'_, '_>, read: &Rbio, e: Extent<'_>, in_retry: bool,
+fn read_inline_csum_err(t: &TransAttempt<'_>, read: &Rbio, e: Extent<'_>, in_retry: bool,
                         mismatch: CsumMismatch) -> BchError {
     let fs = t.fs();
     let ret = fs.err(err::data_read_csum_err);
@@ -1020,7 +1020,7 @@ fn read_inline_csum_err(t: &TransAttempt<'_, '_>, read: &Rbio, e: Extent<'_>, in
 }
 
 #[cold]
-fn read_extent_pick_err(t: &TransAttempt<'_, '_>, orig: &Rbio, e: Extent<'_>, flags: F, ret: BchError,
+fn read_extent_pick_err(t: &TransAttempt<'_>, orig: &Rbio, e: Extent<'_>, flags: F, ret: BchError,
                         failed: Option<&mut FailureState>) -> BchError {
     let fs = t.fs();
     let csum_err = ret == err::data_read_csum_err.into();
@@ -1090,7 +1090,7 @@ fn narrow_crcs_from_read(fs: &Fs, rbio: &Rbio, p: &Plan) {
     }
 }
 
-fn narrow_crcs_update(t: &TransAttempt<'_, '_>, p: &Plan, new: ExtentCrcUnpacked) -> Result<(), BchError> {
+fn narrow_crcs_update(t: &TransAttempt<'_>, p: &Plan, new: ExtentCrcUnpacked) -> Result<(), BchError> {
     let fs = t.fs();
     let crc = p.pick.crc;
     let fail = || fs.err(err::rbio_narrow_crcs_fail);
@@ -1175,7 +1175,7 @@ crate::module_param! {
     desc = "Extents with checksum errors are marked as poisoned - unsafe without read fua support";
 }
 
-fn maybe_poison_extent(t: &TransAttempt<'_, '_>, read: &Rbio, e: Extent<'_>, flags: F, failed: &mut FailureState)
+fn maybe_poison_extent(t: &TransAttempt<'_>, read: &Rbio, e: Extent<'_>, flags: F, failed: &mut FailureState)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -1219,7 +1219,7 @@ fn maybe_poison_extent(t: &TransAttempt<'_, '_>, read: &Rbio, e: Extent<'_>, fla
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fragment_of<'r, 'k>(t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, mut range: BioRange<'r>, e: Extent<'k>,
+fn fragment_of<'r, 'k>(t: &TransAttempt<'_>, fs: &'r Fs, orig: &'r Rbio, mut range: BioRange<'r>, e: Extent<'k>,
                        mut failed: Option<&mut FailureState>, flags: F, split: bool, dev: u32)
     -> Result<Option<Planned<'r, 'k>>, BchError>
 {
@@ -1467,7 +1467,7 @@ impl<'r> Planned<'r, '_> {
     /// The fragment started: a task in a box of its own, from the module's
     /// pool, which puts what it read to @reads - or, for the read's own bio,
     /// the walk's last, made into @own for read() to read.
-    fn start<'s>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
+    fn start<'s>(self, t: &TransAttempt<'_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
                  split_trace: bool, own: &mut Option<Fragment<'r, 'r>>) -> Result<(), BchError>
     where
         'r: 's,
@@ -1492,7 +1492,7 @@ impl<'r> Planned<'r, '_> {
     /// start(), for a fragment in a home of its own: its bio @bio's - a clone,
     /// or a bounce - with room for @nr_vecs bvecs, the fragment @kind of it.
     #[allow(clippy::too_many_arguments)]
-    fn start_home<'s, B, I>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
+    fn start_home<'s, B, I>(self, t: &TransAttempt<'_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
                             split_trace: bool, nr_vecs: u16, bio: impl FnOnce(BioInPlace) -> I,
                             kind: for<'h> fn(&'s Rbio, Pin<&'h mut FragmentBio<B>>) -> Kind<'s, 'h>)
         -> Result<(), BchError>
@@ -1527,7 +1527,7 @@ impl<'r> Planned<'r, '_> {
     // Apart: the fragment, made here and moved into its task, isn't in the
     // frame of every read's start()
     #[inline(never)]
-    fn start_promote<'s>(self, t: &TransAttempt<'_, '_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
+    fn start_promote<'s>(self, t: &TransAttempt<'_>, fs: &'r Fs, orig: &'r Rbio, reads: &Reads<'s>,
                          split_trace: bool) -> Result<(), BchError>
     where
         'r: 's,
@@ -1786,7 +1786,7 @@ fn retry_fragment<'r>(fs: &'r Fs, read: &'r Rbio, at: Locate<'_>, walk: &mut Wal
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn retry_fragment_of<'r>(t: &TransAttempt<'_, '_>, fs: &'r Fs, read: &'r Rbio, e: Extent<'_>, walk: &mut Walk<'r>,
+fn retry_fragment_of<'r>(t: &TransAttempt<'_>, fs: &'r Fs, read: &'r Rbio, e: Extent<'_>, walk: &mut Walk<'r>,
                          failed: &mut FailureState, prev_read: &mut BkeyBuf, f: &mut Option<Fragment<'r, 'r>>)
     -> Result<Step, BchError>
 {
@@ -1936,7 +1936,7 @@ async fn fragment_read<'r: 'h, 'h>(mut f: Fragment<'r, 'h>) -> Result<(), BchErr
 /// made for - planned as it's made, under @t, in the task's start(). A restart
 /// is put in @restart, and the task reads nothing.
 #[cfg(kernel)]
-pub(crate) fn extent_make<'a>(fs: &'a Fs, t: &'a TransAttempt<'_, '_>, e: Extent<'a>, flags: F,
+pub(crate) fn extent_make<'a>(fs: &'a Fs, t: &'a TransAttempt<'_>, e: Extent<'a>, flags: F,
                               restart: &'a mut Result<(), BchError>)
     -> impl FnOnce(&'static Rbio) -> ExtentFut<'a> + 'a
 {
@@ -1983,7 +1983,7 @@ pub(crate) async fn extent_task<'r>(fs: &'r Fs, f: Option<Fragment<'r, 'r>>, rea
 /// A fragment's task, started by @start: queued if it's a @reconstruct - the
 /// retry makes a transaction of its own, and this thread is in one - else
 /// inline, @start(Spawn::Inline), till it waits on its IO.
-pub(crate) fn start_task(t: &TransAttempt<'_, '_>, reconstruct: bool, start: impl FnOnce(Spawn<'static, 'static>)) {
+pub(crate) fn start_task(t: &TransAttempt<'_>, reconstruct: bool, start: impl FnOnce(Spawn<'static, 'static>)) {
     if reconstruct {
         return start(Spawn::Queue(Queue::system_dfl()));
     }

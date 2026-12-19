@@ -100,7 +100,7 @@ impl ReadaheadIter {
 
     /// The window extended by a new folio at its end, of up to @sectors: if
     /// the page cache hasn't one there, and it can be made.
-    fn extend(&mut self, t: &TransAttempt<'_, '_>, sectors: u32) -> Option<()> {
+    fn extend(&mut self, t: &TransAttempt<'_>, sectors: u32) -> Option<()> {
         let mapping = self.mapping;
         if u64::from(sectors) < PAGE_SECTORS << mapping.min_folio_order() {
             return None;
@@ -250,7 +250,7 @@ fn encoded(fs: &Fs, k: BkeySC<'_>) -> bool {
 /// The extent at @read_pos, of @k, read into @iter from where it is: a bio of
 /// the parts of its folios, given to a task of its own. Nothing's taken from
 /// @iter unless the task's started.
-fn read_extent(t: &TransAttempt<'_, '_>, w: &PagecacheRead<'_>, iter: &mut ReadaheadIter, read_pos: Bpos,
+fn read_extent(t: &TransAttempt<'_>, w: &PagecacheRead<'_>, iter: &mut ReadaheadIter, read_pos: Bpos,
                k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = w.fs;
     let e = read::extent_of(t, read_pos, k)?;

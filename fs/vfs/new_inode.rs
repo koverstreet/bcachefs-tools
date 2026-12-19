@@ -94,7 +94,7 @@ impl<St> Vfs for VfsInode<Fs, St> {
 
     type CachedAcl = Option<PosixAcl>;
 
-    fn alloc_cached_acl(t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)
+    fn alloc_cached_acl(t: &TransAttempt<'_>, acl: Option<&[AclEntry]>)
         -> Result<Option<Self::CachedAcl>, BchError>
     {
         acl.map_or(Ok(None), |acl| PosixAcl::from_entries(t, acl)).map(Some)

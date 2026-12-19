@@ -80,7 +80,7 @@ fn insert_cookie(fs: &Fs, btree: Btree, k: &mut BkeyI<Cookie>) -> TestRet {
 }
 
 fn trans_cookie_alloc<'a, 't>(
-    t: &TransAttempt<'a, 't>,
+    t: &'a TransAttempt<'t>,
 ) -> Result<TransBkey<'a, 't, Cookie>, BchError> {
     t.bkey_alloc_typed::<Cookie>()
 }
@@ -502,7 +502,7 @@ fn test_extent_create_dup(fs: &Fs, inum: u64) -> TestRet {
 }
 
 fn test_btree_ptr_stale_dirty_key(
-    t: &TransAttempt<'_, '_>,
+    t: &TransAttempt<'_>,
     k: BkeySC<'_>,
 ) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(

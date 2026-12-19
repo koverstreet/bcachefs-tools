@@ -113,7 +113,7 @@ impl ReconcileScan {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Request @scan: its cookie's generation bumped, queued in the attempt.
     pub fn request_scan(&self, scan: ReconcileScan) -> Result<(), BchError> {
         let p = scan.cookie_pos();
@@ -397,7 +397,7 @@ fn scan_device(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, dev: u32, last_flush
 
 /// What backpointer @bp points to - not an erasure coded extent: it's
 /// handled at its stripe.
-fn scan_bp(t: &TransAttempt<'_, '_>, scan: &ReconcileScan, bp: BkeySC<'_, Backpointer>,
+fn scan_bp(t: &TransAttempt<'_>, scan: &ReconcileScan, bp: BkeySC<'_, Backpointer>,
            last_flushed: WbFlush<'_>) -> Result<(), BchError>
 {
     if bp.v().erasure_coded() {
@@ -443,7 +443,7 @@ fn scan_stripes(ctxt: &MovingCtxt<'_>) -> Result<(), BchError> {
 /// @k's stripes of another redundancy than @opts want, marked decide
 /// (ec/redundancy.rs). In @k's attempt, as a spent one would skip @k's own
 /// update.
-fn stripes_mark(t: &TransAttempt<'_, '_>, opts: &IoOpts, k: BkeySC<'_>) -> Result<(), BchError> {
+fn stripes_mark(t: &TransAttempt<'_>, opts: &IoOpts, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(kp) = k.arm::<Ptrs>().filter(|_| opts.erasure_code) else { return Ok(()) };
     let want = u32::from(opts.data_replicas).saturating_sub(1);
@@ -465,7 +465,7 @@ fn stripes_mark(t: &TransAttempt<'_, '_>, opts: &IoOpts, k: BkeySC<'_>) -> Resul
 }
 
 /// update_reconcile_opts(), for a scan: traced as the scan's.
-fn update_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, opts: &IoOpts,
+fn update_opts(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>, opts: &IoOpts,
                iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>, scan: &ReconcileScan) -> Result<(), BchError>
 {
     let fs = t.fs();

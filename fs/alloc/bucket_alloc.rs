@@ -195,7 +195,7 @@ impl Fs {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// The freespace entry @iter is at - @ca's, genbits | bucket - checked
     /// against the bucket's alloc key, and opened.
     fn try_alloc_bucket_pos(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, iter: &BtreeIter<'_>)

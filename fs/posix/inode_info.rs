@@ -194,7 +194,7 @@ pub trait Vfs {
     fn casefold_changed(&self) {}
 
     type CachedAcl;
-    fn alloc_cached_acl(_t: &TransAttempt<'_, '_>, _acl: Option<&[AclEntry]>)
+    fn alloc_cached_acl(_t: &TransAttempt<'_>, _acl: Option<&[AclEntry]>)
         -> Result<Option<Self::CachedAcl>, BchError>
     {
         Ok(None)
@@ -303,12 +303,12 @@ pub struct QuotaRes {
 
 impl InodeInfo {
     /// @inum's, looked up in @t, the inode cache first.
-    pub fn get_trans(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<InodeRef, BchError> {
+    pub fn get_trans(t: &TransAttempt<'_>, inum: SubvolInum) -> Result<InodeRef, BchError> {
         Self::get_in(t, inum, Some(crate::here!()))
     }
 
     /// get_trans(), logging as @warn if it isn't there.
-    fn get_in(t: &TransAttempt<'_, '_>, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
+    fn get_in(t: &TransAttempt<'_>, inum: SubvolInum, warn: Option<&CStr>) -> Result<InodeRef, BchError> {
         if let Some(inode) = t.fs().inode_cache.find(Some(t), inum)? {
             return Ok(inode);
         }
@@ -338,7 +338,7 @@ impl InodeInfo {
     /// or the one already there, if another lookup got there first. No
     /// restart is taken from here on but in allocating the inode, and nothing
     /// after: commit what the caller has first.
-    pub(crate) fn cache_insert(t: &TransAttempt<'_, '_>, inum: SubvolInum,
+    pub(crate) fn cache_insert(t: &TransAttempt<'_>, inum: SubvolInum,
                                bi: &InodeUnpacked, subvol: &Subvolume)
         -> Result<InodeRef, BchError>
     {
@@ -448,7 +448,7 @@ impl<V: Vfs> InodeInfo<V> {
         }
     }
 
-    pub(crate) fn alloc_cached_acl(&self, t: &TransAttempt<'_, '_>, acl: Option<&[AclEntry]>)
+    pub(crate) fn alloc_cached_acl(&self, t: &TransAttempt<'_>, acl: Option<&[AclEntry]>)
         -> Result<Option<V::CachedAcl>, BchError>
     {
         V::alloc_cached_acl(t, acl)
@@ -473,7 +473,7 @@ impl InodeInfo {
 
     /// fold_times(), written in @t: for a write of this inode later in @t,
     /// whose peek sees it.
-    pub(crate) fn fold_times_trans(&self, t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+    pub(crate) fn fold_times_trans(&self, t: &TransAttempt<'_>) -> Result<(), BchError> {
         let mut iter = BtreeIter::uninit(t.trans());
         let mut bi = inode::peek(t, &mut iter, self.inum(), BtreeIterFlags::INTENT)?;
         self.fold_times(&mut bi);
@@ -595,7 +595,7 @@ impl<'i> UpdateLock<'i> {
     /// its times the VFS's.
     pub fn write_inode<F>(&self, fields: u32, mut set: F) -> Result<(), BchError>
     where
-        F: FnMut(&TransAttempt<'_, '_>, &mut InodeUnpacked) -> Result<(), BchError>,
+        F: FnMut(&TransAttempt<'_>, &mut InodeUnpacked) -> Result<(), BchError>,
     {
         self.write_inode_if(fields, |t, bi| set(t, bi).map(|()| true)).map(|_| ())
     }
@@ -604,7 +604,7 @@ impl<'i> UpdateLock<'i> {
     /// not, nothing's written or updated. Whether it wrote.
     pub fn write_inode_if<F>(&self, fields: u32, mut set: F) -> Result<bool, BchError>
     where
-        F: FnMut(&TransAttempt<'_, '_>, &mut InodeUnpacked) -> Result<bool, BchError>,
+        F: FnMut(&TransAttempt<'_>, &mut InodeUnpacked) -> Result<bool, BchError>,
     {
         let inode = self.inode;
         let fs = inode.fs();

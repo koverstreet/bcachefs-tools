@@ -151,7 +151,7 @@ pub fn value_mut<'k>(k: &'k mut TransBkey<'_, '_, Xattr<Validated>>) -> &'k mut 
 
 /// An xattr key of type @ty named @name, with @val_len bytes of value for
 /// the caller to fill in - value_mut(): None if they don't fit in a key.
-pub fn new_key<'a, 't>(t: &TransAttempt<'a, 't>, ty: XattrType, name: &[u8], val_len: usize)
+pub fn new_key<'a, 't>(t: &'a TransAttempt<'t>, ty: XattrType, name: &[u8], val_len: usize)
     -> Result<Option<TransBkey<'a, 't, Xattr<Validated>>>, BchError>
 {
     let val_u64s = val_u64s(name.len(), val_len);
@@ -238,7 +238,7 @@ impl crate::btree::bkey::BkeyOps for Xattr {
 /// @buffer if there is one. Its length; ERANGE if @buffer is too small,
 /// ENOENT if there's no such xattr.
 pub fn get_trans(
-    t:      &TransAttempt<'_, '_>,
+    t:      &TransAttempt<'_>,
     inode:  &InodeUnpacked,
     inum:   SubvolInum,
     ty:     XattrType,
@@ -253,7 +253,7 @@ pub fn get_trans(
 /// Xattr @name of @ty on inode @inode (@inum), @iter pointed at it: ENOENT
 /// if there's no such xattr.
 pub fn lookup<'i, 'a>(
-    t:     &'i TransAttempt<'a, '_>,
+    t:     &'a TransAttempt<'_>,
     iter:  &'i mut BtreeIter<'a>,
     inode: &InodeUnpacked,
     inum:  SubvolInum,
@@ -278,7 +278,7 @@ fn copy_out(buffer: Option<&mut [u8]>, v: &[u8]) -> Result<usize, BchError> {
 /// @flags only if it doesn't exist, with XATTR_REPLACE only if it does.
 /// ERANGE if it doesn't fit in a key.
 pub fn set_key(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     inum:      SubvolInum,
     hash_info: &HashInfo<'_>,
     name:      &OsStr,
@@ -305,7 +305,7 @@ pub fn set_key(
 /// XATTR_REPLACE, and nothing otherwise.
 #[allow(clippy::too_many_arguments)]
 pub fn set_trans(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inum:  SubvolInum,
     inode: &mut InodeUnpacked,
     name:  &OsStr,
@@ -469,7 +469,7 @@ pub fn bcachefs_get(v: &InodeInfo, name: &[u8], buffer: Option<&mut [u8]>, all: 
 /// changing it needs: casefolding changes the directory, and 31 bit
 /// dirent offsets need an empty one. As inode_opt_set_fn().
 fn inode_opt_set(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     inum:    SubvolInum,
     bi:      &mut InodeUnpacked,
     opt:     InodeOpt,

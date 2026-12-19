@@ -28,7 +28,7 @@ use core::ops::ControlFlow;
 use crate::format::Btree;
 
 /// The leaf snapshot claiming the root subvolume, if any: 0 if none does.
-fn root_snapshot_from_snapshots(t: &TransAttempt<'_, '_>) -> Result<u32, BchError> {
+fn root_snapshot_from_snapshots(t: &TransAttempt<'_>) -> Result<u32, BchError> {
     let mut iter = BtreeIter::new(t, Btree::snapshots, POS_MIN,
                                   BtreeIterFlags::empty());
 
@@ -40,7 +40,7 @@ fn root_snapshot_from_snapshots(t: &TransAttempt<'_, '_>) -> Result<u32, BchErro
         }))
 }
 
-fn check_root_trans(t: &TransAttempt<'_, '_>) -> Result<(), BchError> {
+fn check_root_trans(t: &TransAttempt<'_>) -> Result<(), BchError> {
     let fs = t.fs();
 
     let (snapshot, inum) = match subvolume::find_not_deleted(t, BCACHEFS_ROOT_SUBVOL).found()? {

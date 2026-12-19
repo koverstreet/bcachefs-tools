@@ -289,7 +289,7 @@ fn next_key<T>(trans: &TransGuard<'_>, btree: Btree, start: Bpos, end: Bpos,
 
 /// next_key(), in the caller's attempt @t: its keys skipped in that attempt,
 /// and the one found still locked in it.
-fn next_key_in<T>(t: &TransAttempt<'_, '_>, btree: Btree, start: Bpos, end: Bpos,
+fn next_key_in<T>(t: &TransAttempt<'_>, btree: Btree, start: Bpos, end: Bpos,
                   mut decode: impl FnMut(BkeySC<'_>) -> Option<T>) -> Result<Option<(Bpos, T)>, BchError>
 {
     let mut iter = BtreeIter::new(t, btree, start, BtreeIterFlags::PREFETCH);
@@ -322,7 +322,7 @@ impl Fs {
 
 /// Repair stripe @k, at @t: a task on @ctxt's run queue, unless it's parked or
 /// being repaired already - or the filesystem's going read-only.
-fn reconcile_stripe(ctxt: &Moving<'_>, t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
+fn reconcile_stripe(ctxt: &Moving<'_>, t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     // a write buffer race
     let Some(s) = k.arm::<Stripe>().filter(|s| s.v().needs_reconcile()) else { return Ok(()) };
@@ -485,7 +485,7 @@ impl<'a, 'f> Walker<'a, 'f> {
     /// @work, read from @read_dev if it's a phys phase's: its reconcile
     /// options brought up to date and committed, then its plan carried out.
     /// __do_reconcile_extent().
-    fn key(&mut self, t: &TransAttempt<'_, 'f>, work: Bbpos, iter: &mut BtreeIter<'_>, level: u32,
+    fn key(&mut self, t: &TransAttempt<'f>, work: Bbpos, iter: &mut BtreeIter<'_>, level: u32,
            k: BkeySC<'_>, read_dev: Option<u32>) -> Result<Moved, BchError>
     {
         let ctxt = self.ctxt;
@@ -580,7 +580,7 @@ impl<'a, 'f> Walker<'a, 'f> {
     }
 
     /// Work entry @work in a logical work btree: do_reconcile_extent().
-    fn extent(&mut self, t: &TransAttempt<'_, 'f>, work: Bbpos) -> Result<(), BchError> {
+    fn extent(&mut self, t: &TransAttempt<'f>, work: Bbpos) -> Result<(), BchError> {
         let fs = t.fs();
         let data_pos = rb_work_to_data_pos(work.pos);
 
@@ -602,7 +602,7 @@ impl<'a, 'f> Walker<'a, 'f> {
 
     /// Work entry @work in a phys work btree - a backpointer, on device
     /// work.pos.inode: do_reconcile_extent_phys().
-    fn extent_phys(&mut self, t: &TransAttempt<'_, 'f>, work: Bbpos) -> Result<(), BchError> {
+    fn extent_phys(&mut self, t: &TransAttempt<'f>, work: Bbpos) -> Result<(), BchError> {
         let fs = t.fs();
         let mut bp_iter = BtreeIter::new(t, Btree::backpointers, work.pos, BtreeIterFlags::empty());
         // none: a write buffer race
@@ -631,7 +631,7 @@ impl<'a, 'f> Walker<'a, 'f> {
     }
 
     /// Btree node backpointer @bp, at work entry @work: do_reconcile_btree().
-    fn btree(&mut self, t: &TransAttempt<'_, 'f>, work: Bbpos, bp: &BkeyI<Backpointer>)
+    fn btree(&mut self, t: &TransAttempt<'f>, work: Bbpos, bp: &BkeyI<Backpointer>)
         -> Result<(), BchError>
     {
         let fs = t.fs();

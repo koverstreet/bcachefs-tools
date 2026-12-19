@@ -98,7 +98,7 @@ impl Fs {
     }
 }
 
-impl<'f> TransAttempt<'_, 'f> {
+impl<'f> TransAttempt<'f> {
     /// @req's buckets, its write point @wp locked: Ok(false) if alignment
     /// left it no space, and it's to be retried. @orig_target is the target
     /// its caller asked for, which a widened attempt clears from @req.

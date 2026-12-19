@@ -567,7 +567,7 @@ impl WbMaybeFlush {
         self.borrow().inc()
     }
 
-    pub fn maybe_flush(&mut self, t: &TransAttempt<'_, '_>, referring_k: BkeySC<'_>) -> Result<(), BchError> {
+    pub fn maybe_flush(&mut self, t: &TransAttempt<'_>, referring_k: BkeySC<'_>) -> Result<(), BchError> {
         self.borrow().maybe_flush(t, referring_k)
     }
 }
@@ -590,7 +590,7 @@ impl WbFlush<'_> {
      * need to issue a flush before we have a definitive error: this issues a flush
      * if this is a key we haven't yet checked.
      */
-    pub fn maybe_flush(&mut self, t: &TransAttempt<'_, '_>, referring_k: BkeySC<'_>) -> Result<(), BchError> {
+    pub fn maybe_flush(&mut self, t: &TransAttempt<'_>, referring_k: BkeySC<'_>) -> Result<(), BchError> {
         let (fs, trans) = (t.fs(), t.trans());
         let f = &mut *self.0;
 

@@ -193,7 +193,7 @@ type Held<'t> = ArrayVec<(BtreeNodeIter<'t>, TransBkey<'t, 't>), UPDATE_NODES_MA
  * it was in the frame twice over - the Result and what's taken from it - under
  * the commit.
  */
-fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, held: &mut Held<'t>) -> Result<(), BchError> {
+fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut Held<'t>) -> Result<(), BchError> {
     let fs = t.fs();
     let btree = u.btree;
     let opts = crate::posix::inode_opts::get_fs(fs, true);
@@ -283,7 +283,7 @@ fn nodes_written_trans<'t>(t: &TransAttempt<'t, 't>, u: &BtreeUpdate, held: &mut
 /// Each held node given the key the commit gave it, write locked through the
 /// path that's held it since: nofail, as nothing after the commit can restart.
 /// Under commit_lock, as btree_node_update_key() changes a new node's key.
-fn new_node_keys_set(t: &TransAttempt<'_, '_>, held: &Held<'_>) {
+fn new_node_keys_set(t: &TransAttempt<'_>, held: &Held<'_>) {
     let mut paths = t.trans().paths();
 
     for (iter, k) in held {

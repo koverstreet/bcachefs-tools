@@ -165,7 +165,7 @@ impl BkeyOps for Lru {
 }
 
 /// Set or clear @pos's bit - there's none at time 0: nothing to do.
-pub(crate) fn lru_mod(t: &TransAttempt<'_, '_>, pos: LruPos, set: bool) -> Result<(), BchError> {
+pub(crate) fn lru_mod(t: &TransAttempt<'_>, pos: LruPos, set: bool) -> Result<(), BchError> {
     if pos.time == 0 {
         return Ok(());
     }
@@ -173,7 +173,7 @@ pub(crate) fn lru_mod(t: &TransAttempt<'_, '_>, pos: LruPos, set: bool) -> Resul
 }
 
 /// Move @target's entry in lru @id from @old_time to @new_time.
-pub fn lru_change(t: &TransAttempt<'_, '_>, id: LruId, target: u64, old_time: u64, new_time: u64)
+pub fn lru_change(t: &TransAttempt<'_>, id: LruId, target: u64, old_time: u64, new_time: u64)
     -> Result<(), BchError>
 {
     if old_time == new_time {
@@ -241,7 +241,7 @@ pub(crate) fn per_dev_fragmentation_lru(fs: &Fs) -> bool {
 /// it has, is there: set it if not, as fsck says. The write buffer is flushed
 /// first, in case it's there, once per referring key - @last_flushed's.
 pub(crate) fn lru_check_set(
-    t:                &TransAttempt<'_, '_>,
+    t:                &TransAttempt<'_>,
     pos:              LruPos,
     referring_k:      BkeySC<'_>,
     mut last_flushed: WbFlush<'_>,
@@ -281,7 +281,7 @@ fn expected_time(fs: &Fs, ty: LruType, k: BkeySC<'_>) -> u64 {
 /// That the entry at @lru_k is in the lru its target's key says, at the time
 /// it says - deleting it if not, as fsck says.
 fn check_lru_key(
-    t:            &TransAttempt<'_, '_>,
+    t:            &TransAttempt<'_>,
     lru_iter:     &BtreeIter<'_>,
     lru_k:        BkeySC<'_>,
     last_flushed: &mut WbMaybeFlush,

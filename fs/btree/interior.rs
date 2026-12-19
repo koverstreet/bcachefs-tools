@@ -511,7 +511,7 @@ pub(crate) struct StartOpts {
 /// it's rolled back; done() hands it to its completion, which commits the new
 /// nodes' pointers once they're written.
 pub(crate) struct InteriorUpdate<'t> {
-    t:     &'t TransAttempt<'t, 't>,
+    t:     &'t TransAttempt<'t>,
     raw:   NonNull<BtreeUpdate>,
     /*
      * The update, until updated_node() or updated_root() makes it visible and
@@ -588,7 +588,7 @@ impl Drop for NewNode<'_> {
 impl<'t> InteriorUpdate<'t> {
     /// @f, with an update for @path's node at @level: done after, if @f made
     /// its nodes visible - rolled back if not, or if @f failed.
-    pub(crate) fn run<R>(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+    pub(crate) fn run<R>(t: &'t TransAttempt<'t>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
                          opts: StartOpts, f: impl FnOnce(&Self, &mut Paths<'_>) -> Result<R, BchError>)
         -> Result<R, BchError>
     {
@@ -604,7 +604,7 @@ impl<'t> InteriorUpdate<'t> {
 
     /// An update for @path's node at @level, its reserve the worst case: every
     /// level above splitting, up to a new root.
-    fn start(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
+    fn start(t: &'t TransAttempt<'t>, paths: &mut Paths<'_>, path: PathIdx, level: Level,
              opts: StartOpts) -> Result<Self, BchError> {
         let ip = crate::ret_ip!();
         let trans = t.trans();
@@ -646,7 +646,7 @@ impl<'t> InteriorUpdate<'t> {
     /// leaf level and above. Not inlined: its initializer's copies aren't
     /// needed in the frame the reserve allocates under.
     #[inline(never)]
-    fn start_in(t: &'t TransAttempt<'t, 't>, paths: &mut Paths<'_>, path: PathIdx, level_start: Level,
+    fn start_in(t: &'t TransAttempt<'t>, paths: &mut Paths<'_>, path: PathIdx, level_start: Level,
                 StartOpts { mut split, target: _, mut commit, write: _, new_key_u64s, range }: StartOpts,
                 ip_started: usize) -> Result<(Self, [usize; 2]), BchError>
     {
@@ -782,7 +782,7 @@ impl<'t> InteriorUpdate<'t> {
         Ok((InteriorUpdate { t, raw, owner: RefCell::new(Some(owner)) }, nr_nodes))
     }
 
-    pub(crate) fn t(&self) -> &'t TransAttempt<'t, 't> {
+    pub(crate) fn t(&self) -> &'t TransAttempt<'t> {
         self.t
     }
 

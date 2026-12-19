@@ -120,7 +120,7 @@ impl Mapping {
 
 /// The first run of dirty data in the pagecache in [@start, @end), in
 /// sectors, or an empty range at @end if there's none.
-fn pagecache_dirty(t: &TransAttempt<'_, '_>, inode: &InodeInfo, start: u64, end: u64)
+fn pagecache_dirty(t: &TransAttempt<'_>, inode: &InodeInfo, start: u64, end: u64)
     -> Result<Range<u64>, BchError>
 {
     let pagecache = inode.mapping();
@@ -142,7 +142,7 @@ fn pagecache_dirty(t: &TransAttempt<'_, '_>, inode: &InodeInfo, start: u64, end:
     }
 }
 
-fn next_mapping(t: &TransAttempt<'_, '_>, inode: &InodeInfo, start: u64, end: u64)
+fn next_mapping(t: &TransAttempt<'_>, inode: &InodeInfo, start: u64, end: u64)
     -> Result<Mapping, BchError>
 {
     let fs = t.fs();

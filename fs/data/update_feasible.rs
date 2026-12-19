@@ -210,7 +210,7 @@ impl Fs {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Ok if the update can be done; otherwise why not, a data_update_fail_*
     /// or ec_alloc_failed error, explained into @trace too. Getting a stripe
     /// head takes mutexes, so it can restart.

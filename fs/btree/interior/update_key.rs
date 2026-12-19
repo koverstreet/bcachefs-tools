@@ -18,16 +18,16 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, JsetEntryType, Level};
 use crate::util::vstructs::Validated;
 
-impl<'a, 't> TransAttempt<'a, 't> {
+impl<'a, 't> TransAttempt<'t> {
     /// The pointer to the node at @level of @btree, at @key's position, made
     /// @key, committed.
     pub fn btree_node_update_key_at_pos<V: ?Sized + BkeyVal<State = Validated>>(
-        &self, btree: Btree, level: u32, key: TransBkey<'a, 't, V>,
+        &'a self, btree: Btree, level: u32, key: TransBkey<'a, 't, V>,
     ) -> Result<(), BchError> {
         self.node_update_key_at_pos(btree, level, key.untyped())
     }
 
-    fn node_update_key_at_pos(&self, btree: Btree, level: u32, key: TransBkey<'a, 't>) -> Result<(), BchError> {
+    fn node_update_key_at_pos(&'a self, btree: Btree, level: u32, key: TransBkey<'a, 't>) -> Result<(), BchError> {
         assert!(key.is::<BtreePtrs>(), "a node's key made one that isn't a btree pointer");
 
         let mut iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::empty());
@@ -38,7 +38,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// The pointer at @level of @btree, at @key's position, made @key and
     /// committed, its triggers not run: for a repair or an injection that does
     /// the accounting itself, or none.
-    pub fn btree_node_update_key_at_pos_raw(&self, btree: Btree, level: u32, key: TransBkey<'a, 't>)
+    pub fn btree_node_update_key_at_pos_raw(&'a self, btree: Btree, level: u32, key: TransBkey<'a, 't>)
         -> Result<(), BchError>
     {
         let mut node_iter = BtreeNodeIter::new(self, btree, key.k().p, 0, level - 1, BtreeIterFlags::INTENT);
@@ -51,7 +51,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// key updated in place. Whether it changed: a node not yet reachable keeps
     /// no reconcile state - completion computes it - so an edit of only that
     /// changes nothing.
-    pub fn btree_node_edit_key(&self, btree: Btree, level: u32, pos: Bpos,
+    pub fn btree_node_edit_key(&'a self, btree: Btree, level: u32, pos: Bpos,
                                f: impl FnOnce(&mut TransBkey<'a, 't>) -> Result<(), BchError>)
         -> Result<bool, BchError>
     {
@@ -68,7 +68,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// @node's key made @key - in its parent, or as the root, and in the node:
     /// @node is what @iter is at.
     pub(crate) fn btree_node_update_key<V: ?Sized + BkeyVal<State = Validated>>(
-        &self,
+        &'a self,
         iter:          &mut BtreeIter<'a>,
         node:          BtreeNodeRef,
         key:           TransBkey<'a, 't, V>,
@@ -79,7 +79,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// Whether the node's key changed.
-    fn node_update_key(&self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, key: TransBkey<'a, 't>,
+    fn node_update_key(&'a self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, key: TransBkey<'a, 't>,
                        flags: CommitOpts, skip_triggers: bool) -> Result<bool, BchError> {
         let trans = self.trans();
         {
@@ -99,7 +99,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         ret
     }
 
-    fn node_update_key_in(&self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, mut key: TransBkey<'a, 't>,
+    fn node_update_key_in(&'a self, iter: &mut BtreeIter<'a>, node: BtreeNodeRef, mut key: TransBkey<'a, 't>,
                           flags: CommitOpts, skip_triggers: bool) -> Result<bool, BchError> {
         let trans = self.trans();
         let fs = self.fs();
@@ -232,7 +232,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// The node @path holds at @level, its own copy of its key made @key,
     /// under its write lock: nofail.
-    pub(super) fn node_key_set(&self, paths: &mut Paths<'_>, path: PathIdx, level: Level, key: BkeySC<'_>) {
+    pub(super) fn node_key_set(&'a self, paths: &mut Paths<'_>, path: PathIdx, level: Level, key: BkeySC<'_>) {
         let trans = self.trans();
 
         trans.node_lock_write_nofail(paths, path, level);

@@ -83,7 +83,7 @@ impl Entries {
 
     /// Append an entry, @name after the header @hdr makes for its reclen, if
     /// it fits. Unlocks @t.
-    fn emit<H: Plain>(&mut self, t: &TransAttempt<'_, '_>, name: &[u8], hdr: impl FnOnce(u32) -> H)
+    fn emit<H: Plain>(&mut self, t: &TransAttempt<'_>, name: &[u8], hdr: impl FnOnce(u32) -> H)
         -> Result<bool, BchError>
     {
         let hdr_bytes = size_of::<H>();
@@ -163,7 +163,7 @@ pub fn get_damage(fs: &Fs, inum: SubvolInum, user: UserVstruct<IoctlGetDamage>)
 
 /// Whether @flags' filter keeps dirent @d, in @dir - whose snapshot is @view
 /// - pointing at @target.
-fn readdir_filter(t: &TransAttempt<'_, '_>, flags: ReaddirFlags, dir: SubvolInum, view: u32,
+fn readdir_filter(t: &TransAttempt<'_>, flags: ReaddirFlags, dir: SubvolInum, view: u32,
                   d: Dirent<'_>, target: SubvolInum) -> Result<bool, BchError> {
     let filter = flags - ReaddirFlags::RECURSIVE;
     if filter.is_empty() {
@@ -225,9 +225,9 @@ enum Emitted {
 
 impl<V> Recursive<V>
 where
-    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
+    V: FnMut(&TransAttempt<'_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
 {
-    fn emit(&mut self, t: &TransAttempt<'_, '_>, n: SubvolInum) -> Result<Emitted, BchError> {
+    fn emit(&mut self, t: &TransAttempt<'_>, n: SubvolInum) -> Result<Emitted, BchError> {
         self.path.reset();
         let Some(d_type) = (self.visible)(t, n, &mut self.path)? else {
             return Ok(Emitted::Skipped);
@@ -339,7 +339,7 @@ where
 pub fn readdir_flags<V>(fs: &Fs, dir: SubvolInum, is_dir: bool, visible: V,
                         user: UserArg<IoctlReaddirFlags>) -> Result<(), BchError>
 where
-    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
+    V: FnMut(&TransAttempt<'_>, SubvolInum, &mut Printbuf) -> Result<Option<DType>, BchError>,
 {
     let arg = user.read()?;
     let Some(flags) = arg.flags.known().filter(|_| arg.pad == 0 && arg.used == 0) else {
@@ -388,7 +388,7 @@ where
 pub fn subvolume_list<V>(fs: &Fs, parent: u32, mut visible: V,
                          user: UserArg<IoctlSubvolReaddir>) -> Result<(), BchError>
 where
-    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
+    V: FnMut(&TransAttempt<'_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
 {
     type Q = IoctlSubvolReaddir;
     let arg = user.read()?;
@@ -444,7 +444,7 @@ where
 pub fn subvolume_to_path<V>(fs: &Fs, mut visible: V, user: UserArg<IoctlSubvolToPath>)
     -> Result<(), BchError>
 where
-    V: FnMut(&TransAttempt<'_, '_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
+    V: FnMut(&TransAttempt<'_>, SubvolInum, &mut Printbuf) -> Result<bool, BchError>,
 {
     let arg = user.read()?;
     if arg.buf_size == 0 {
@@ -697,7 +697,7 @@ pub fn reflink_p_propagate_opts(fs: &Fs, inum: SubvolInum) -> Result<(), BchErro
 }
 
 /// Clear @k's poison flag, if it's poisoned: an update at @iter.
-fn unpoison_extent(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
+fn unpoison_extent(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(k) = k.arm::<PtrsMut>() else { return Ok(()) };
     let flags = k.extent_flags(fs);
@@ -714,7 +714,7 @@ fn unpoison_extent(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>
 }
 
 /// unpoison_extent() each indirect extent reflink_p @p maps.
-fn unpoison_reflink(t: &TransAttempt<'_, '_>, p: BkeySC<'_, ReflinkP>) -> Result<(), BchError> {
+fn unpoison_reflink(t: &TransAttempt<'_>, p: BkeySC<'_, ReflinkP>) -> Result<(), BchError> {
     let live = p.live();
     let mut iter = BtreeIter::new(t, Btree::reflink, bkey::pos(0, live.start), BtreeIterFlags::INTENT);
     iter.for_each_norestart(t, |iter, k| {

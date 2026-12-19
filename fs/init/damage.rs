@@ -94,7 +94,7 @@ impl BkeyOps for Damage {
 
 /// Whether inode @inum has damage recorded in @snapshot or an ancestor
 /// version - the version @snapshot sees.
-pub fn inode_has_damage(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
+pub fn inode_has_damage(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum, snapshot), BtreeIterFlags::NOPRESERVE);
     Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<Damage>()))
 }
@@ -102,7 +102,7 @@ pub fn inode_has_damage(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> R
 /// Inode @inum's damage as @snapshot sees it - its records and its ancestor
 /// versions', merged, sorted by id: damage recorded against an ancestor
 /// version happened to the data a descendant sees.
-pub fn accumulate(t: &TransAttempt<'_, '_>, inum: u64, mut snapshot: u32)
+pub fn accumulate(t: &TransAttempt<'_>, inum: u64, mut snapshot: u32)
     -> Result<Vec<SbErrorEntryCpu>, BchError>
 {
     let mut out: Vec<SbErrorEntryCpu> = Vec::new();
@@ -135,7 +135,7 @@ pub fn accumulate(t: &TransAttempt<'_, '_>, inum: u64, mut snapshot: u32)
 /// summary, debugfs's fsck_damaged_paths - the reporting surface until
 /// reports read the damage btree. In -n mode the update never commits while
 /// the report still has it: as it should.
-pub fn record(t: &TransAttempt<'_, '_>, pos: Bpos, err: SbErrorId) -> Result<(), BchError> {
+pub fn record(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId) -> Result<(), BchError> {
     let at = spos(0, if pos.inode != 0 { pos.inode } else { pos.offset }, pos.snapshot);
 
     fsck_damaged(t.fs(), pos, err);
@@ -178,18 +178,18 @@ pub fn record(t: &TransAttempt<'_, '_>, pos: Bpos, err: SbErrorId) -> Result<(),
 /// record(), for a key at @pos in @btree: damage is keyed by inode, and only
 /// an extents position names one - getting to an indirect extent's inodes
 /// would mean walking reflink pointers backwards.
-pub fn record_key(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos, err: SbErrorId)
+pub fn record_key(t: &TransAttempt<'_>, btree: Btree, pos: Bpos, err: SbErrorId)
     -> Result<(), BchError>
 {
     if btree == Btree::extents { record(t, pos, err) } else { Ok(()) }
 }
 
-fn inode_exists(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
+fn inode_exists(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, snapshot), BtreeIterFlags::ALL_SNAPSHOTS);
     Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<inode::Inodes>()))
 }
 
-pub(crate) fn inode_after_collapse(t: &TransAttempt<'_, '_>, inum: u64, dying: u32, live_child: u32)
+pub(crate) fn inode_after_collapse(t: &TransAttempt<'_>, inum: u64, dying: u32, live_child: u32)
     -> Result<bool, BchError>
 {
     let mut iter = BtreeIter::new(t, Btree::inodes, spos(0, inum, live_child), BtreeIterFlags::ALL_SNAPSHOTS);
@@ -206,7 +206,7 @@ pub(crate) fn inode_after_collapse(t: &TransAttempt<'_, '_>, inum: u64, dying: u
 /// record_key(), for damage found after the fact, when the file may be gone
 /// too - a journal rewind can take its creation with it: a damage key for an
 /// inode that doesn't exist would only be check_damage's to delete.
-pub fn record_key_if_inode(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos,
+pub fn record_key_if_inode(t: &TransAttempt<'_>, btree: Btree, pos: Bpos,
                            err: SbErrorId) -> Result<(), BchError> {
     if btree != Btree::extents || !inode_exists(t, pos.inode, pos.snapshot)? {
         return Ok(());
@@ -217,7 +217,7 @@ pub fn record_key_if_inode(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos,
 /// Data lost or corrupted outside fsck_err()'s reporting - a device's
 /// removal dropping the last replica, a read error: @err counted in the
 /// superblock, and record_key().
-pub fn record_data_loss(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos,
+pub fn record_data_loss(t: &TransAttempt<'_>, btree: Btree, pos: Bpos,
                         err: SbErrorId) -> Result<(), BchError> {
     t.fs().sb_error_count(err);
     record_key(t, btree, pos, err)
@@ -228,7 +228,7 @@ pub fn record_data_loss(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos,
 /// transaction. Damage at ancestor versions is theirs, reaped when they are,
 /// or merged down by snapshot deletion. Most inodes have none, so nothing's
 /// queued for a key that isn't there.
-pub fn delete(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<(), BchError> {
+pub fn delete(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<(), BchError> {
 
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum, snapshot), BtreeIterFlags::ALL_SNAPSHOTS);
     let ty = iter.peek_slot(t)?.map(|k| k.k.key_type());
@@ -242,7 +242,7 @@ pub fn delete(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<(), 
 /// so a real one when no older version needs the record and a whiteout when
 /// one does - snapshots keep their view, and the whiteout hides inherited
 /// damage from this view and its descendants. A clean file's is nothing.
-pub fn clear(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<(), BchError> {
+pub fn clear(t: &TransAttempt<'_>, inum: SubvolInum) -> Result<(), BchError> {
     let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
 
     let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum.inum, snapshot), BtreeIterFlags::INTENT);
@@ -260,7 +260,7 @@ pub fn clear(t: &TransAttempt<'_, '_>, inum: SubvolInum) -> Result<(), BchError>
 /// past a key's most are dropped, the lowest ids kept, as record() skips
 /// new ones once full.
 pub fn keys_merge<'a, 't>(
-    t:   &TransAttempt<'a, 't>,
+    t:   &'a TransAttempt<'t>,
     pos: Bpos,
     a:   BkeySC<'_>,
     b:   BkeySC<'_>,

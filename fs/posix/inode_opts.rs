@@ -294,7 +294,7 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
 ///
 /// @s caches them across a scan in key order: the filesystem's, and every
 /// snapshot version of the inode it's on.
-pub fn get_io_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>, k: BkeySC<'_>)
+pub fn get_io_opts(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>, k: BkeySC<'_>)
     -> Result<IoOpts, BchError>
 {
     enum Mode { Metadata, Reflink, User }
@@ -423,7 +423,7 @@ struct Claimed {
  * A snapshot with no inode key isn't seen, deliberately: it reads @ancestor,
  * so it should follow the change.
  */
-fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_snapshot: u32)
+fn claimed_off_path(t: &TransAttempt<'_>, inum: u64, ancestor: u32, origin_snapshot: u32)
     -> Result<Claimed, BchError>
 {
     let fs = t.fs();
@@ -460,7 +460,7 @@ fn claimed_off_path(t: &TransAttempt<'_, '_>, inum: u64, ancestor: u32, origin_s
  * elects a replacement. Not damage, just no tiebreak - hence ENOENT is false,
  * not an error.
  */
-fn snapshot_is_master_subvol(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<bool, BchError> {
+fn snapshot_is_master_subvol(t: &TransAttempt<'_>, snapshot: u32) -> Result<bool, BchError> {
     let Some(st) = snapshot::tree_lookup(t, t.fs().snapshots.tree(snapshot)).found()? else { return Ok(false) };
 
     let master_subvol = st.master_subvol.get();
@@ -508,7 +508,7 @@ fn merge_into_ancestor(
 }
 
 /// The inode at @iter's position, if there's one.
-fn peek_inode<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>)
+fn peek_inode<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>)
     -> Result<Option<BkeySC<'k, inode::Inodes>>, BchError>
 {
     Ok(iter.peek_slot(t)?.expect("a slot always has a key").arm::<inode::Inodes>())
@@ -524,7 +524,7 @@ fn peek_inode<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>)
  * is then the same code as the rule.
  */
 fn propagate_one(
-    t:               &TransAttempt<'_, '_>,
+    t:               &TransAttempt<'_>,
     inum:            u64,
     origin_snapshot: u32,
     ancestor:        u32,
@@ -591,7 +591,7 @@ impl crate::btree::bkey::BkeyOps for LoggedOpInodeOptPropagate {
 
 /// A reconcile scan of @inum's data, for options it may have that its data
 /// doesn't.
-fn needs_scan(t: &TransAttempt<'_, '_>, inum: u64) -> Result<(), BchError> {
+fn needs_scan(t: &TransAttempt<'_>, inum: u64) -> Result<(), BchError> {
     t.request_scan(ReconcileScan::Inum(inum))
 }
 
@@ -634,7 +634,7 @@ pub fn resume_propagate(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), 
  * propagate_finish() only if it was armed.
  */
 fn propagate_start(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     inum:     u64,
     snapshot: u32,
     op:       &mut BkeyI<LoggedOpInodeOptPropagate>,
@@ -675,7 +675,7 @@ impl InodeOptChange {
     /// propagate.
     pub fn record(
         &mut self,
-        t:        &TransAttempt<'_, '_>,
+        t:        &TransAttempt<'_>,
         old:      &ExtentReconcile,
         inode:    &InodeUnpacked,
         snapshot: u32,
@@ -721,7 +721,7 @@ impl InodeOptChange {
 ///
 /// No logged op - fsck reruns from the start anyway, and a begin in its climb
 /// would invalidate check_inodes()'s iterator.
-pub fn check_propagated(t: &TransAttempt<'_, '_>, inode: &InodeUnpacked) -> Result<(), BchError> {
+pub fn check_propagated(t: &TransAttempt<'_>, inode: &InodeUnpacked) -> Result<(), BchError> {
     if !inode.flag(InodeFlags::has_inode_opts) {
         return Ok(());
     }

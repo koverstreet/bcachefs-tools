@@ -54,7 +54,7 @@ impl SnapshotsSeen {
 
     /// Whether a key in @ancestor is visible in its descendant @id: not
     /// overwritten by a key this list has seen.
-    pub fn key_visible(&self, t: &TransAttempt<'_, '_>, id: u32, ancestor: u32) -> bool {
+    pub fn key_visible(&self, t: &TransAttempt<'_>, id: u32, ancestor: u32) -> bool {
         debug_assert!(id <= ancestor);
 
         if id == ancestor {
@@ -70,7 +70,7 @@ impl SnapshotsSeen {
 
     /// Whether a key in @src points at something visible as a key in @dst, in
     /// some snapshot. The @src keys must be walked in key order, recorded here.
-    pub fn ref_visible(&self, t: &TransAttempt<'_, '_>, src: u32, dst: u32) -> bool {
+    pub fn ref_visible(&self, t: &TransAttempt<'_>, src: u32, dst: u32) -> bool {
         if dst <= src {
             self.key_visible(t, dst, src)
         } else {
@@ -80,7 +80,7 @@ impl SnapshotsSeen {
 
     /// The snapshots that have overwritten the key at @pos in @btree, as if a walk
     /// had seen them: for a key checked out of walk order.
-    pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
+    pub fn overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
         -> Result<Self, BchError>
     {
         Ok(SnapshotsSeen { pos, ids: snapshot::overwrites(t, btree, pos)? })
@@ -110,7 +110,7 @@ impl SnapshotsSeen {
 /// Whether a key in @src and one in @dst are both visible in some snapshot:
 /// one an ancestor of the other, not overwritten in between.
 pub fn ref_visible2(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     src:      u32,
     src_seen: &SnapshotsSeen,
     dst:      u32,
@@ -193,7 +193,7 @@ impl InodeWalker {
     /// the cache is invalidated, so the retry reads the btree.
     pub fn walk<'w, 't>(
         &'w mut self,
-        t:    &TransAttempt<'_, 't>,
+        t:    &TransAttempt<'t>,
         iter: &BtreeIter<'t>,
         k:    BkeySC<'_>,
     ) -> Result<Option<Walked<'w>>, BchError> {
@@ -217,7 +217,7 @@ impl InodeWalker {
     /// The index of the version @k resolves to, if any.
     fn walk_and_check<'t>(
         &mut self,
-        t:    &TransAttempt<'_, 't>,
+        t:    &TransAttempt<'t>,
         iter: &BtreeIter<'t>,
         k:    BkeySC<'_>,
     ) -> Result<Option<usize>, BchError> {
@@ -239,7 +239,7 @@ impl InodeWalker {
 
     /// Load every version of inode @inum, whiteouts included, in snapshot ID
     /// order.
-    fn get_inodes_all_snapshots(&mut self, t: &TransAttempt<'_, '_>, inum: u64)
+    fn get_inodes_all_snapshots(&mut self, t: &TransAttempt<'_>, inum: u64)
         -> Result<(), BchError>
     {
         let fs = t.fs();
@@ -268,7 +268,7 @@ impl InodeWalker {
     /// should be @k's own, a key's inode being updated with it; if it's an
     /// ancestor's, the inode (or whiteout) is copied into @k's snapshot,
     /// committed, and a restart returned.
-    fn lookup_inode_for_snapshot(&mut self, t: &TransAttempt<'_, '_>, k: BkeySC<'_>)
+    fn lookup_inode_for_snapshot(&mut self, t: &TransAttempt<'_>, k: BkeySC<'_>)
         -> Result<Option<usize>, BchError>
     {
         let fs = t.fs();
@@ -316,7 +316,7 @@ impl InodeWalker {
     /// say it has.
     fn check_key_has_inode<'t>(
         &mut self,
-        t:    &TransAttempt<'_, 't>,
+        t:    &TransAttempt<'t>,
         iter: &BtreeIter<'t>,
         i:    Option<usize>,
         k:    BkeySC<'_>,
@@ -481,7 +481,7 @@ impl InodeWalker {
     /// overwritten by a version in a descendant @s has seen.
     pub fn visible_mut<'a>(
         &'a mut self,
-        t:        &'a TransAttempt<'_, '_>,
+        t:        &'a TransAttempt<'_>,
         s:        &'a SnapshotsSeen,
         snapshot: u32,
     ) -> impl Iterator<Item = &'a mut WalkerEntry> {
@@ -496,7 +496,7 @@ impl InodeWalker {
     /// versions.
     pub fn get_visible(
         &mut self,
-        t:     &TransAttempt<'_, '_>,
+        t:     &TransAttempt<'_>,
         s:     &SnapshotsSeen,
         inum:  u64,
     ) -> Result<(), BchError> {
@@ -591,7 +591,7 @@ impl Default for InodeWalker {
 /// with the key they were handed, and a deleted dirent would be rehashed back
 /// in. With an empty disk reservation: an extents update needs one, and a
 /// deletion charges nothing.
-fn delete_stray_key<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
+fn delete_stray_key<'t>(t: &TransAttempt<'t>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
     let res = DiskReservation::new(t.fs());
     t.delete_at(iter, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
     t.commit(Some(&res), CommitFlags::NO_ENOSPC)?;
@@ -600,7 +600,7 @@ fn delete_stray_key<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeIter<'t>) -> Resul
 
 /// Where @inum's last extent, as @snapshot sees it, ends, in bytes: the
 /// i_size its data needs.
-fn extents_end(t: &TransAttempt<'_, '_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
+fn extents_end(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<u64, BchError> {
     let mut iter = BtreeIter::new(t, Btree::extents,
                                   spos(inum, u64::MAX, snapshot), BtreeIterFlags::empty());
     Ok(iter.peek_prev_min(t, pos(inum, 0))?.map_or(0, |k| k.k.p.offset << 9))
@@ -618,7 +618,7 @@ fn d_type_mode(d_type: DType) -> Option<umode_t> {
 /// commit. Xattrs don't say what the inode was: @d_type, from a dirent that
 /// names it, does if there is one; a regular file if not.
 pub fn reconstruct_inode(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     btree:    Btree,
     snapshot: u32,
     inum:     u64,
@@ -661,7 +661,7 @@ pub fn reconstruct_inode(
 /// subvolume key sets its subvol backref, which the snapshot key's validate
 /// rejects on a node with children.
 pub fn reconstruct_subvol_root(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     snapshot: u32,
     subvol:   u32,
     inum:     Option<u64>,
@@ -687,7 +687,7 @@ pub fn reconstruct_subvol_root(
 /// A new, empty root directory for subvolume @subvol at @snapshot, when no
 /// inode names it: what's left of its contents is reattached under it, in
 /// lost+found, by check_directory_structure.
-pub fn subvol_root_create(t: &TransAttempt<'_, '_>, snapshot: u32, subvol: u32) -> Result<u64, BchError> {
+pub fn subvol_root_create(t: &TransAttempt<'_>, snapshot: u32, subvol: u32) -> Result<u64, BchError> {
     let fs = t.fs();
 
     let mut root = inode::init(fs, inode::Owner::ROOT, S_IFDIR | umode_t(0o700), dev_t::NONE, None);
@@ -704,7 +704,7 @@ pub fn subvol_root_create(t: &TransAttempt<'_, '_>, snapshot: u32, subvol: u32) 
 
 /// The first inode, in any snapshot, that @pred accepts, as (subvolume, inum):
 /// a subvolume's root names it.
-fn find_root(t: &TransAttempt<'_, '_>, mut pred: impl FnMut(u32, &InodeUnpacked) -> bool)
+fn find_root(t: &TransAttempt<'_>, mut pred: impl FnMut(u32, &InodeUnpacked) -> bool)
     -> Result<Option<(u32, u64)>, BchError>
 {
     let fs = t.fs();
@@ -721,19 +721,19 @@ fn find_root(t: &TransAttempt<'_, '_>, mut pred: impl FnMut(u32, &InodeUnpacked)
 /// subvolume key is what went missing, the inode naming it is still there, and
 /// a second root would orphan the real contents. Nor can it wait for a later
 /// pass: a subvolume key with inode == 0 is rejected (subvol_inode_bad).
-pub fn subvol_root_named(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Option<u64>, BchError> {
+pub fn subvol_root_named(t: &TransAttempt<'_>, subvol: u32) -> Result<Option<u64>, BchError> {
     Ok(find_root(t, |_, u| u.bi_subvol == subvol)?.map(|(_, inum)| inum))
 }
 
 /// The subvolume leaf @snapshot was made for, by its root: the inode there
 /// naming a subvolume - a new subvolume or snapshot writes its root's version
 /// at its own leaf - as (subvolume, inum).
-pub fn subvol_root_at(t: &TransAttempt<'_, '_>, snapshot: u32) -> Result<Option<(u32, u64)>, BchError> {
+pub fn subvol_root_at(t: &TransAttempt<'_>, snapshot: u32) -> Result<Option<(u32, u64)>, BchError> {
     find_root(t, |s, u| s == snapshot && u.bi_subvol != 0)
 }
 
 /// Where root inode @root, at @snapshot, says its subvolume is mounted.
-fn root_fs_path_parent(t: &TransAttempt<'_, '_>, snapshot: u32, root: u64) -> Result<u32, BchError> {
+fn root_fs_path_parent(t: &TransAttempt<'_>, snapshot: u32, root: u64) -> Result<u32, BchError> {
     Ok(inode::find_by_inum_snapshot(t, root, snapshot, BtreeIterFlags::empty()).found()?
         .map_or(0, |u| u.bi_parent_subvol))
 }
@@ -743,7 +743,7 @@ fn root_fs_path_parent(t: &TransAttempt<'_, '_>, snapshot: u32, root: u64) -> Re
 /// Where it's mounted, and whether it's a snapshot, as reconstruct_subvol()
 /// has them.
 pub fn repoint_subvol(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     snapshot: u32,
     subvol:   u32,
     root:     u64,
@@ -772,7 +772,7 @@ pub fn repoint_subvol(
 /// root's to say; it's a snapshot unless it's its tree's master - the tree
 /// can still name it, its own key the one lost.
 pub fn reconstruct_subvol(
-    t:        &TransAttempt<'_, '_>,
+    t:        &TransAttempt<'_>,
     snapshot: u32,
     subvol:   u32,
     root:     u64,
@@ -832,7 +832,7 @@ const COUNT_INODE_KEYS_MAX: u32 = 100;
 /// @inode_pos's snapshot sees them - up to COUNT_INODE_KEYS_MAX - printing
 /// the first ten to @out.
 fn count_inode_keys(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     inode_pos: Bpos,
     btree:     Btree,
     mut out:   Option<&mut Printbuf>,
@@ -865,7 +865,7 @@ fn count_inode_keys(
 /// with the ancestor's other descendants, and the repair goes in @snapshot
 /// instead, as a version of its own. Written in place, it would change what
 /// every other view of the ancestor sees.
-pub fn own_version(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, snapshot: u32) {
+pub fn own_version(t: &TransAttempt<'_>, inode: &mut InodeUnpacked, snapshot: u32) {
     if inode.bi_snapshot != snapshot && snapshot::is_ancestor(t, snapshot, inode.bi_snapshot) {
         inode.bi_snapshot = snapshot;
     }
@@ -875,7 +875,7 @@ pub fn own_version(t: &TransAttempt<'_, '_>, inode: &mut InodeUnpacked, snapshot
 /// position: point what it names back at it - a subvolume's root inode, or
 /// the versions of an inode visible from it, by @s.
 pub fn fsck_update_backpointers(
-    t:   &TransAttempt<'_, '_>,
+    t:   &TransAttempt<'_>,
     s:   &mut SnapshotsSeen,
     new: &BkeyI,
 ) -> Result<(), BchError> {

@@ -90,7 +90,7 @@ pub(super) fn move_keys_from_inc_to_flushing(wb: &FsBtreeWriteBuffer, inc: &mut 
 }
 
 #[inline(never)]
-fn flush_one_slowpath<'a>(t: &TransAttempt<'a, 'a>, iter: &BtreeIter<'a>, wb: &mut BtreeWriteBufferedKey)
+fn flush_one_slowpath<'a>(t: &'a TransAttempt<'a>, iter: &BtreeIter<'a>, wb: &mut BtreeWriteBufferedKey)
     -> Result<(), BchError>
 {
     let trans = t.trans();
@@ -111,7 +111,7 @@ fn flush_one_slowpath<'a>(t: &TransAttempt<'a, 'a>, iter: &BtreeIter<'a>, wb: &m
 
 #[inline(always)]
 fn flush_one<'a>(
-    t:                      &TransAttempt<'a, 'a>,
+    t:                      &'a TransAttempt<'a>,
     wbb:                    &FsBtreeWriteBuffer,
     iter:                   &mut BtreeIter<'a>,
     wb:                     &mut BtreeWriteBufferedKey,
@@ -199,7 +199,7 @@ fn flush_one<'a>(
  * before the current transaction. If we were to journal this key again and
  * crash, recovery would process updates in the wrong order.
  */
-fn btree_write_buffered_insert(t: &TransAttempt<'_, '_>, btree: Btree, wb: &mut BtreeWriteBufferedKey)
+fn btree_write_buffered_insert(t: &TransAttempt<'_>, btree: Btree, wb: &mut BtreeWriteBufferedKey)
     -> Result<(), BchError>
 {
     let mut iter = BtreeIter::new(t, btree, wb.k.k.start_pos(), BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
@@ -238,9 +238,9 @@ fn flush_sorted_range(
     let mut write_locked = false;
     let mut ret = Ok(());
 
-    let mut t = trans.begin_flush(FlushKey(()));
+    let (_scope, t) = trans.begin_flush(FlushKey(()));
 
-    let mut iter = BtreeIter::new(&t, btree, POS_MIN, BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
+    let mut iter = BtreeIter::new(t, btree, POS_MIN, BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
 
     let range = shard.range();
     for i in range.clone() {
@@ -285,10 +285,10 @@ fn flush_sorted_range(
                 break fs.throw(Errcode::journal_reclaim_would_deadlock);
             }
 
-            let r = flush_one(&t, wb, &mut iter, k, &mut write_locked,
+            let r = flush_one(t, wb, &mut iter, k, &mut write_locked,
                               &mut accounting_accumulated, cnt);
             if !write_locked {
-                t = t.next();
+                t.next();
             }
             match r {
                 Err(e) if e.is_restart() => continue,

@@ -36,7 +36,7 @@ struct CheckInodes {
 }
 
 /// The dirent @u names must exist and name @u back. Whether @u changed.
-fn check_inode_dirent_inode(t: &TransAttempt<'_, '_>, u: &mut InodeUnpacked) -> Result<bool, BchError> {
+fn check_inode_dirent_inode(t: &TransAttempt<'_>, u: &mut InodeUnpacked) -> Result<bool, BchError> {
     let fs = t.fs();
     let pos = spos(0, u.bi_inum, u.bi_snapshot);
 
@@ -87,13 +87,13 @@ fn check_inode_dirent_inode(t: &TransAttempt<'_, '_>, u: &mut InodeUnpacked) -> 
 }
 
 /// Whether the inode at @pos is on the deleted_inodes list.
-fn on_deleted_list(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<bool, BchError> {
+fn on_deleted_list(t: &TransAttempt<'_>, pos: Bpos) -> Result<bool, BchError> {
     let mut iter = BtreeIter::new(t, Btree::deleted_inodes, pos, BtreeIterFlags::empty());
     Ok(iter.peek_slot(t)?.is_some_and(|k| k.is::<Set>()))
 }
 
 /// What the has_*_acl flags record.
-fn has_xattr_type(t: &TransAttempt<'_, '_>, u: &InodeUnpacked, ty: XattrType)
+fn has_xattr_type(t: &TransAttempt<'_>, u: &InodeUnpacked, ty: XattrType)
     -> Result<bool, BchError>
 {
     let hash = str_hash::hash_info_init(t.fs(), u)?;
@@ -132,7 +132,7 @@ impl fmt::Display for MaybeSnapshot<'_> {
 /// went missing is reconstructed by check_snapshots(), from the leaf snapshot
 /// that still names it.
 fn check_inode_subvol(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     pos:   Bpos,
     u:     &mut InodeUnpacked,
 ) -> Result<bool, BchError> {
@@ -198,7 +198,7 @@ fn check_inode_subvol(
 /// damage: clear the flag, so check_unreachable_inodes() reattaches it. Whether
 /// @u changed.
 fn check_unlinked_dir(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     pos:   Bpos,
     u:     &mut InodeUnpacked,
 ) -> Result<bool, BchError> {
@@ -234,7 +234,7 @@ fn rdev_in_user_encoding(u: &InodeUnpacked) -> Option<dev_t> {
 }
 
 fn write_if_changed(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     u:       &mut InodeUnpacked,
     changed: bool,
 ) -> Result<(), BchError> {
@@ -250,7 +250,7 @@ fn write_if_changed(
 /// is checked against its snapshot root, the oldest version it descends from.
 /// Whether @u, at a leaf if @leaf, changed.
 fn check_inode_versions(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     u:    &mut InodeUnpacked,
     leaf: bool,
     st:   &mut CheckInodes,
@@ -296,7 +296,7 @@ fn check_inode_versions(
 }
 
 fn check_inode<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
     st:   &mut CheckInodes,

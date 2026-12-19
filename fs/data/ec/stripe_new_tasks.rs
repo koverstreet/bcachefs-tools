@@ -299,7 +299,7 @@ fn stripe_has_removing_dev(fs: &Fs, v: &Stripe<Validated>) -> bool {
     v.block_ptrs().iter().any(|p| fs.dev_rcu(p.dev().into(), &rcu).is_some_and(|ca| ca.removing()))
 }
 
-fn stripe_key_update(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Stripe<Validated>>) -> Result<(), BchError> {
+fn stripe_key_update(t: &TransAttempt<'_>, k: BkeySC<'_, Stripe<Validated>>) -> Result<(), BchError> {
     let fs = t.fs();
     let mut new = t.bkey_make_mut_noupdate(k)?;
 

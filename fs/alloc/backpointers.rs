@@ -271,7 +271,7 @@ pub fn extent_ptr_to_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>, d: &De
 
 /// check_extents_to_backpointers repairs this: schedule it, if it isn't going to run.
 #[cold]
-fn backpointer_mod_err(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, new_bp: &BkeyI<Backpointer>,
+fn backpointer_mod_err(t: &TransAttempt<'_>, orig_k: BkeySC<'_>, new_bp: &BkeyI<Backpointer>,
                        found_bp: BkeySC<'_>, insert: bool) -> Result<(), BchError> {
     let fs = t.fs();
     let pass = RecoveryPass::check_extents_to_backpointers;
@@ -298,7 +298,7 @@ fn backpointer_mod_err(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, new_bp: &Bk
     passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::empty())
 }
 
-fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>,
+fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_>, orig_k: BkeySC<'_>,
                                         bp: &mut BkeyI<Backpointer>, insert: bool)
     -> Result<(), BchError>
 {
@@ -325,7 +325,7 @@ fn bucket_backpointer_mod_nowritebuffer(t: &TransAttempt<'_, '_>, orig_k: BkeySC
 }
 
 /// Also its reconcile phys btree entry. Deleting turns @bp into a deletion.
-pub fn bucket_backpointer_mod(t: &TransAttempt<'_, '_>, orig_k: BkeySC<'_>, bp: &mut BkeyI<Backpointer>,
+pub fn bucket_backpointer_mod(t: &TransAttempt<'_>, orig_k: BkeySC<'_>, bp: &mut BkeyI<Backpointer>,
                               insert: bool) -> Result<(), BchError> {
     let phys = bp.v.reconcile_phys();
     if phys != ReconcileWorkId::none {
@@ -357,7 +357,7 @@ fn extent_matches_bp(fs: &Fs, btree: Btree, level: u32, k: BkeySC<'_>,
 }
 
 /// Commits.
-pub(super) fn backpointer_del(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos) -> Result<(), BchError> {
+pub(super) fn backpointer_del(t: &TransAttempt<'_>, btree: Btree, pos: Bpos) -> Result<(), BchError> {
     if !debug_params::backpointers_no_use_write_buffer() {
         t.bit_mod_buffered(btree, pos, false)?;
     } else {
@@ -366,7 +366,7 @@ pub(super) fn backpointer_del(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     t.commit(None, CommitFlags::NO_ENOSPC)
 }
 
-pub(super) fn backpointers_maybe_flush(t: &TransAttempt<'_, '_>, visiting_k: BkeySC<'_>,
+pub(super) fn backpointers_maybe_flush(t: &TransAttempt<'_>, visiting_k: BkeySC<'_>,
                             mut last_flushed: WbFlush<'_>) -> Result<(), BchError> {
     if debug_params::backpointers_no_use_write_buffer() {
         return Ok(());
@@ -375,7 +375,7 @@ pub(super) fn backpointers_maybe_flush(t: &TransAttempt<'_, '_>, visiting_k: Bke
 }
 
 /// Reported, and on repair deleted - a commit, and with @last_flushed another.
-fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>,
+fn backpointer_target_not_found(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                                 target: BkeySC<'_>, last_flushed: Option<WbFlush<'_>>)
     -> Result<(), BchError>
 {
@@ -427,7 +427,7 @@ fn backpointer_target_not_found(t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpoi
 }
 
 /// None if it isn't there, which is reported.
-fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mut BtreeIter<'t>,
+fn get_node<'t>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointer>, iter: &mut BtreeIter<'t>,
                 last_flushed: Option<WbFlush<'_>>) -> Result<Option<BtreeNodeRef>, BchError>
 {
     let fs = t.fs();
@@ -467,7 +467,7 @@ fn get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>, iter: &mu
 /// None if it isn't there, which is reported, or is a node not yet reachable.
 /// @last_flushed None for a lookup inside a repair of the caller's: one that
 /// neither flushes the write buffer nor commits.
-pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>,
+pub(super) fn get_key<'i, 't>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                    iter: &'i mut BtreeIter<'t>, flags: BtreeIterFlags,
                    last_flushed: Option<WbFlush<'_>>)
     -> Result<Option<BkeySC<'i>>, BchError>
@@ -508,7 +508,7 @@ pub(super) fn get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpo
 /// What @bp points to, and @iter, there - at its level, or for a btree node
 /// pointer at the node below: None if there's nothing, reported, and the
 /// backpointer maybe deleted, committing.
-pub fn backpointer_get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>,
+pub fn backpointer_get_key<'i, 't>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                                    iter: &'i mut BtreeIter<'t>, flags: BtreeIterFlags,
                                    last_flushed: WbFlush<'_>)
     -> Result<Option<(&'i BtreeIter<'t>, BkeySC<'i>)>, BchError>
@@ -518,7 +518,7 @@ pub fn backpointer_get_key<'i, 't>(t: &'i TransAttempt<'t, '_>, bp: BkeySC<'_, B
     Ok(k.map(|k| (&*iter, k)))
 }
 
-pub(crate) fn backpointer_get_node<'t>(t: &TransAttempt<'t, '_>, bp: BkeySC<'_, Backpointer>,
+pub(crate) fn backpointer_get_node<'t>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                                 iter: &mut BtreeIter<'t>, last_flushed: WbFlush<'_>)
     -> Result<Option<BtreeNodeRef>, BchError>
 {
@@ -647,7 +647,7 @@ impl BpExtents {
         }
     }
 
-    fn short(&self, t: &TransAttempt<'_, '_>, sums: &BpSums) -> Result<bool, BchError> {
+    fn short(&self, t: &TransAttempt<'_>, sums: &BpSums) -> Result<bool, BchError> {
         match self.owner {
             BpOwner::Bucket { pos, .. } => {
                 let mut iter = BtreeIter::new(t, Btree::alloc, pos, BtreeIterFlags::empty());
@@ -695,9 +695,9 @@ impl BpExtents {
 
     /// @f on backpointer @bp_k and what it points to, looked up with @flags,
     /// counted into @sums if it's there; @skip for one not walked.
-    fn bp_extent<'k, 't, R>(&self, t: &'k TransAttempt<'_, 't>, bp_k: BkeySC<'k>, sums: &mut BpSums,
+    fn bp_extent<'k, 't, R>(&self, t: &'k TransAttempt<'t>, bp_k: BkeySC<'k>, sums: &mut BpSums,
                             flags: BtreeIterFlags, mut last_flushed: WbFlush<'_>, skip: R,
-                            f: impl for<'a, 'j, 'e> FnOnce(&'j TransAttempt<'a, 't>, BkeySC<'j, Backpointer>,
+                            f: impl for<'a, 'j, 'e> FnOnce(&'a TransAttempt<'t>, BkeySC<'j, Backpointer>,
                                                           Extent<'e, 'a>) -> Result<R, BchError>)
         -> Result<R, BchError>
     {
@@ -748,7 +748,7 @@ impl BpExtents {
     pub fn for_each<'t, F>(&self, trans: &'t BtreeTrans<'t>, flags: BtreeIterFlags,
                            mut last_flushed: WbFlush<'_>, mut f: F) -> Result<BpCoverage, BchError>
     where
-        F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
+        F: for<'a, 'k, 'e> FnMut(&'a TransAttempt<'t>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
                -> Result<ControlFlow<()>, BchError>,
     {
         self.checked(trans, |sums| {
@@ -766,7 +766,7 @@ impl BpExtents {
                                   mut last_flushed: WbFlush<'_>, res: Option<&DiskReserved>,
                                   opts: CommitOpts, mut f: F) -> Result<(), BchError>
     where
-        F: for<'a, 'k, 'e> FnMut(&'k TransAttempt<'a, 't>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
+        F: for<'a, 'k, 'e> FnMut(&'a TransAttempt<'t>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
                -> Result<(), BchError>,
     {
         let fs = trans.fs();
@@ -806,7 +806,7 @@ pub struct BpScanIter<'p> {
 impl BpScanIter<'_> {
     /// The next backpointer, or None past @end: in the caller's attempt @t,
     /// which a refill ends - see BpScanIter.
-    fn peek(&mut self, t: &TransAttempt<'_, '_>, end: Bpos, last_flushed: &WbFlush<'_>)
+    fn peek(&mut self, t: &TransAttempt<'_>, end: Bpos, last_flushed: &WbFlush<'_>)
         -> Result<Option<BkeySC<'_, Backpointer>>, BchError>
     {
         if self.nr_flushes != last_flushed.nr_flushes() {
@@ -892,7 +892,7 @@ impl<'p> BpScanIter<'p> {
     pub fn for_each<F>(&mut self, trans: &BtreeTrans<'_>, end: Bpos,
                        mut last_flushed: WbFlush<'_>, mut f: F) -> Result<(), BchError>
     where
-        F: for<'a> FnMut(&TransAttempt<'a, '_>, BkeySC<'_, Backpointer>, WbFlush<'_>)
+        F: for<'a> FnMut(&'a TransAttempt<'_>, BkeySC<'_, Backpointer>, WbFlush<'_>)
             -> Result<(), BchError>,
     {
         while trans.lockrestart_do(|t| {

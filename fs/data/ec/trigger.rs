@@ -77,7 +77,7 @@ nest! {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     pub fn bucket_nr_stripes(&self, bucket: Bpos) -> Result<u32, BchError> {
         let b = bucket_to_u64(bucket);
         let mut nr = 0;
@@ -143,7 +143,7 @@ fn refresh_can_widen(fs: &Fs, new: &mut BkeyS<'_>) {
 
 /// Keyed by how many data blocks are empty, so added and taken away as two
 /// mods, not one delta.
-fn stripe_frag_acct(t: &TransAttempt<'_, '_>, s: Option<StripeK<'_>>, gc: bool, sign: i64) -> Result<(), BchError> {
+fn stripe_frag_acct(t: &TransAttempt<'_>, s: Option<StripeK<'_>>, gc: bool, sign: i64) -> Result<(), BchError> {
     let Some(s) = s else { return Ok(()) };
     let sectors = i64::from(s.v().sectors.get());
     let nr_data = s.data_blocks().count() as i64;
@@ -156,7 +156,7 @@ fn stripe_frag_acct(t: &TransAttempt<'_, '_>, s: Option<StripeK<'_>>, gc: bool, 
 
 /// Summed by device first, so an unchanged block nets to zero and the common
 /// case is one mod, not one per block.
-fn dev_stripe_frag_acct(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>, gc: bool)
+fn dev_stripe_frag_acct(t: &TransAttempt<'_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>, gc: bool)
     -> Result<(), BchError>
 {
     type Deltas = ArrayVec<(u8, accounting::DevStripeFragCounters<i64>), { 2 * BKEY_PTRS_MAX as usize }>;
@@ -209,7 +209,7 @@ fn stripe_refcount_saturated(fs: &Fs, bucket: Bpos, stripe: u64, overflow: bool)
 /// A parity block's sectors are the stripe's; a data block's are its
 /// extents', which their triggers count.
 #[allow(clippy::too_many_arguments)]
-fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, i: u32, deleting: bool,
+fn mark_stripe_bucket_alloc(t: &TransAttempt<'_>, ca: &Dev, s: StripeK<'_>, i: u32, deleting: bool,
                             bucket: Bpos, a: &mut AllocV4, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
     let v = s.v();
@@ -271,7 +271,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_, '_>, ca: &Dev, s: StripeK<'_>, 
     Ok(())
 }
 
-fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting: bool, flags: UpdateTriggerFlags)
+fn mark_stripe_bucket(t: &TransAttempt<'_>, s: StripeK<'_>, i: u32, deleting: bool, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -303,7 +303,7 @@ fn mark_stripe_bucket(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, deleting
     Ok(())
 }
 
-fn mark_stripe_bp(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, insert: bool) -> Result<(), BchError> {
+fn mark_stripe_bp(t: &TransAttempt<'_>, s: StripeK<'_>, i: u32, insert: bool) -> Result<(), BchError> {
     let fs = t.fs();
     let d = s.ptrs_decoded(fs).nth(i as usize).expect("a block of the stripe's");
     if u32::from(d.p.ptr.dev()) == MEMBER_INVALID {
@@ -316,7 +316,7 @@ fn mark_stripe_bp(t: &TransAttempt<'_, '_>, s: StripeK<'_>, i: u32, insert: bool
 
 /// A change in needs_reconcile moves the backpointers too: they carry the
 /// reconcile phys bits.
-fn mark_stripe_buckets(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>,
+fn mark_stripe_buckets(t: &TransAttempt<'_>, old: Option<StripeK<'_>>, new: Option<StripeK<'_>>,
                        flags: UpdateTriggerFlags) -> Result<(), BchError> {
     fn block<'a>(s: Option<StripeK<'a>>, i: u32) -> Option<&'a ExtentPtr> {
         s.and_then(|s| s.v().block_ptrs().get(i as usize))
@@ -352,7 +352,7 @@ fn mark_stripe_buckets(t: &TransAttempt<'_, '_>, old: Option<StripeK<'_>>, new: 
     Ok(())
 }
 
-fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     use UpdateTriggerFlags as F;
     let fs = t.fs();
     let flags = op.flags;
@@ -481,7 +481,7 @@ fn trigger(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 pub(super) static STRIPE: Trigger = Trigger(trigger);
 
 /// While gc's running: allocated before the commit whose trigger fills it in.
-pub fn ec_stripe_mem_alloc(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>) -> Result<(), BchError> {
+pub fn ec_stripe_mem_alloc(t: &TransAttempt<'_>, iter: &BtreeIter<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let idx = iter.pos().offset;
 

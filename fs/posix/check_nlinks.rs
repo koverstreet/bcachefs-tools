@@ -57,7 +57,7 @@ fn add_nlink(fs: &Fs, t: &mut Vec<Nlink>, inum: u64, snapshot: u32) -> Result<()
 }
 
 fn inc_link(
-    t:           &TransAttempt<'_, '_>,
+    t:           &TransAttempt<'_>,
     s:           &mut SnapshotsSeen,
     links:       &mut [Nlink],
     range_start: u64,
@@ -154,7 +154,7 @@ fn check_nlinks_walk_dirents(
 }
 
 fn check_nlinks_update_inode(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     k:         BkeySC<'_>,
     links:     &[Nlink],
     idx:       &mut usize,

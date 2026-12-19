@@ -162,7 +162,7 @@ fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
     }
 }
 
-fn write_update_key(t: &TransAttempt<'_, '_>, key: &NodeKey, failed: &IoFailures, b: &BtreeNode)
+fn write_update_key(t: &TransAttempt<'_>, key: &NodeKey, failed: &IoFailures, b: &BtreeNode)
     -> Result<(), BchError>
 {
     let fs = t.fs();

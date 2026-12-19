@@ -66,7 +66,7 @@ use crate::format::{Bpos, Btree, DataType, DataTypes, Backpointer, CsumType};
 /// What to move: of @k, in @btree, with @io_opts, the move's options filled
 /// in, and whether to. In the walk's attempt, so it can look things up - an
 /// error, or a restart, is the walk's.
-pub type Pred<'p> = dyn FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &IoOpts,
+pub type Pred<'p> = dyn FnMut(&TransAttempt<'_>, Btree, BkeySC<'_>, &IoOpts,
                               &mut DataUpdateOpts) -> Result<bool, BchError> + 'p;
 
 // ── Moving a key ─────────────────────────────────────────────────────────
@@ -104,7 +104,7 @@ impl<'a> Moving<'a> {
     /// extent puts what's bad to @found.
     pub fn move_extent(
         &self,
-        t:         &TransAttempt<'_, '_>,
+        t:         &TransAttempt<'_>,
         bucket:    Option<&BucketMoves>,
         opts:      &IoOpts,
         data_opts: &DataUpdateOpts,
@@ -144,7 +144,7 @@ impl<'a> Moving<'a> {
         }
     }
 
-    fn move_btree_node(&self, t: &TransAttempt<'_, '_>, opts: &IoOpts, data_opts: &DataUpdateOpts,
+    fn move_btree_node(&self, t: &TransAttempt<'_>, opts: &IoOpts, data_opts: &DataUpdateOpts,
                        iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
         use crate::alloc::foreground::Watermark as wm;
         let fs = t.fs();
@@ -189,7 +189,7 @@ impl Mover<'_, '_, '_> {
     /// @k moved, if it's data the predicate picks: its io options - cached
     /// across a walk in key order by @s - and reconcile options, committed
     /// first.
-    fn move_key(&mut self, t: &TransAttempt<'_, '_>, mut s: Option<&mut PerSnapshotIoOpts>,
+    fn move_key(&mut self, t: &TransAttempt<'_>, mut s: Option<&mut PerSnapshotIoOpts>,
                 iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
         if !k.is::<PtrsMut>() {
             return Ok(());
@@ -226,7 +226,7 @@ impl Moving<'_> {
     /// returning once the moves are issued.
     pub fn move_data_btree(&self, btree: Btree, levels: Range<u32>, start: Bpos, end: Bpos,
                            name: &str,
-                           mut pred: impl FnMut(&TransAttempt<'_, '_>, Btree, BkeySC<'_>, &IoOpts,
+                           mut pred: impl FnMut(&TransAttempt<'_>, Btree, BkeySC<'_>, &IoOpts,
                                                 &mut DataUpdateOpts) -> Result<bool, BchError>)
         -> Result<(), BchError>
     {
@@ -296,7 +296,7 @@ impl PhysWalker<'_, '_, '_> {
     /// frame isn't needed while the walk ratelimits, running the moves' index
     /// updates.
     #[inline(never)]
-    fn bp(&mut self, t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
+    fn bp(&mut self, t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>, ext: Extent<'_, '_>)
         -> Result<(), BchError>
     {
         let fs = t.fs();
@@ -359,7 +359,7 @@ impl PhysWalker<'_, '_, '_> {
 
 /// The evacuates' predicate: the pointers @kill picks moved, to the
 /// background target.
-pub(crate) fn evacuate_ptrs(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, io_opts: &IoOpts,
+pub(crate) fn evacuate_ptrs(t: &TransAttempt<'_>, k: BkeySC<'_>, io_opts: &IoOpts,
                             data_opts: &mut DataUpdateOpts, mut kill: impl FnMut(&ExtentPtrDecoded) -> bool)
     -> Result<bool, BchError>
 {

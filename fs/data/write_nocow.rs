@@ -52,7 +52,7 @@ fn extent_is_writeable(fs: &Fs, op: &WriteArgs, k: BkeySC<'_>) -> bool {
     replicas >= op.opts.data_replicas.into()
 }
 
-fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'_, 't>, iter: &BtreeIter<'t>, op: &WriteArgs,
+fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'t>, iter: &BtreeIter<'t>, op: &WriteArgs,
                                          orig: &BkeyI, k: BkeySC<'_>)
     -> Result<(), BchError>
 {
@@ -135,7 +135,7 @@ fn bkey_get_dev_iorefs(fs: &Fs, k: BkeySC<'_, Ptrs>) -> Option<IoRefs<DevWriteRe
     k.ptrs(fs).map(|ptr| fs.dev_get_ioref::<DevWriteRefKind>(ptr.dev().into())).collect()
 }
 
-fn inode_get_i_size(t: &TransAttempt<'_, '_>, inode_pos: crate::format::Bpos) -> Result<u64, BchError> {
+fn inode_get_i_size(t: &TransAttempt<'_>, inode_pos: crate::format::Bpos) -> Result<u64, BchError> {
     let mut iter = BtreeIter::new(t, Btree::inodes, inode_pos, BtreeIterFlags::CACHED);
     let Some(k) = iter.peek_slot(t)?.expect("a slot").arm::<inode::Inodes>() else {
         return Err(t.fs().err(Errcode::ENOENT_inode));
@@ -159,7 +159,7 @@ enum NocowEnd {
 /// place, as far as it can be, in @t: each extent submitted to @io, its
 /// buckets locked till its end. Once @st's convert_unwritten is set, each
 /// extent's key also goes on @keys, to convert from unwritten.
-fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_, '_>, op: &WriteArgs, st: &mut WriteState,
+fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut WriteState,
                                   keys: &mut WriteKeys, io: &InFlight<'s>, data: &mut BioRange<'a>)
     -> Result<NocowEnd, BchError>
 {

@@ -268,7 +268,7 @@ fn journal_rewind_fsck(fs: &Fs) -> Result<(), BchError> {
 
 /* journal replay: */
 
-fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: &JournalKey)
+fn journal_replay_accounting_key(t: &TransAttempt<'_>, jk: &JournalKeys, k: &JournalKey)
     -> Result<(), BchError>
 {
     let bk = jk.key(k);
@@ -297,7 +297,7 @@ fn journal_replay_accounting_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, k: 
     t.update(iter.iter(), new, UpdateTriggerFlags::NORUN)
 }
 
-fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) -> Result<(), BchError> {
+fn journal_replay_key(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize) -> Result<(), BchError> {
     let k = &jk.keys()[idx];
     let mut iter_flags = BtreeIterFlags::INTENT | BtreeIterFlags::NOT_EXTENTS;
     let mut update_flags = UpdateTriggerFlags::NORUN;
@@ -349,7 +349,7 @@ fn journal_replay_key(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize) ->
 
 #[cold]
 #[inline(never)]
-fn journal_replay_key_no_node(t: &TransAttempt<'_, '_>, jk: &JournalKeys, idx: usize,
+fn journal_replay_key_no_node(t: &TransAttempt<'_>, jk: &JournalKeys, idx: usize,
                               iter_flags: BtreeIterFlags) -> Result<(), BchError>
 {
     let fs = t.fs();

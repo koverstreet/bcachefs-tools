@@ -59,7 +59,7 @@ fn dirent_points_to_inode(
 }
 
 fn remove_backpointer(
-    t:     &TransAttempt<'_, '_>,
+    t:     &TransAttempt<'_>,
     inode: &mut InodeUnpacked,
 ) -> Result<(), BchError> {
     if !inode.has_backpointer() {
@@ -81,7 +81,7 @@ fn remove_backpointer(
 }
 
 /// @root: the subvolume and its root inode.
-fn reattach_subvol(t: &TransAttempt<'_, '_>, root: SubvolInum) -> Result<(), BchError> {
+fn reattach_subvol(t: &TransAttempt<'_>, root: SubvolInum) -> Result<(), BchError> {
     let fs = t.fs();
 
     let mut r = inode::find_by_inum_trans(t, root, here!());
@@ -97,7 +97,7 @@ fn reattach_subvol(t: &TransAttempt<'_, '_>, root: SubvolInum) -> Result<(), Bch
                      message!("reattaching inode {}", inode.bi_inum))
 }
 
-fn check_subvol_path(t: &TransAttempt<'_, '_>, k: BkeySC<'_>) -> Result<(), BchError> {
+fn check_subvol_path(t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
 
     let Some(start_sv) = subvolume::val(k) else {
@@ -183,7 +183,7 @@ fn check_subvolume_structure(fs: &Fs) -> Result<(), BchError> {
 }
 
 fn bi_depth_renumber_one(
-    t:         &TransAttempt<'_, '_>,
+    t:         &TransAttempt<'_>,
     inum:      u64,
     snapshot:  u32,
     new_depth: u32,
@@ -208,7 +208,7 @@ fn bi_depth_renumber_one(
 }
 
 fn bi_depth_renumber(
-    t:                &TransAttempt<'_, '_>,
+    t:                &TransAttempt<'_>,
     path:             &[u64],
     snapshot:         u32,
     new_bi_depth:     u32,
@@ -222,7 +222,7 @@ fn bi_depth_renumber(
     })
 }
 
-fn check_path_loop(t: &TransAttempt<'_, '_>, inode_k: BkeySC<'_, Inodes>) -> Result<(), BchError> {
+fn check_path_loop(t: &TransAttempt<'_>, inode_k: BkeySC<'_, Inodes>) -> Result<(), BchError> {
     let fs = t.fs();
     let mut path: Vec<u64> = Vec::new();
     let mut snapshot = inode_k.k.p.snapshot;

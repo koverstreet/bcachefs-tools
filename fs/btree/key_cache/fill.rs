@@ -28,7 +28,7 @@ impl BtreeTrans<'_> {
     /// of @key_u64s. Cold, as C's unlikely().
     #[cold]
     #[inline(never)]
-    fn key_cache_key_grow(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, ck_path: PathIdx,
+    fn key_cache_key_grow(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, ck_path: PathIdx,
                           ck: &mut LockedEntry<'_>, key_u64s: usize) -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -54,7 +54,7 @@ impl BtreeTrans<'_> {
     /// its allocations and table insert would sit in btree_key_cache_fill()'s
     /// frame under the peek, which can read a node.
     #[inline(never)]
-    fn btree_key_cache_create(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx,
+    fn btree_key_cache_create(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx,
                               ck_path: PathIdx, k: BkeySC<'_>) -> Result<bool, BchError>
     {
         let fs = self.fs();
@@ -126,7 +126,7 @@ impl BtreeTrans<'_> {
     /// allocation that calls.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn btree_key_cache_insert(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, path: PathIdx, ck_path: PathIdx,
+    fn btree_key_cache_insert(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, ck_path: PathIdx,
                               ck: &mut LockedEntry<'_>, k: BkeySC<'_>, key_u64s: usize) -> Result<bool, BchError>
     {
         let fs = self.fs();
@@ -169,7 +169,7 @@ impl BtreeTrans<'_> {
 
     /// Whether the path has its entry: false if another fill raced it in.
     #[inline(never)]
-    fn btree_key_cache_fill(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, ck_path: PathIdx,
+    fn btree_key_cache_fill(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, ck_path: PathIdx,
                             flags: BtreeIterFlags) -> Result<bool, BchError>
     {
         /* traverse unlocked it, or ended in a restart: the new entry's hold is ck's till it's set */
@@ -256,7 +256,7 @@ impl BtreeTrans<'_> {
         }
     }
 
-    pub(crate) fn btree_path_traverse_cached(&self, t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, idx: PathIdx,
+    pub(crate) fn btree_path_traverse_cached(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
                                              flags: BtreeIterFlags) -> Result<(), BchError>
     {
         ebug_assert!(paths[idx].level() == Some(Level::LEAF));

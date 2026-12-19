@@ -140,7 +140,7 @@ fn count_key_fail(fs: &Fs, op: &WriteArgs, u: &DataUpdateIndex, new: BkeySC<'_>,
 /// iterators and decoded pointers aren't needed in the frame the update's
 /// commit runs under.
 #[inline(never)]
-fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex, old: BkeySC<'_, Ptrs>,
+fn merge_ptrs<'t>(t: &TransAttempt<'t>, op: &WriteArgs, u: &DataUpdateIndex, old: BkeySC<'_, Ptrs>,
                   k: BkeySC<'_>, front: BkeySC<'_>, new: &mut TransBkey<'_, 't>, insert: &mut TransBkey<'_, 't>,
                   next_pos: Bpos)
     -> Result<ControlFlow<Bpos, IoOpts>, BchError>
@@ -268,7 +268,7 @@ fn merge_ptrs<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, u: &DataUpdateIndex,
 
 /// The update of @k, the slot at @iter, by the front of @keys; where the walk
 /// goes on from.
-fn index_update_key<'t>(t: &TransAttempt<'_, 't>, op: &WriteArgs, res: &DiskReservation<WriteRef>,
+fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservation<WriteRef>,
                         keys: &WriteKeys, u: &DataUpdateIndex, iter: &BtreeIter<'t>, k: BkeySC<'_>)
     -> Result<Bpos, BchError>
 {
@@ -428,7 +428,7 @@ pub(crate) fn index_update(trans: &BtreeTrans<'_>, op: &WriteArgs, res: &DiskRes
 fn for_each_old_slot<'t, F>(trans: &'t TransGuard<'t>, u: &DataUpdateIndex, res: Option<&DiskReserved>,
                             mut f: F) -> Result<(), BchError>
 where
-    F: for<'a, 'k> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,
+    F: for<'a, 'k> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,
 {
     let old = BkeySC::from(u.k.as_ref());
     let mut iter = BtreeIter::new(trans, u.btree_id, old.k.start_pos(), BtreeIterFlags::SLOTS | BtreeIterFlags::INTENT);
@@ -491,7 +491,7 @@ pub(crate) fn index_update_nowrite(trans: &TransGuard<'_>, u: &DataUpdate) -> Re
 /// rewritten or deleted while the update was in flight: whether it was.
 fn update_extent_do<F>(u: &DataUpdate, mut f: F) -> Result<bool, BchError>
 where
-    F: for<'a, 'k, 't> FnMut(&'k TransAttempt<'a, 't>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,
+    F: for<'a, 'k, 't> FnMut(&'a TransAttempt<'t>, &'k BtreeIter<'t>, BkeySC<'k>) -> Result<(), BchError>,
 {
     let fs = u.fs();
     let trans = crate::btree_trans!(fs);

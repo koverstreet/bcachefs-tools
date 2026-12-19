@@ -691,11 +691,11 @@ impl Fs {
     }
 }
 
-impl<'a, 't> TransAttempt<'a, 't> {
+impl<'a, 't> TransAttempt<'t> {
     /// alloc_to_v4(), as a key in transaction memory to edit and update
     /// with - not queued as an update. A v4 is grown to all of today's
     /// struct, or kept as long as it was if that's longer.
-    pub fn alloc_to_v4_mut(&self, k: BkeySC<'_>) -> Result<TransBkey<'a, 't, AllocV4>, BchError> {
+    pub fn alloc_to_v4_mut(&'a self, k: BkeySC<'_>) -> Result<TransBkey<'a, 't, AllocV4>, BchError> {
         if let Some(a) = k.arm::<AllocV4>() {
             let mut a = self.bkey_make_mut_noupdate(a)?;
             // Widened to all of today's struct: say so, for a kernel that
@@ -714,7 +714,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// The alloc key of bucket @pos for @edit, then queued as its update - the
     /// update already queued, if there is one, edited in place.
     pub fn start_alloc_update<R>(
-        &self,
+        &'a self,
         pos:   Bpos,
         flags: UpdateTriggerFlags,
         edit:  impl FnOnce(&mut TransBkey<'a, 't, AllocV4>) -> Result<R, BchError>,
@@ -1097,7 +1097,7 @@ fn bucket_gens_init(fs: &Fs) -> Result<(), BchError> {
     // the key being filled, and its position
     let mut g: Option<(Bpos, BucketGens)> = None;
 
-    fn insert(t: &TransAttempt<'_, '_>, (p, gens): (Bpos, BucketGens)) -> Result<(), BchError> {
+    fn insert(t: &TransAttempt<'_>, (p, gens): (Bpos, BucketGens)) -> Result<(), BchError> {
         let mut k = t.bkey_alloc_typed::<BucketGens>()?;
         k.k_mut().p = p;
         *k.v_mut() = gens;
@@ -1246,7 +1246,7 @@ fn transition_text(fs: &Fs, what: core::fmt::Arguments<'_>, old: BkeySC<'_>, new
 /// A free bucket's entry in the freespace btree, for alloc key @alloc_k - @a,
 /// as a v4 - set, or cleared: reported, and left, if it's already as @set
 /// says. Not free, it has none.
-pub(crate) fn bucket_do_freespace_index(t: &TransAttempt<'_, '_>, ca: &Dev, alloc_k: BkeySC<'_>,
+pub(crate) fn bucket_do_freespace_index(t: &TransAttempt<'_>, ca: &Dev, alloc_k: BkeySC<'_>,
                                         a: &AllocV4, set: bool) -> Result<(), BchError> {
     if a.data_type() != DataType::free {
         return Ok(());
@@ -1266,7 +1266,7 @@ pub(crate) fn bucket_do_freespace_index(t: &TransAttempt<'_, '_>, ca: &Dev, allo
 /// Bucket @bucket's need_discard entry, through the write buffer: from the
 /// atomic phase, as its position - the journal seq the bucket went empty at
 /// - is the commit's.
-fn bucket_do_discard_index(t: &TransAttempt<'_, '_>, bucket: Bpos, a: &AllocV4, set: bool)
+fn bucket_do_discard_index(t: &TransAttempt<'_>, bucket: Bpos, a: &AllocV4, set: bool)
     -> Result<(), BchError>
 {
     if a.data_type() != DataType::need_discard {
@@ -1276,7 +1276,7 @@ fn bucket_do_discard_index(t: &TransAttempt<'_, '_>, bucket: Bpos, a: &AllocV4, 
 }
 
 /// Bucket @bucket's generation in the bucket_gens btree, made @generation.
-fn bucket_gen_update(t: &TransAttempt<'_, '_>, bucket: Bpos, generation: u8) -> Result<(), BchError> {
+fn bucket_gen_update(t: &TransAttempt<'_>, bucket: Bpos, generation: u8) -> Result<(), BchError> {
     let pos = BucketGensPos::new(bucket);
     let mut iter = BtreeIter::new(t, Btree::bucket_gens, pos.key, BtreeIterFlags::INTENT);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
@@ -1293,12 +1293,12 @@ fn bucket_gen_update(t: &TransAttempt<'_, '_>, bucket: Bpos, generation: u8) -> 
     t.update(&iter, g, UpdateTriggerFlags::empty())
 }
 
-fn dev_data_type_accounting_mod(t: &TransAttempt<'_, '_>, ca: &Dev, data_type: DataType,
+fn dev_data_type_accounting_mod(t: &TransAttempt<'_>, ca: &Dev, data_type: DataType,
                                 d: accounting::DevDataTypeCounters<i64>, gc: bool) -> Result<(), BchError> {
     accounting::add(t, accounting::DevDataType { dev: ca.dev_idx, data_type: data_type.into() }, d, gc)
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Device @ca's bucket counts and sectors, for a bucket going from @old
     /// to @new.
     pub fn alloc_key_to_dev_counters(&self, ca: &Dev, old: &AllocV4, new: &AllocV4,
@@ -1345,7 +1345,7 @@ fn inval_bucket_key(fs: &Fs, k: BkeySC<'_>) -> Result<(), BchError> {
 /// stale, which fsck doesn't otherwise catch till the stripe's read (GH
 /// #960): name the transaction that let it happen.
 #[cold]
-fn alloc_check_no_stripe_refs(t: &TransAttempt<'_, '_>, old: BkeySC<'_>, new: BkeySC<'_>) -> Result<(), BchError> {
+fn alloc_check_no_stripe_refs(t: &TransAttempt<'_>, old: BkeySC<'_>, new: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let b = bucket_to_u64(new.k.p);
     let mut iter = BtreeIter::new(t, Btree::bucket_to_stripe, pos(b, 0), BtreeIterFlags::empty());
@@ -1360,7 +1360,7 @@ fn alloc_check_no_stripe_refs(t: &TransAttempt<'_, '_>, old: BkeySC<'_>, new: Bk
 }
 
 /// The alloc key going in, @op.new, edited in place - see the file comment.
-fn trigger_alloc(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     use UpdateTriggerFlags as F;
     let fs = t.fs();
     let flags = op.flags;
@@ -1623,7 +1623,7 @@ pub(crate) fn dev_remove_alloc(fs: &Fs, ca: &Dev) -> Result<(), BchError> {
 
 /// @bucket's io_time for @rw, made now: a read of its cached data, so its
 /// place in the read lru is as recently used.
-fn bucket_io_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos, rw: usize) -> Result<(), BchError> {
+fn bucket_io_time_reset(t: &TransAttempt<'_>, bucket: Bpos, rw: usize) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::alloc, bucket, BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
     let mut a = t.alloc_to_v4_mut(k)?;
@@ -1641,7 +1641,7 @@ fn bucket_io_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos, rw: usize) -> Re
 /// From the read path, partway through its attempt; a restart is the read's.
 // Out of line: inlined, its btree update is in the read's frame
 #[inline(never)]
-pub(crate) fn bucket_read_time_reset(t: &TransAttempt<'_, '_>, bucket: Bpos) -> Result<(), BchError> {
+pub(crate) fn bucket_read_time_reset(t: &TransAttempt<'_>, bucket: Bpos) -> Result<(), BchError> {
     t.relock()?;
     bucket_io_time_reset(t, bucket, READ)
 }

@@ -776,12 +776,12 @@ impl fmt::Display for SnapshotAccounting {
     }
 }
 
-pub fn is_ancestor(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32) -> bool {
+pub fn is_ancestor(t: &TransAttempt<'_>, id: u32, ancestor: u32) -> bool {
     debug_assert!(id != 0 && ancestor != 0);
     id == ancestor || is_ancestor_table(t, id, ancestor)
 }
 
-fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> bool {
+fn is_ancestor_table(t: &TransAttempt<'_>, orig_id: u32, ancestor: u32) -> bool {
     let fs = t.fs();
     let bitmap = IS_ANCESTOR_BITMAP;
 
@@ -812,7 +812,7 @@ fn is_ancestor_table(t: &TransAttempt<'_, '_>, orig_id: u32, ancestor: u32) -> b
 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 #[cold]
-fn is_ancestor_debug(t: &TransAttempt<'_, '_>, id: u32, ancestor: u32, fastpath: bool) {
+fn is_ancestor_debug(t: &TransAttempt<'_>, id: u32, ancestor: u32, fastpath: bool) {
     let fs = t.fs();
     let slowpath = fs.snapshots.is_ancestor_by_parents(id, ancestor);
     if fastpath == slowpath {
@@ -1067,7 +1067,7 @@ impl BkeyOps for Snapshot {
     const TRIGGER: Option<&'static Trigger> = Some(&SNAPSHOT);
 }
 
-fn trigger(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
         passes::clear_btree_clean(t.fs(), Btree::snapshots);
     }
@@ -1094,7 +1094,7 @@ impl BkeyOps for SnapshotTree {
     }
 }
 
-pub fn tree_lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<SnapshotTree, BchError> {
+pub fn tree_lookup(t: &TransAttempt<'_>, id: u32) -> Result<SnapshotTree, BchError> {
     t.bkey_get_val::<SnapshotTree>(Btree::snapshot_trees, pos(0, id as u64),
                                    BtreeIterFlags::empty())
         .map_err(|e| if e.matches(Errno::ENOENT) {
@@ -1104,7 +1104,7 @@ pub fn tree_lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<SnapshotTree, Bc
         })
 }
 
-pub fn tree_create<'a, 't, R>(t: &TransAttempt<'a, 't>,
+pub fn tree_create<'a, 't, R>(t: &'a TransAttempt<'t>,
                               fill: impl FnOnce(&mut TransBkey<'a, 't, SnapshotTree>) -> Result<R, BchError>)
     -> Result<R, BchError>
 {
@@ -1122,7 +1122,7 @@ pub fn tree_create<'a, 't, R>(t: &TransAttempt<'a, 't>,
 }
 
 fn create_snapids(
-    t:           &TransAttempt<'_, '_>,
+    t:           &TransAttempt<'_>,
     parent:      u32,
     tree:        u32,
     new_snapids: &mut [u32],
@@ -1167,7 +1167,7 @@ fn create_snapids(
 }
 
 fn node_create_children(
-    t:           &TransAttempt<'_, '_>,
+    t:           &TransAttempt<'_>,
     parent:      u32,
     new_snapids: &mut [u32],
     subvols:     &[u32],
@@ -1200,7 +1200,7 @@ fn node_create_children(
     })
 }
 
-fn node_create_tree(t: &TransAttempt<'_, '_>, new_snapids: &mut [u32], subvols: &[u32])
+fn node_create_tree(t: &TransAttempt<'_>, new_snapids: &mut [u32], subvols: &[u32])
     -> Result<(), BchError>
 {
     tree_create(t, |n_tree| {
@@ -1213,7 +1213,7 @@ fn node_create_tree(t: &TransAttempt<'_, '_>, new_snapids: &mut [u32], subvols: 
     })
 }
 
-pub fn node_create(t: &TransAttempt<'_, '_>, parent: u32, new_snapids: &mut [u32], subvols: &[u32])
+pub fn node_create(t: &TransAttempt<'_>, parent: u32, new_snapids: &mut [u32], subvols: &[u32])
     -> Result<(), BchError>
 {
     if new_snapids.len() != subvols.len() {
@@ -1270,30 +1270,30 @@ pub(crate) fn snapshots_read(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(snapshots_read => snapshots_read);
 
-pub fn lookup(t: &TransAttempt<'_, '_>, id: u32) -> Result<Snapshot, BchError> {
+pub fn lookup(t: &TransAttempt<'_>, id: u32) -> Result<Snapshot, BchError> {
     t.bkey_get_val::<Snapshot>(Btree::snapshots, pos(0, id as u64),
                                BtreeIterFlags::empty())
 }
 
-pub fn lookup_key(t: &TransAttempt<'_, '_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
+pub fn lookup_key(t: &TransAttempt<'_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
     t.bkey_get_key::<Snapshot>(Btree::snapshots, pos(0, id as u64),
                                BtreeIterFlags::empty())
 }
 
-pub(crate) fn lookup_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<Option<BkeyI<Snapshot>>, BchError> {
+pub(crate) fn lookup_node(t: &TransAttempt<'_>, id: u32) -> Result<Option<BkeyI<Snapshot>>, BchError> {
     lookup_key(t, id).found()
 }
 
-fn missing_node(t: &TransAttempt<'_, '_>, id: u32) -> BchError {
+fn missing_node(t: &TransAttempt<'_>, id: u32) -> BchError {
     fs_inconsistent!(t.fs(), "missing snapshot {id}");
     t.fs().err(Errcode::ENOENT_snapshot)
 }
 
-pub(crate) fn get_node(t: &TransAttempt<'_, '_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
+pub(crate) fn get_node(t: &TransAttempt<'_>, id: u32) -> Result<BkeyI<Snapshot>, BchError> {
     lookup_node(t, id)?.ok_or_else(|| missing_node(t, id))
 }
 
-pub(crate) fn edit_node_opt<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
+pub(crate) fn edit_node_opt<'a, 't, R>(t: &'a TransAttempt<'t>, id: u32,
                                        edit: impl FnOnce(&mut TransBkey<'a, 't, Snapshot>) -> Result<R, BchError>)
     -> Result<Option<R>, BchError>
 {
@@ -1303,7 +1303,7 @@ pub(crate) fn edit_node_opt<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
     t.edit_update(&iter, k, UpdateTriggerFlags::empty(), edit).map(Some)
 }
 
-pub(crate) fn edit_node<'a, 't, R>(t: &TransAttempt<'a, 't>, id: u32,
+pub(crate) fn edit_node<'a, 't, R>(t: &'a TransAttempt<'t>, id: u32,
                                    edit: impl FnOnce(&mut TransBkey<'a, 't, Snapshot>) -> Result<R, BchError>)
     -> Result<R, BchError>
 {
@@ -1318,7 +1318,7 @@ pub(crate) fn add_nodup(ids: &mut Vec<u32>, id: u32) -> Result<(), BchError> {
 }
 
 pub fn check_key_has_snapshot<'a>(
-    t:    &TransAttempt<'a, '_>,
+    t:    &'a TransAttempt<'_>,
     iter: &BtreeIter<'a>,
     k:    BkeySC<'_>,
 ) -> Result<bool, BchError> {
@@ -1328,7 +1328,7 @@ pub fn check_key_has_snapshot<'a>(
     check_snapshots::check_key_has_snapshot(t, Some(iter), k)
 }
 
-pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
+pub fn overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
     -> Result<Vec<u32>, BchError>
 {
     let mut ids = Vec::new();
@@ -1350,7 +1350,7 @@ pub fn overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
     Ok(ids)
 }
 
-pub fn has_overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
+pub fn has_overwrites(t: &TransAttempt<'_>, btree: Btree, pos: Bpos)
     -> Result<bool, BchError>
 {
     let Some(below) = pos.snapshot.checked_sub(1) else { return Ok(false) };
@@ -1367,7 +1367,7 @@ pub fn has_overwrites(t: &TransAttempt<'_, '_>, btree: Btree, pos: Bpos)
 }
 
 #[cold]
-fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_, '_>, id: u32) -> Result<(), BchError> {
+fn node_to_text(out: &mut Printbuf, t: &TransAttempt<'_>, id: u32) -> Result<(), BchError> {
     let _ = write!(out, "{id} \t");
 
     match lookup(t, id) {

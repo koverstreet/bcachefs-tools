@@ -323,7 +323,7 @@ impl BkeyOps for Accounting {
     }
 }
 
-pub(crate) fn mod_normal(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
+pub(crate) fn mod_normal(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
     let p = pos.to_bpos();
 
     let accounting = &t.trans().accounting;
@@ -350,13 +350,13 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &
     Ok(())
 }
 
-fn mod_gc(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
+fn mod_gc(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
     let fs = t.fs();
     let a = Delta { p: pos.to_bpos(), d };
     accounting_mem::mem_add(fs, a, true, &mut fs.mark_lock().read()).map(|_| ())
 }
 
-pub fn add<A: KeyType>(t: &TransAttempt<'_, '_>, arm: A, d: A::Delta, gc: bool) -> Result<(), BchError> {
+pub fn add<A: KeyType>(t: &TransAttempt<'_>, arm: A, d: A::Delta, gc: bool) -> Result<(), BchError> {
     d.with_slice(|d| add_at(t, &DiskAccountingPos::from_arm(arm), d, gc))
 }
 
@@ -368,7 +368,7 @@ pub(crate) fn read_locked<A: KeyType>(fs: &Fs, mark: &impl MarkHeld, arm: A) -> 
     A::Read::from_slice(&mem_read_locked(fs, mark, &DiskAccountingPos::from_arm(arm)).map(|v| Wrapping(v as i64)))
 }
 
-pub fn add_at(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[i64], gc: bool)
+pub fn add_at(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[i64], gc: bool)
     -> Result<(), BchError>
 {
     let ty = pos.type_().0 as usize;
@@ -379,7 +379,7 @@ pub fn add_at(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[i64], gc: 
     if gc { mod_gc(t, pos, d) } else { mod_normal(t, pos, d) }
 }
 
-pub fn mod_dev_cached_sectors(t: &TransAttempt<'_, '_>, dev: u32, sectors: i64, gc: bool)
+pub fn mod_dev_cached_sectors(t: &TransAttempt<'_>, dev: u32, sectors: i64, gc: bool)
     -> Result<(), BchError>
 {
     add_at(t, &replicas_acct(DataType::cached, 1, &[dev as u8]), &[sectors], gc)

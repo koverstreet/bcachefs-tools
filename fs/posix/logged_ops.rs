@@ -99,7 +99,7 @@ impl Fs {
     }
 }
 
-fn resume_logged_op(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, early: bool) -> Result<(), BchError> {
+fn resume_logged_op(t: &TransAttempt<'_>, k: BkeySC<'_>, early: bool) -> Result<(), BchError> {
     let fs = t.fs();
 
     /* Started this mount, and live: see note_unfinished() */
@@ -140,7 +140,7 @@ fn resume_logged_op(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, early: bool) -> Res
 /// Walk the ops - the keys at LOGGED_OPS_INUM_logged_ops - with @f.
 fn for_each_logged_op<F>(fs: &Fs, mut f: F) -> Result<(), BchError>
 where
-    F: FnMut(&TransAttempt<'_, '_>, BkeySC<'_>) -> Result<(), BchError>,
+    F: FnMut(&TransAttempt<'_>, BkeySC<'_>) -> Result<(), BchError>,
 {
     let trans = crate::btree_trans!(fs);
     let mut iter = BtreeIter::new(&trans, Btree::logged_ops, pos(INUM, 0), BtreeIterFlags::PREFETCH);
@@ -174,7 +174,7 @@ crate::recovery_pass!(resume_logged_ops => |fs| resume_logged_ops(fs, false));
 /// Queue @k as a new op in the transaction, in the first empty slot - where
 /// @k's position is set to. The update is a copy in transaction memory, so
 /// @k needn't outlive the call.
-pub fn start(t: &TransAttempt<'_, '_>, k: &mut BkeyI) -> Result<(), BchError> {
+pub fn start(t: &TransAttempt<'_>, k: &mut BkeyI) -> Result<(), BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
     t.bkey_get_empty_slot(&mut iter, Btree::logged_ops, POS_MIN, pos(INUM, u64::MAX))?;
 
@@ -200,7 +200,7 @@ pub fn inject_fail(fs: &Fs, ty: BkeyType) -> Result<(), BchError> {
 
 /// Every op with a cursor advances it through here, so it's the one place to
 /// interrupt one: the op is then left at a cursor the real code produced.
-pub fn update(t: &TransAttempt<'_, '_>, op: &BkeyI) -> Result<(), BchError> {
+pub fn update(t: &TransAttempt<'_>, op: &BkeyI) -> Result<(), BchError> {
     inject_fail(t.fs(), op.k.key_type())?;
 
     t.insert_with(Btree::logged_ops, t.bkey_copy(op)?, BtreeIterFlags::CACHED,

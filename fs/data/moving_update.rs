@@ -149,7 +149,7 @@ impl UpdateBody<MovingRef> for Move {
 /// context's own thread, which can wait on what's in flight; a task on its run
 /// queue can't.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn move_extent(moving: &MovingShared, mover: Option<&Moving<'_>>, t: &TransAttempt<'_, '_>,
+pub(crate) fn move_extent(moving: &MovingShared, mover: Option<&Moving<'_>>, t: &TransAttempt<'_>,
                           bucket: Option<&BucketMoves>, iter: &BtreeIter<'_>, k: BkeySC<'_>,
                           io_opts: &IoOpts, data_opts: &DataUpdateOpts, found: Option<BadRef>)
     -> Result<(), BchError>

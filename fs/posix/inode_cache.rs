@@ -124,7 +124,7 @@ impl InodeCache {
     /// @inum's, if it's in: referenced. One being freed is waited for - up to
     /// ten seconds, then looked up again - unlocking @t, if there's one: a
     /// restart, then.
-    pub fn find(&self, t: Option<&TransAttempt<'_, '_>>, inum: SubvolInum)
+    pub fn find(&self, t: Option<&TransAttempt<'_>>, inum: SubvolInum)
         -> Result<Option<InodeRef>, BchError>
     {
         loop {
@@ -159,7 +159,7 @@ impl InodeCache {
 
     /// @inode in - or the one a racing lookup put in first, @inode given up.
     /// Fails, @inode given up, only if there's no memory.
-    pub fn insert(&self, t: &TransAttempt<'_, '_>, inode: NewInode) -> Result<InodeRef, BchError> {
+    pub fn insert(&self, t: &TransAttempt<'_>, inode: NewInode) -> Result<InodeRef, BchError> {
         self.insert_mode(Some(t), inode, false)
     }
 
@@ -177,7 +177,7 @@ impl InodeCache {
         let _ = self.by_inum.make_room();
     }
 
-    fn insert_mode(&self, t: Option<&TransAttempt<'_, '_>>, inode: NewInode, nofail: bool)
+    fn insert_mode(&self, t: Option<&TransAttempt<'_>>, inode: NewInode, nofail: bool)
         -> Result<InodeRef, BchError>
     {
         // under the caller's btree locks, often: reclaim mustn't recurse into them
@@ -401,7 +401,7 @@ fn holder(inum: SubvolInum) -> (u64, u32) {
 
 /// Whether the inode at @pos, or a version of it in a descendant snapshot, is
 /// open - so fsck mustn't delete it.
-pub fn or_descendents_is_open(t: &TransAttempt<'_, '_>, pos: Bpos) -> Result<bool, BchError> {
+pub fn or_descendents_is_open(t: &TransAttempt<'_>, pos: Bpos) -> Result<bool, BchError> {
     let fs = t.fs();
     if !fs.flags.get(FsFlag::started) {
         return Ok(false);

@@ -232,7 +232,7 @@ impl ProgressIndicator {
     }
 
     /// Report the walk reaching @iter's position.
-    pub fn update<'a, 't>(&self, t: &TransAttempt<'a, 't>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
+    pub fn update<'a, 't>(&self, t: &'a TransAttempt<'t>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
         let fs = t.fs();
 
         passes::cancelled(fs)?;
@@ -324,7 +324,7 @@ impl<'f> Progress<'f> {
     }
 
     /// Report the walk reaching @iter's position.
-    pub fn update<'a, 't>(&self, t: &TransAttempt<'a, 't>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
+    pub fn update<'a, 't>(&self, t: &'a TransAttempt<'t>, iter: &BtreeIter<'t>) -> Result<(), BchError> {
         self.p.update(t, iter)
     }
 }

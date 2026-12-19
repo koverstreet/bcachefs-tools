@@ -57,7 +57,7 @@ struct NeedsReconcile {
 /// pointers need, and which are moving - and the padding pointers it should
 /// gain or lose; None if it has them already. A stripe goes by its
 /// needs_reconcile bit: data_replicas work, or none.
-fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
+fn needs_reconcile(t: &TransAttempt<'_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
     -> Result<Option<NeedsReconcile>, BchError>
 {
     use crate::data::reconcile::format::ReconcileOpt as o;
@@ -199,7 +199,7 @@ fn needs_reconcile(t: &TransAttempt<'_, '_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
 /// Whether @scan is requested - remembered in @cache once it is: a set
 /// cookie stays set while a walk runs, an unset one can be set any time.
 /// check_reconcile_scan_cookie().
-fn scan_cookie_set(t: &TransAttempt<'_, '_>, scan: ReconcileScan, cache: Option<&mut bool>)
+fn scan_cookie_set(t: &TransAttempt<'_>, scan: ReconcileScan, cache: Option<&mut bool>)
     -> Result<bool, BchError>
 {
     if cache.as_deref() == Some(&true) {
@@ -214,7 +214,7 @@ fn scan_cookie_set(t: &TransAttempt<'_, '_>, scan: ReconcileScan, cache: Option<
 
 /// Whether a scan cookie is set for a device @k points to - @cache, the ones
 /// found set, checked first: check_dev_reconcile_scan_cookie().
-fn dev_scan_cookie_set(t: &TransAttempt<'_, '_>, k: &impl BkeyVPtrs, cache: Option<&mut DevsMask>)
+fn dev_scan_cookie_set(t: &TransAttempt<'_>, k: &impl BkeyVPtrs, cache: Option<&mut DevsMask>)
     -> Result<bool, BchError>
 {
     let fs = t.fs();
@@ -244,7 +244,7 @@ fn dev_scan_cookie_set(t: &TransAttempt<'_, '_>, k: &impl BkeyVPtrs, cache: Opti
 /// Checking for scan cookies is cached in @s - only their being set, so a
 /// cookie set meanwhile isn't missed.
 #[allow(clippy::too_many_arguments)]
-fn new_needs_rb_allowed(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
+fn new_needs_rb_allowed(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
                         k: &impl BkeyVPtrs<Holds: BkeyVal<State = Validated>>,
                         ctx: SetNeedsReconcileCtx, opt_change_cookie: u32,
                         old: Option<&ExtentReconcile>, new: &ExtentReconcile,
@@ -322,7 +322,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
     /// it needs none, and its padding pointers to MEMBER_INVALID added
     /// or dropped. New work must be allowed - new_needs_rb_allowed().
     /// Its room is what it's grown into.
-    pub fn set_needs_reconcile(&mut self, t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
+    pub fn set_needs_reconcile(&mut self, t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
                                opts: &IoOpts, ctx: SetNeedsReconcileCtx,
                                opt_change_cookie: u32) -> Result<(), BchError> {
         let fs = t.fs();
@@ -383,7 +383,7 @@ impl<V: ?Sized + BkeyVal<State = Validated>> TransBkey<'_, '_, V> {
 impl TransBkey<'_, '_, Stripe<Validated>> {
     /// Its redundancy made @r - and needs_reconcile with it, which is what
     /// puts the stripe in reconcile's index.
-    pub(crate) fn set_redundancy(&mut self, t: &TransAttempt<'_, '_>, r: StripeRedundancy) -> Result<(), BchError> {
+    pub(crate) fn set_redundancy(&mut self, t: &TransAttempt<'_>, r: StripeRedundancy) -> Result<(), BchError> {
         self.v_mut().bits.set_redundancy(r);
         let opts = get_io_opts(t, None, self.as_sc().into())?;
         self.set_needs_reconcile(t, None, &opts, SetNeedsReconcileCtx::SET_NEEDS_RECONCILE_opt_change, 0)
@@ -393,7 +393,7 @@ impl TransBkey<'_, '_, Stripe<Validated>> {
 /// A stripe's needs_reconcile bit made what it should be, @devs_need being
 /// what its devices need. Its devices needing it with no device scan pending
 /// to explain the bit unset is an fsck error: set_needs_reconcile_stripe().
-fn set_needs_reconcile_stripe(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
+fn set_needs_reconcile_stripe(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
                               mut k: TransBkey<'_, '_, Stripe<Validated>>, devs_need: bool) -> Result<(), BchError> {
     if devs_need && !k.v().needs_reconcile() && !dev_scan_cookie_set(t, &k, s.map(|s| &mut s.dev_cookie))? {
         fsck_err!(t, stripe_needs_reconcile_not_set, "stripe with needs_reconcile incorrectly unset\n{}",
@@ -412,7 +412,7 @@ const SET_NEEDS_RECONCILE_ROOM: u32 = 1 + REPLICAS_MAX;
 /// so callers needn't - its room made here, as callers like extent split
 /// fragments don't reserve it - @op's @new repointed, if the key was grown.
 /// Its io options are looked up each time:
-pub(crate) fn extent_trigger_set_needs_reconcile(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn extent_trigger_set_needs_reconcile(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     let opts = get_io_opts(t, None, BkeySC::from(&op.new))?;
     let needed = u32::from(op.new.k().u64s) + SET_NEEDS_RECONCILE_ROOM;
     op.new_with_room(t, needed)?
@@ -425,7 +425,7 @@ pub(crate) fn extent_trigger_set_needs_reconcile(t: &TransAttempt<'_, '_>, op: &
 /// transaction restarted. Nothing if it's right already, or if the node isn't
 /// reachable yet - its pointer, @k, is the split's, and completion computes its
 /// reconcile state:
-pub fn update_reconcile_opts(t: &TransAttempt<'_, '_>, s: Option<&mut PerSnapshotIoOpts>,
+pub fn update_reconcile_opts(t: &TransAttempt<'_>, s: Option<&mut PerSnapshotIoOpts>,
                              opts: &IoOpts, iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>,
                              ctx: SetNeedsReconcileCtx) -> Result<(), BchError> {
     let flags = iter.iter_flags();

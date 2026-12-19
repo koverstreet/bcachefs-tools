@@ -16,7 +16,7 @@ use crate::fs::Fs;
 use crate::format::{Btree, MetadataVersion};
 
 fn fix_reflink_p_key<'t>(
-    t:    &TransAttempt<'_, 't>,
+    t:    &TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {

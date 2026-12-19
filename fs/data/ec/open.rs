@@ -42,7 +42,7 @@ impl<'f> OpenStripe<'f> {
 
     /// @iter must be intent locked: an existing stripe is only opened under
     /// that lock. None if it's open already.
-    pub fn tryget_existing(t: &TransAttempt<'_, 'f>, iter: &BtreeIter<'_>) -> Result<Option<Self>, BchError> {
+    pub fn tryget_existing(t: &TransAttempt<'f>, iter: &BtreeIter<'_>) -> Result<Option<Self>, BchError> {
         let (fs, idx) = (t.fs(), iter.pos().offset);
         ebug_assert!(iter.btree() == Btree::stripes, "opening an existing stripe in btree {}", iter.btree());
 

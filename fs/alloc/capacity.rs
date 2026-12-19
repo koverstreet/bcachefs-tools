@@ -359,7 +359,7 @@ pub struct Statfs {
 /// The usage a committing transaction changes, under mark_lock: added to this
 /// CPU's, and an increase charged to its disk reservation, @res - any it
 /// doesn't cover taken off the reservation caches, and warned of once.
-pub(crate) fn account_disk_usage_change(t: &TransAttempt<'_, '_>, res: Option<&DiskReserved>) {
+pub(crate) fn account_disk_usage_change(t: &TransAttempt<'_>, res: Option<&DiskReserved>) {
     static WARNED: AtomicBool = AtomicBool::new(false);
 
     let fs = t.fs();

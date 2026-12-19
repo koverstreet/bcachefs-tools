@@ -245,7 +245,7 @@ impl BtreeTrans<'_> {
     /// Path @idx's node at @level, which it holds for intent, write locked and
     /// prepped for an insert: node_lock_write() and node_prep_for_write().
     #[inline]
-    pub(in crate::btree) fn node_lock_write_prep(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    pub(in crate::btree) fn node_lock_write_prep(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                                                  idx: PathIdx, level: Level) -> Result<(), BchError> {
         self.node_lock_write_at(pu.paths, idx, level, false, crate::ret_ip!())?;
         let reinit_iter =
@@ -301,7 +301,7 @@ impl BtreeTrans<'_> {
     }
 
     #[inline(never)]
-    fn insert_topology_check(&self, t: &TransAttempt<'_, '_>, b: LockedNode<'_, BtreeNode>) -> bool {
+    fn insert_topology_check(&self, t: &TransAttempt<'_>, b: LockedNode<'_, BtreeNode>) -> bool {
         let fs = self.fs();
         let mut msg = fs.log().msg();
         msg.set_suppressed(true);
@@ -320,7 +320,7 @@ impl BtreeTrans<'_> {
     /// @journal_seq is the sequence number of the journal reservation. @under
     /// sees the node after the insert, under its Write view.
     #[inline]
-    pub(in crate::btree) fn insert_key_leaf(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    pub(in crate::btree) fn insert_key_leaf(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                                             locked: PathIdx, idx: PathIdx, insert: &mut BkeyI, journal_seq: u64,
                                             under: impl FnOnce(&LockedNode<'_, BtreeNode, Write>)) {
         let paths = &mut pu.paths;
@@ -352,7 +352,7 @@ impl BtreeTrans<'_> {
     /// Write view: @own_iter, the iterator of the path that write locked @b if
     /// it's the one at @pos, fixed for it. What changed for the other paths'
     /// iterators, and whether @b was compacted - None if nothing did.
-    fn insert_key_leaf_in(&self, t: &TransAttempt<'_, '_>, b: &mut LockedNode<'_, BtreeNode, Write>,
+    fn insert_key_leaf_in(&self, t: &TransAttempt<'_>, b: &mut LockedNode<'_, BtreeNode, Write>,
                           node_iter: &KeyIter, own_iter: Option<&mut KeyIter>, pos: &Bpos,
                           insert: &mut BkeyI, journal_seq: u64) -> Option<(KeyInsert, bool)> {
         let fs = self.fs();
@@ -407,7 +407,7 @@ impl BtreeTrans<'_> {
     /// insert_key_leaf_in()'s @ins - but @locked's, if it's @idx, which that
     /// fixed.
     #[inline]
-    fn insert_key_leaf_fix(&self, t: &TransAttempt<'_, '_>, pu: &mut PathsUpdates<'_, '_>,
+    fn insert_key_leaf_fix(&self, t: &TransAttempt<'_>, pu: &mut PathsUpdates<'_, '_>,
                            locked: PathIdx, idx: PathIdx, level: Level, ins: Option<(KeyInsert, bool)>) {
         match ins {
             Some((_, true)) => self.node_reinit_iter(t, pu, idx, level),

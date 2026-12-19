@@ -952,12 +952,12 @@ impl Fs {
     }
 }
 
-impl<'a, 't> TransAttempt<'a, 't> {
+impl<'a, 't> TransAttempt<'t> {
     /// A request for @nr_replicas copies - or erasure coded, if
     /// @erasure_code and @ec_replicas is 2 or more - in the attempt's memory,
     /// zeroed but for what it's given, its trace emptied when it's dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn alloc_request(&self, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'a DevsList>,
+    pub fn alloc_request(&'a self, target: TargetEncoded, erasure_code: bool, devs_have: Option<&'a DevsList>,
                          nr_replicas: u32, ec_replicas: u32, watermark: Watermark,
                          flags: WriteFlags, wait: AllocWait)
         -> Result<TransBox<'a, 't, AllocRequest<'a, 't>>, BchError>
@@ -980,7 +980,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// After @req's allocation failed with @err: asleep until there's reason
     /// to retry - if it blocked - then Ok, for the caller to retry, unless
     /// the filesystem's gone emergency read-only, which won't allocate again.
-    pub fn wait_on_allocator(&self, req: &mut AllocRequest<'_, '_>, err: BchError) -> Result<(), BchError> {
+    pub fn wait_on_allocator(&'a self, req: &mut AllocRequest<'_, '_>, err: BchError) -> Result<(), BchError> {
         if let AllocWait::Sync(Some((on, seen))) = req.wait {
             req.wait = AllocWait::Sync(None);
             self.sleep_on_allocator(req, err, on, seen);
@@ -1231,7 +1231,7 @@ impl Fs {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Asleep - on @on's count, from @seen, for @req's allocation that failed
     /// with @err - until there's reason to retry it: alloc_wait_advanced(),
     /// or for any wait but the freelist's, woken at all. Past

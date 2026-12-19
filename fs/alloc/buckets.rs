@@ -252,7 +252,7 @@ impl BucketData {
     }
 }
 
-impl TransAttempt<'_, '_> {
+impl TransAttempt<'_> {
     /// Gc bucket @g's state, as an alloc key, edited by @f under its lock -
     /// left as it was if @f fails - and device @ca's counters moved from the
     /// old to the new after: a trigger's gc side, on a bucket.
@@ -385,7 +385,7 @@ impl TransAttempt<'_, '_> {
 /// A pointer's sectors added to its bucket's alloc key @a - the stripe, dirty
 /// or cached count, as the pointer is - and on insert, the bucket's data type
 /// set from it.
-fn mark_pointer(t: &TransAttempt<'_, '_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
+fn mark_pointer(t: &TransAttempt<'_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
                 sectors: i64, a: &mut AllocV4) -> Result<(), BchError> {
     let counter: fn(&mut AllocV4) -> &mut u32 =
         if p.ec.is_some()       { |a| &mut a.stripe_sectors }
@@ -416,7 +416,7 @@ fn trigger_pointer_dev_missing(fs: &Fs, k: BkeySC<'_>, dev: u32, insert: bool) -
 /// A pointer's bucket - its sectors and its backpointer - in the alloc key,
 /// and in gc's copy with gc. Returns the pointer's sectors on disk, negative
 /// going out.
-fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_>,
+fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
                    d: &DecodedPtr<'_>, flags: UpdateTriggerFlags) -> Result<i64, BchError> {
     let fs = t.fs();
     let p = &d.p;
@@ -471,7 +471,7 @@ fn trigger_pointer(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC
 /// fix, and check_allocations scheduled to recount the stripe's blocks. Its
 /// block isn't counted, rather than going emergency read-only.
 #[cold]
-fn mark_stripe_ptr_no_match(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, idx: u64) -> Result<(), BchError> {
+fn mark_stripe_ptr_no_match(t: &TransAttempt<'_>, k: BkeySC<'_>, idx: u64) -> Result<(), BchError> {
     let fs = t.fs();
     let mut msg = ratelimit!(fs.log()).msg();
 
@@ -486,7 +486,7 @@ fn mark_stripe_ptr_no_match(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, idx: u64) -
 /// in the stripes btree, and gc's copy with gc - and in the stripe's replicas
 /// accounting.
 #[inline(never)]
-fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, ec: ExtentStripePtr, ptr: &ExtentPtr,
+fn trigger_stripe_ptr(t: &TransAttempt<'_>, k: BkeySC<'_>, ec: ExtentStripePtr, ptr: &ExtentPtr,
                       data_type: DataType, sectors: i64, flags: UpdateTriggerFlags)
     -> Result<(), BchError>
 {
@@ -540,7 +540,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_, '_>, k: BkeySC<'_>, ec: ExtentStripeP
 /// One key's part of the extent trigger, going in or out by @flags: each
 /// pointer's bucket and stripe, then the key's accounting - replicas,
 /// compression, its snapshot's, and its btree's or inode's.
-fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>,
+fn trigger_extent_key(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>,
                       flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
     let gc = flags.contains(UpdateTriggerFlags::GC);
@@ -625,7 +625,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
 /// The trigger of every key type with pointers: each key's pointers and
 /// accounting - the old one's out, the new one's in - if its pointers
 /// changed, and reconcile's part.
-pub(crate) fn trigger_extent(t: &TransAttempt<'_, '_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn trigger_extent(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     {
         let (old, new) = (op.old.arm::<Ptrs>(), op.new.as_sc().arm::<Ptrs>());
         let old_entries = old.as_ref().map_or(&[][..], |k| k.entry_bytes());
@@ -662,7 +662,7 @@ pub(crate) static EXTENT: Trigger = Trigger(trigger_extent);
 /// and the sectors it reserves at all its replicas: reservations carry no
 /// pointers, so the snapshot's sectors, summed from extents' pointers, never
 /// had them.
-fn trigger_reservation(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger_reservation(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if !op.flags.intersects(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::GC) {
         return Ok(());
     }
@@ -698,7 +698,7 @@ fn snapshot_key_counted(k: BkeySC<'_>) -> bool {
 /// passes a deleted key for the side not running, the gc and mem dispatch
 /// both real keys at once. Not in the atomic phase, which only applies deltas
 /// already staged.
-pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.level != 0 || op.flags.contains(UpdateTriggerFlags::ATOMIC) {
         return Ok(());
     }
@@ -717,7 +717,7 @@ pub(crate) fn trigger_snapshot_nr_keys(t: &TransAttempt<'_, '_>, op: &TriggerOp<
                     op.flags.contains(UpdateTriggerFlags::GC))
 }
 
-fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64,
+fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_>, ca: &Dev, b: u64,
                                   data_type: DataType, sectors: u32) -> Result<(), BchError> {
     let fs = t.fs();
     let mut iter = BtreeIter::new(t, Btree::alloc, pos(ca.dev_idx.into(), b),
@@ -745,7 +745,7 @@ fn trans_mark_metadata_bucket_key(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64,
     Ok(())
 }
 
-fn mark_metadata_bucket_gc(t: &TransAttempt<'_, '_>, ca: &Dev, b: u64, data_type: DataType,
+fn mark_metadata_bucket_gc(t: &TransAttempt<'_>, ca: &Dev, b: u64, data_type: DataType,
                            sectors: u32, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(g) = ca.gc_bucket(b) else {

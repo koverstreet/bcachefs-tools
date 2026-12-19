@@ -595,7 +595,7 @@ pub(crate) fn peek_slot(jk: &JournalKeys, at: Blbpos) -> Option<&BkeyI> {
 }
 
 /// Whether the journal deletes @at, before replay's done.
-pub(crate) fn key_deleted_in_journal(t: &TransAttempt<'_, '_>, at: Blbpos) -> bool {
+pub(crate) fn key_deleted_in_journal(t: &TransAttempt<'_>, at: Blbpos) -> bool {
     let Some(jk) = t.journal_keys() else { return false };
     let Some(k) = jk.keys().get(jk.search(at)) else { return false };
     jk.at(k) == at && jk.key(k).is::<Deleted>()
@@ -763,7 +763,7 @@ pub(crate) struct BtreeAndJournalIter<'a, 't> {
 impl<'a, 't> BtreeAndJournalIter<'a, 't> {
     /// Over node @b's keys, from @node_iter, and the journal's from @pos: @b
     /// given again to each peek().
-    pub(crate) fn new(t: &TransAttempt<'a, 't>, b: LockedNode<'_, BtreeNode>, node_iter: KeyIter,
+    pub(crate) fn new(t: &'a TransAttempt<'t>, b: LockedNode<'_, BtreeNode>, node_iter: KeyIter,
                       pos: Bpos) -> Self {
         let jk = t.journal_keys();
         let mut iter = Self {

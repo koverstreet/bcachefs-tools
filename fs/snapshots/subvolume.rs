@@ -215,7 +215,7 @@ fn children_pos(k: BkeySC<'_>) -> Option<Bpos> {
     (parent != 0).then(|| pos(parent as u64, k.k.p.offset))
 }
 
-fn trigger(t: &TransAttempt<'_, '_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
+fn trigger(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
         passes::clear_btree_clean(t.fs(), Btree::subvolumes);
 
@@ -247,24 +247,24 @@ fn report_missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {
                          RunRecoveryPassFlags::empty())
 }
 
-pub(crate) fn find(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub(crate) fn find(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     t.bkey_get_val::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED)
 }
 
-fn require_live(t: &TransAttempt<'_, '_>, s: &Subvolume) -> Result<(), BchError> {
+fn require_live(t: &TransAttempt<'_>, s: &Subvolume) -> Result<(), BchError> {
     if s.state_compat() != SubvolumeState::live {
         return Err(t.fs().err(Errcode::ESTALE_subvolume_revoked));
     }
     Ok(())
 }
 
-pub(crate) fn find_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub(crate) fn find_live(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     let s = find(t, subvol)?;
     require_live(t, &s)?;
     Ok(s)
 }
 
-pub(crate) fn find_not_deleted_key(t: &TransAttempt<'_, '_>, subvol: u32)
+pub(crate) fn find_not_deleted_key(t: &TransAttempt<'_>, subvol: u32)
     -> Result<BkeyI<Subvolume>, BchError>
 {
     let k = t.bkey_get_key::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64),
@@ -275,34 +275,34 @@ pub(crate) fn find_not_deleted_key(t: &TransAttempt<'_, '_>, subvol: u32)
     Ok(k)
 }
 
-pub(crate) fn find_not_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub(crate) fn find_not_deleted(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     Ok(find_not_deleted_key(t, subvol)?.v)
 }
 
-fn reported<T>(t: &TransAttempt<'_, '_>, subvol: u32, ret: Result<T, BchError>) -> Result<T, BchError> {
+fn reported<T>(t: &TransAttempt<'_>, subvol: u32, ret: Result<T, BchError>) -> Result<T, BchError> {
     if let Err(e) = &ret && e.matches(Errno::ENOENT) {
         report_missing(t.fs(), subvol)?;
     }
     ret
 }
 
-pub fn lookup(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub fn lookup(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     reported(t, subvol, find(t, subvol))
 }
 
-pub fn lookup_live(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub fn lookup_live(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     reported(t, subvol, find_live(t, subvol))
 }
 
-pub fn lookup_not_deleted(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<Subvolume, BchError> {
+pub fn lookup_not_deleted(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     reported(t, subvol, find_not_deleted(t, subvol))
 }
 
-pub fn is_unlinked(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<bool, BchError> {
+pub fn is_unlinked(t: &TransAttempt<'_>, subvol: u32) -> Result<bool, BchError> {
     Ok(find_not_deleted(t, subvol).found()?.is_some_and(|s| s.state_compat() == SubvolumeState::unlinked))
 }
 
-pub fn is_ro_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<u32, BchError> {
+pub fn is_ro_trans(t: &TransAttempt<'_>, subvol: u32) -> Result<u32, BchError> {
     let s = lookup_live(t, subvol)?;
 
     if s.ro() {
@@ -316,7 +316,7 @@ pub fn is_ro(fs: &Fs, subvol: u32) -> Result<(), BchError> {
     trans.lockrestart_do(|t| is_ro_trans(t, subvol).map(|_| ()))
 }
 
-pub fn require_no_children(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
+pub fn require_no_children(t: &TransAttempt<'_>, subvol: u32) -> Result<(), BchError> {
     let mut iter = BtreeIter::new(t, Btree::subvolume_children, pos(subvol as u64, 0),
                                   BtreeIterFlags::empty());
     match iter.peek(t)? {
@@ -326,7 +326,7 @@ pub fn require_no_children(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), 
     }
 }
 
-fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
+fn lookup_mut<'a, 't>(t: &'a TransAttempt<'t>, subvol: u32)
     -> Result<(BtreeIter<'a>, TransBkey<'a, 't, Subvolume>), BchError>
 {
     let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64),
@@ -341,7 +341,7 @@ fn lookup_mut<'a, 't>(t: &TransAttempt<'a, 't>, subvol: u32)
     Ok((iter, k))
 }
 
-fn edit<'a, 't, R>(t: &TransAttempt<'a, 't>, subvol: u32,
+fn edit<'a, 't, R>(t: &'a TransAttempt<'t>, subvol: u32,
                    edit: impl FnOnce(&mut TransBkey<'a, 't, Subvolume>) -> Result<R, BchError>)
     -> Result<R, BchError>
 {
@@ -403,7 +403,7 @@ pub struct Created {
 }
 
 pub fn create(
-    t:      &TransAttempt<'_, '_>,
+    t:      &TransAttempt<'_>,
     inode:  u64,
     parent: u32,
     src:    u32,
@@ -460,7 +460,7 @@ pub fn create(
     Ok(Created { subvol: new_id, snapshot: new_nodes[0], v })
 }
 
-fn set_state_trans(t: &TransAttempt<'_, '_>, subvol: u32, state: SubvolumeState)
+fn set_state_trans(t: &TransAttempt<'_>, subvol: u32, state: SubvolumeState)
     -> Result<(), BchError>
 {
     edit(t, subvol, |k| {
@@ -471,7 +471,7 @@ fn set_state_trans(t: &TransAttempt<'_, '_>, subvol: u32, state: SubvolumeState)
     })
 }
 
-pub fn unlink(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
+pub fn unlink(t: &TransAttempt<'_>, subvol: u32) -> Result<(), BchError> {
     t.commit_hook(move |t| {
         let fs = t.fs();
 
@@ -545,7 +545,7 @@ pub(crate) fn delete_unlinked(snapshots: &FsSnapshots) {
 }
 
 fn reparent_snapshot(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     iter: &BtreeIter<'_>,
     k:    BkeySC<'_>,
     old:  u32,
@@ -573,7 +573,7 @@ fn reparent_snapshots(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), BchErro
                          |t, iter, k| reparent_snapshot(t, iter, k, subvol, new))
 }
 
-fn set_deleted_trans(t: &TransAttempt<'_, '_>, subvol: u32) -> Result<(), BchError> {
+fn set_deleted_trans(t: &TransAttempt<'_>, subvol: u32) -> Result<(), BchError> {
     let fs = t.fs();
     let snapid = lookup(t, subvol)?.snapshot();
     let tree = snapshot::get_node(t, snapid)?.v().tree();
@@ -603,7 +603,7 @@ pub(crate) fn set_deleted(trans: &BtreeTrans<'_>, subvol: u32) -> Result<(), Bch
 type SubvolKey<'i, 'k, 'a, 't> = CowKey<'i, 'k, 'a, 't, Subvolume>;
 type NodeKey<'i, 'k, 'a, 't> = CowKey<'i, 'k, 'a, 't, Snapshot>;
 
-fn check_state<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
+fn check_state<'a, 't>(t: &'a TransAttempt<'t>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -645,7 +645,7 @@ fn check_state<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_, 
     Ok(())
 }
 
-fn check_creation_parent<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
+fn check_creation_parent<'a, 't>(t: &'a TransAttempt<'t>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
     -> Result<(), BchError>
 {
     let id = subvol.pos().offset;
@@ -668,7 +668,7 @@ fn check_creation_parent<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKe
     }
 }
 
-fn refuse_unrepairable_node(t: &TransAttempt<'_, '_>, subvol: &SubvolKey<'_, '_, '_, '_>,
+fn refuse_unrepairable_node(t: &TransAttempt<'_>, subvol: &SubvolKey<'_, '_, '_, '_>,
                             node: &NodeKey<'_, '_, '_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
     let id = subvol.pos().offset;
@@ -697,7 +697,7 @@ fn refuse_unrepairable_node(t: &TransAttempt<'_, '_>, subvol: &SubvolKey<'_, '_,
     Ok(())
 }
 
-fn check_node_live_and_ours<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &SubvolKey<'_, '_, '_, '_>,
+fn check_node_live_and_ours<'a, 't>(t: &'a TransAttempt<'t>, subvol: &SubvolKey<'_, '_, '_, '_>,
                                     node: &mut NodeKey<'_, '_, 'a, 't>) -> Result<(), BchError> {
     let fs = t.fs();
     let id = subvol.pos().offset;
@@ -717,7 +717,7 @@ fn check_node_live_and_ours<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &SubvolKey
     Ok(())
 }
 
-fn check_fs_path<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
+fn check_fs_path<'a, 't>(t: &'a TransAttempt<'t>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -744,7 +744,7 @@ fn check_fs_path<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_
     Ok(())
 }
 
-fn check_root_inode(t: &TransAttempt<'_, '_>, subvol: &SubvolKey<'_, '_, '_, '_>,
+fn check_root_inode(t: &TransAttempt<'_>, subvol: &SubvolKey<'_, '_, '_, '_>,
                     node: &NodeKey<'_, '_, '_, '_>) -> Result<(), BchError> {
     let fs = t.fs();
     let id = subvol.pos().offset;
@@ -782,7 +782,7 @@ fn check_root_inode(t: &TransAttempt<'_, '_>, subvol: &SubvolKey<'_, '_, '_, '_>
     Ok(())
 }
 
-fn check_master<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
+fn check_master<'a, 't>(t: &'a TransAttempt<'t>, subvol: &mut SubvolKey<'_, '_, 'a, 't>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -814,7 +814,7 @@ fn check_master<'a, 't>(t: &TransAttempt<'a, 't>, subvol: &mut SubvolKey<'_, '_,
 }
 
 fn check_subvol<'a, 't>(
-    t:    &TransAttempt<'a, 't>,
+    t:    &'a TransAttempt<'t>,
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {
@@ -876,7 +876,7 @@ fn check_subvols(fs: &Fs) -> Result<(), BchError> {
 crate::recovery_pass!(check_subvols => check_subvols);
 
 fn check_subvol_child(
-    t:    &TransAttempt<'_, '_>,
+    t:    &TransAttempt<'_>,
     iter: &BtreeIter<'_>,
     k:    BkeySC<'_>,
 ) -> Result<(), BchError> {

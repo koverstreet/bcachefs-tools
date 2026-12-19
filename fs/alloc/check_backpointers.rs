@@ -88,7 +88,7 @@ pub struct BucketBitmap {
     pub bits: Locked<Mutex, (), BucketBits>,
 }
 
-fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_, '_>, k: BkeySC<'_>,
+fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_>, k: BkeySC<'_>,
                                       last_flushed: &mut WbMaybeFlush) -> Result<(), BchError> {
     if !k.is::<Backpointer>() {
         return Ok(());
@@ -139,7 +139,7 @@ fn check_btree_backpointers(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(check_btree_backpointers => check_btree_backpointers);
 
-fn bp_missing(t: &TransAttempt<'_, '_>, extent: BkeySC<'_>, bp: &mut BkeyI<Backpointer>,
+fn bp_missing(t: &TransAttempt<'_>, extent: BkeySC<'_>, bp: &mut BkeyI<Backpointer>,
               bp_found: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let mut buf = Printbuf::new();
@@ -180,7 +180,7 @@ pub(super) struct Claim<'k> {
 /// after it, the later write winning; then the walk restarts, its keys
 /// stale. The bucket gc left `multiple` is check_extents_to_backpointers()'s
 /// to recompute, at its end.
-fn double_allocation_dropped(t: &TransAttempt<'_, '_>, mut winner: Claim<'_>) -> Result<(), BchError> {
+fn double_allocation_dropped(t: &TransAttempt<'_>, mut winner: Claim<'_>) -> Result<(), BchError> {
     let winner_k = BkeyBuf::from_key(winner.k.into());
 
     // the drop may pad the key back to its durability, charged to a reservation
@@ -196,7 +196,7 @@ fn double_allocation_dropped(t: &TransAttempt<'_, '_>, mut winner: Claim<'_>) ->
 /// Just the overlapping @len sectors of each claim - from @starts - become a
 /// reflink_p of one shared reflink_v; the rest of each stays an extent,
 /// split off when the reflink_p is inserted.
-fn extents_to_reflink(t: &TransAttempt<'_, '_>, [e1, e2]: [&Claim<'_>; 2], starts: [u64; 2], len: u32)
+fn extents_to_reflink(t: &TransAttempt<'_>, [e1, e2]: [&Claim<'_>; 2], starts: [u64; 2], len: u32)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -229,7 +229,7 @@ fn extents_to_reflink(t: &TransAttempt<'_, '_>, [e1, e2]: [&Claim<'_>; 2], start
     t.update(&iter2, rp, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
 
-fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<Backpointer>,
+fn check_bp_dup(t: &TransAttempt<'_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<Backpointer>,
                 other_bp: BkeySC<'_, Backpointer>) -> Result<(), BchError> {
     let fs = t.fs();
     let dev = bp.k.p.inode as u32;
@@ -344,7 +344,7 @@ fn check_bp_dup(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut Bke
 
 /// Repairs as check_extents_to_backpointers does: makes a missing one, resolves
 /// one that's someone else's.
-pub fn check_bp_exists(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<Backpointer>,
+pub fn check_bp_exists(t: &TransAttempt<'_>, extent: BkeySC<'_, Ptrs>, bp: &mut BkeyI<Backpointer>,
                        mut last_flushed: WbFlush<'_>) -> Result<(), BchError> {
     let mut bp_iter = BtreeIter::new(t, bp.v.bp_btree(), bp.k.p, BtreeIterFlags::empty());
     let bp_found = bp_iter.peek_slot(t)?.expect("a slot always has a key");
@@ -365,7 +365,7 @@ pub fn check_bp_exists(t: &TransAttempt<'_, '_>, extent: BkeySC<'_, Ptrs>, bp: &
 /// If the backpointers are over, they're checked against what they point to, once
 /// (@checked_bad), and the attempt restarted; if off, the bucket goes in the
 /// bitmaps. Returns whether it did.
-fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_, '_>, alloc_k: BkeySC<'_>,
+fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
                                      mut last_flushed: WbFlush<'_>, checked_bad: &mut Bpos)
     -> Result<bool, BchError>
 {
@@ -544,7 +544,7 @@ struct ExtentsToBpState {
 }
 
 /// A bucket with no backpointers has them all put back without looking.
-fn check_extent_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToBpState, btree: Btree,
+fn check_extent_to_backpointers(t: &TransAttempt<'_>, s: &mut ExtentsToBpState, btree: Btree,
                                 level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let Some(kp) = k.arm::<Ptrs>() else { return Ok(()) };
@@ -589,7 +589,7 @@ fn check_extent_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToBpSta
 }
 
 /// The root's key is checked a level above the root. Returns the root's level.
-fn check_btree_root_to_backpointers(t: &TransAttempt<'_, '_>, s: &mut ExtentsToBpState, btree: Btree)
+fn check_btree_root_to_backpointers(t: &TransAttempt<'_>, s: &mut ExtentsToBpState, btree: Btree)
     -> Result<u32, BchError>
 {
     let fs = t.fs();
@@ -644,7 +644,7 @@ fn check_extents_to_backpointers_pass(fs: &Fs, trans: &TransGuard<'_>, s: &mut E
 /// this pass to resolve; once it has, the bucket's backpointers agree on a
 /// type, and that is the bucket's again. They're read from the btree: the
 /// caller flushes the write buffer first.
-fn bucket_multiple_resolved(t: &TransAttempt<'_, '_>, ca: &Dev, bucket: u64) -> Result<(), BchError> {
+fn bucket_multiple_resolved(t: &TransAttempt<'_>, ca: &Dev, bucket: u64) -> Result<(), BchError> {
 
     let fs = t.fs();
     let bucket = pos(ca.dev_idx.into(), bucket);
@@ -728,7 +728,7 @@ fn backpointer_node_has_missing(fs: &Fs, k: BkeySC<'_>) -> bool {
 /// backpointers, by their keys a level up, @visit run on each while they fit
 /// in @pins' budget. Whether the budget ran out.
 fn for_each_node_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCachePins<'_>, start: Bpos,
-                              mut visit: impl FnMut(&TransAttempt<'_, '_>, &BtreeIter<'_>, &BkeyI)
+                              mut visit: impl FnMut(&TransAttempt<'_>, &BtreeIter<'_>, &BkeyI)
                                                     -> Result<(), BchError>)
     -> Result<bool, BchError>
 {
@@ -851,7 +851,7 @@ fn check_extents_to_backpointers(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(check_extents_to_backpointers => check_extents_to_backpointers);
 
-fn check_one_backpointer(t: &TransAttempt<'_, '_>, range: &RangeInclusive<Bbpos>,
+fn check_one_backpointer(t: &TransAttempt<'_>, range: &RangeInclusive<Bbpos>,
                          bp: BkeySC<'_, Backpointer>, last_flushed: WbFlush<'_>)
     -> Result<(), BchError>
 {

@@ -23,6 +23,14 @@
 //!    any room, edited in place - what changes a key's size.
 //!  - Watermark and CommitOpts: a commit's watermark and flags.
 //!
+//! An attempt is the transaction viewed - a &TransAttempt is a &BtreeTrans -
+//! and its state is the transaction's, which has one current attempt: the
+//! restart count it began at, whether it's live, whether a scope nested in it
+//! ended it. A scope - a loop's AttemptScope, or the write buffer flush's -
+//! ends the current attempt when it closes; closing one nested in a live
+//! attempt ends that one too, which must then finish with a restart - its
+//! next relock or commit returns one - or go on by restarts_handled().
+//!
 //! What an attempt hands out - memory, keys, iterator positions - is good
 //! until the transaction next begins. A begin inside an attempt ends it: the
 //! attempt must then finish with a restart, nothing borrowed from it used
@@ -32,7 +40,6 @@
 pub use crate::alloc::foreground::Watermark;
 
 use core::alloc::Layout;
-use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -67,65 +74,53 @@ use crate::util::vstructs::{plain_bytes_mut, ArmRef, State, Unvalidated, Validat
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
-/// One attempt at @trans: from one begin() to the next.
-///
-/// XXX: this should be a proper reference type - Copy, passed by value, not
-/// by &TransAttempt, a pointer to a pointer. Its restart count and liveness
-/// belong in the transaction, which has one current attempt.
-pub struct TransAttempt<'a, 't> {
-    trans:         &'a BtreeTrans<'t>,
-    /// the transaction's when the attempt began - or when restarts_handled()
-    restart_count: Cell<u32>,
-    /// counted in the transaction's attempts_live, and usable: until dropped,
-    /// or ended for work that runs loops of its own - ignore_restarts(),
-    /// close(), owner_and_restart()
-    live:          Cell<bool>,
-    t:             PhantomData<&'a mut ()>,
+#[repr(transparent)]
+pub struct TransAttempt<'t> {
+    trans: BtreeTrans<'t>,
 }
 
-impl<'a, 't> TransAttempt<'a, 't> {
-    /// For @trans's begin(), and C's attempt in progress.
-    pub(super) fn new(trans: &'a BtreeTrans<'t>, restart_count: u32) -> Self {
-        // live attempts are nested calls: a handful
-        invariant!(trans.attempts_live() < u8::MAX);
-        trans.set_attempts_live(trans.attempts_live() + 1);
-        TransAttempt {
-            trans,
-            restart_count: Cell::new(restart_count),
-            live:          Cell::new(true),
-            t:             PhantomData,
-        }
-    }
-
+impl<'t> TransAttempt<'t> {
     fn end(&self) {
-        if self.live.replace(false) {
-            // this one, counted
-            invariant!(self.trans.attempts_live() != 0);
-            self.trans.set_attempts_live(self.trans.attempts_live() - 1);
-        }
+        self.trans.set_attempt_live(false);
     }
 
     /// This attempt ended, and the next begun: for a driver that holds one
     /// attempt across more than one try.
-    pub(in crate::btree) fn next(self) -> TransAttempt<'a, 't> {
-        let trans = self.trans;
-        drop(self);
-        trans.begin()
+    pub(in crate::btree) fn next(&self) {
+        self.trans.begin();
     }
 
     /// An ended attempt hands nothing out: its locks and memory are gone, or
     /// the work it ended for's.
     fn check_live(&self) {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            crate::warn_once!(!self.live.get(), self.trans.fs(), "{}: an attempt used after it ended",
+            crate::warn_once!(!self.trans.attempt_live(), self.trans.fs(), "{}: an attempt used after it ended",
                               self.trans.fn_name());
         }
     }
 }
 
-impl Drop for TransAttempt<'_, '_> {
+pub(in crate::btree) struct AttemptScope<'a, 't> {
+    trans:      &'a BtreeTrans<'t>,
+    outer_live: bool,
+}
+
+impl<'a, 't> AttemptScope<'a, 't> {
+    fn open(trans: &'a BtreeTrans<'t>) -> Self {
+        // scopes open are nested calls: a handful
+        invariant!(trans.attempt_scopes() < u8::MAX);
+        trans.set_attempt_scopes(trans.attempt_scopes() + 1);
+        AttemptScope { trans, outer_live: trans.attempt_live() }
+    }
+}
+
+impl Drop for AttemptScope<'_, '_> {
     fn drop(&mut self) {
-        self.end();
+        let trans = self.trans;
+        invariant!(trans.attempt_scopes() != 0);
+        trans.set_attempt_scopes(trans.attempt_scopes() - 1);
+        trans.set_attempt_live(false);
+        trans.set_attempt_ended_nested(self.outer_live);
     }
 }
 
@@ -141,12 +136,12 @@ pub trait TransRef<'t> {
 }
 
 fn begin_if_unusable(trans: &BtreeTrans<'_>) {
-    crate::warn_once!(trans.attempts_live() != 0, trans.fs(),
+    crate::warn_once!(trans.attempt_live(), trans.fs(),
                       "{}: an iterator made from the transaction inside an attempt, not from the attempt",
                       trans.fn_name());
 
     if trans.restarted().is_some() || !trans.locked() {
-        drop(trans.begin());
+        trans.begin().end();
     }
 }
 
@@ -164,10 +159,10 @@ impl<'i, 'f> TransRef<'i> for &'i TransGuard<'f> {
     }
 }
 
-impl<'a, 't> TransRef<'a> for &TransAttempt<'a, 't> {
+impl<'a, 't> TransRef<'a> for &'a TransAttempt<'t> {
     fn trans(&self) -> &'a BtreeTrans<'a> {
         self.check_live();
-        self.trans
+        &self.trans
     }
 }
 
@@ -195,12 +190,13 @@ impl Drop for TransMayDropUpdates<'_, '_> {
 impl<'t> BtreeTrans<'t> {
     pub fn lockrestart_do<T, F>(&self, mut f: F) -> Result<T, BchError>
     where
-        F: for<'a> FnMut(&TransAttempt<'a, 't>) -> Result<T, BchError>
+        F: FnMut(&TransAttempt<'t>) -> Result<T, BchError>
     {
+        let _scope = AttemptScope::open(self);
         loop {
             let t = self.begin();
 
-            match f(&t) {
+            match f(t) {
                 Err(e) if e.is_restart() => continue,
                 Err(e) => {
                     self.attempt_failed(&mut self.paths());
@@ -220,12 +216,13 @@ impl<'t> BtreeTrans<'t> {
     pub(in crate::btree) fn lockrestart_do_in<T, F>(&self, paths: &mut Paths<'_>, mut f: F)
         -> Result<T, BchError>
     where
-        F: for<'a> FnMut(&TransAttempt<'a, 't>, &mut Paths<'_>) -> Result<T, BchError>
+        F: FnMut(&TransAttempt<'t>, &mut Paths<'_>) -> Result<T, BchError>
     {
+        let _scope = AttemptScope::open(self);
         loop {
             let t = self.begin_in(paths);
 
-            match f(&t, paths) {
+            match f(t, paths) {
                 Err(e) if e.is_restart() => continue,
                 Err(e) => {
                     self.attempt_failed(paths);
@@ -253,7 +250,11 @@ impl<'t> BtreeTrans<'t> {
 pub(in crate::btree) struct AttemptKey(());
 
 impl<'f> BtreeTrans<'f> {
-    fn begin(&self) -> TransAttempt<'_, 'f> {
+    fn as_attempt(&self) -> &TransAttempt<'f> {
+        unsafe { &*core::ptr::from_ref(self).cast::<TransAttempt<'f>>() }
+    }
+
+    fn begin(&self) -> &TransAttempt<'f> {
         self.begin_in(&mut self.paths())
     }
 
@@ -261,39 +262,41 @@ impl<'f> BtreeTrans<'f> {
     /// it, and a restart while they are is a restart like any other - that
     /// attempt dropped, and another begun.
     #[inline(always)]
-    fn begin_in(&self, paths: &mut Paths<'_>) -> TransAttempt<'_, 'f> {
+    fn begin_in(&self, paths: &mut Paths<'_>) -> &TransAttempt<'f> {
         let mut traversed = false;
-        let t = loop {
+        loop {
             let restarted = self.restarted().is_some();
-            let t = TransAttempt::new(self, self.begin_raw(paths, AttemptKey(())));
+            self.attempt_restart_count.set(self.begin_raw(paths, AttemptKey(())));
+            self.set_attempt_live(true);
+            self.set_attempt_ended_nested(false);
             if !restarted {
-                break t;
+                break;
             }
 
             traversed = true;
-            match self.path_traverse_all(&t, paths) {
+            match self.path_traverse_all(self.as_attempt(), paths) {
                 Err(e) if e.is_restart() && e != Errcode::transaction_restart_in_traverse_all.into() => {}
                 _ => {
                     self.clear_notrace_relock_fail();
-                    break t;
+                    break;
                 }
             }
-        };
+        }
 
         if traversed {
             self.btree_cache_cannibalize_unlock();
         }
         self.mark_locked(false);
         self.verify_not_unlocked_or_in_restart();
-        t
+        self.as_attempt()
     }
 
     /// begin(), for the write buffer flush, which keeps an attempt across keys
     /// while it holds a leaf write locked, and begins again only once it's let
     /// go: its key is its own.
     #[inline(always)]
-    pub(in crate::btree) fn begin_flush(&self, _: FlushKey) -> TransAttempt<'_, 'f> {
-        self.begin()
+    pub(in crate::btree) fn begin_flush(&self, _: FlushKey) -> (AttemptScope<'_, 'f>, &TransAttempt<'f>) {
+        (AttemptScope::open(self), self.begin())
     }
 
     // use consuming version whenever possible
@@ -301,7 +304,7 @@ impl<'f> BtreeTrans<'f> {
     /// be put.
     #[inline(always)]
     pub(crate) fn abandon_restart(&self) {
-        drop(self.begin());
+        self.begin().end();
     }
 }
 
@@ -320,7 +323,7 @@ impl TransGuard<'_> {
 /// @V; untyped, any key.
 pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = DstRoomIn<BkeyI, &'a mut [u64]>> {
     cursor: C,
-    t:    PhantomData<&'a mut TransAttempt<'a, 't>>,
+    t:    PhantomData<&'a mut TransAttempt<'t>>,
     v:    PhantomData<*const V>,
 }
 
@@ -338,7 +341,7 @@ impl fmt::Display for NoRoom {
     }
 }
 
-impl<'a, 't> TransAttempt<'a, 't> {
+impl<'t> TransAttempt<'t> {
     pub fn raw(&self) -> *mut BtreeTrans<'_> {
         self.check_live();
         self.trans.raw()
@@ -351,7 +354,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// The journal keys, till replay's done: the transaction's ref -
     /// journal_replay_not_finished - holds them, and only begin, which ends
     /// the attempt, lets it go.
-    pub(crate) fn journal_keys(&self) -> Option<&'a JournalKeys> {
+    pub(crate) fn journal_keys(&self) -> Option<&JournalKeys> {
         unlikely(self.trans.journal_replay_not_finished()).then(|| unsafe { self.fs().journal_keys_held() })
     }
 
@@ -366,15 +369,19 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     pub fn verify_not_restarted(&self) {
-        if self.live.get() {
-            self.trans.verify_not_restarted(self.restart_count.get());
+        if self.trans.attempt_live() || self.trans.attempt_ended_nested() {
+            self.trans.verify_not_restarted(self.trans.attempt_restart_count.get());
         }
     }
 
     /// The restarts since the attempt began were a callee's, handled inside it
     /// - a read's own retries, under a data move - and this attempt goes on.
     pub fn restarts_handled(&self) {
-        self.restart_count.set(self.trans.restart_count());
+        self.trans.attempt_restart_count.set(self.trans.restart_count());
+        if self.trans.attempt_ended_nested() {
+            self.trans.set_attempt_ended_nested(false);
+            self.trans.set_attempt_live(true);
+        }
     }
 
     /// Run @f - loops of its own - from inside this attempt, which @f's first
@@ -401,14 +408,14 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// Ended - by ignore_restarts(), close() or owner_and_restart(): the loop
     /// running it must begin anew.
     pub fn is_spent(&self) -> bool {
-        !self.live.get()
+        !self.trans.attempt_live()
     }
 
     /// For what a step does to the transaction itself - a write buffer flush,
     /// a nested loop - which ends this attempt.
-    pub fn trans(&self) -> &'a BtreeTrans<'t> {
+    pub fn trans(&self) -> &BtreeTrans<'t> {
         self.check_live();
-        self.trans
+        &self.trans
     }
 
     pub fn unlock(&self) {
@@ -429,8 +436,22 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     #[inline(always)]
+    fn ok_if_live(&self, what: &str) -> Result<(), BchError> {
+        if self.trans.attempt_live() { Ok(()) } else { Err(self.ended_error(what)) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ended_error(&self, what: &str) -> BchError {
+        if self.trans.attempt_ended_nested() {
+            return self.trans.restart(Errcode::transaction_restart_nested);
+        }
+        self.trans.restarted().unwrap_or_else(|| panic!("{what} in an attempt that ended"))
+    }
+
+    #[inline(always)]
     pub fn relock(&self) -> Result<(), BchError> {
-        assert!(self.live.get(), "relock of an attempt that ended");
+        self.ok_if_live("relock")?;
         self.trans.relock()
     }
 
@@ -463,7 +484,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         disk_res: Option<&DiskReserved>,
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
-        assert!(self.live.get(), "commit in an attempt that ended");
+        self.ok_if_live("commit")?;
         self.trans.commit_trans(self, disk_res, Default::default(), flags.into(), false, |_| ())
     }
 
@@ -476,7 +497,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         flags:     impl Into<CommitOpts>,
         committed: impl FnOnce(&Paths<'_>) -> R,
     ) -> Result<R, BchError> {
-        assert!(self.live.get(), "commit in an attempt that ended");
+        self.ok_if_live("commit")?;
         self.trans.commit_trans(self, disk_res, Default::default(), flags.into(), false, committed)
     }
 
@@ -487,7 +508,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         journal:  CommitJournal<'_, '_>,
         flags:    impl Into<CommitOpts>,
     ) -> Result<(), BchError> {
-        assert!(self.live.get(), "commit in an attempt that ended");
+        self.ok_if_live("commit")?;
         self.trans.commit_trans(self, disk_res, journal, flags.into(), false, |_| ())
     }
 
@@ -591,7 +612,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// them ran attempts of its own.
     #[inline(always)]
     pub fn relock_or_nested(&self) -> Result<(), BchError> {
-        if self.trans.restart_count() != self.restart_count.get() {
+        if self.ran_attempts() {
             return Err(BchError::from(Errcode::transaction_restart_nested));
         }
         self.relock()
@@ -599,11 +620,15 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     #[inline(always)]
     pub(in crate::btree) fn relock_or_nested_in(&self, paths: &mut Paths<'_>) -> Result<(), BchError> {
-        assert!(self.live.get(), "relock of an attempt that ended");
-        if self.trans.restart_count() != self.restart_count.get() {
+        if self.ran_attempts() {
             return Err(BchError::from(Errcode::transaction_restart_nested));
         }
         self.trans.relock_from(paths)
+    }
+
+    #[inline(always)]
+    fn ran_attempts(&self) -> bool {
+        !self.trans.attempt_live() || self.trans.restart_count() != self.trans.attempt_restart_count.get()
     }
 
     /// What @alloc makes: tried in a NORECLAIM scope with the locks held, and
@@ -677,18 +702,16 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// XXX: nothing stops the caller using a key it peeked before a retry.
     pub fn nested<T, F>(&self, mut f: F) -> Result<T, BchError>
     where
-        F: for<'b> FnMut(&TransAttempt<'b, 't>) -> Result<T, BchError>,
+        F: FnMut(&TransAttempt<'t>) -> Result<T, BchError>,
     {
-        let trans = self.trans;
+        let trans = &self.trans;
         let orig_restart_count = trans.restart_count.get();
         let _may_drop = TransMayDropUpdates::new(trans);
 
-        let mut retry;
-        let mut t = self;
         loop {
-            match f(t) {
+            match f(self) {
                 Ok(v) => {
-                    t.verify_not_restarted();
+                    self.verify_not_restarted();
 
                     if trans.restart_count.get() != orig_restart_count {
                         return Err(Errcode::transaction_restart_nested.into());
@@ -696,8 +719,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
                     return Ok(v);
                 }
                 Err(e) if e.is_restart() => {
-                    retry = trans.begin();
-                    t = &retry;
+                    trans.begin();
                 }
                 Err(e) => return Err(e),
             }
@@ -712,23 +734,23 @@ impl<'a, 't> TransAttempt<'a, 't> {
 
     /// @init's T, in this attempt's memory - or the restart that grows it. Its
     /// memory's freed as the transaction next begins.
-    pub fn alloc<T>(&self, init: impl ::pin_init::Init<T>) -> Result<TransBox<'a, 't, T>, BchError> {
+    pub fn alloc<T>(&self, init: impl ::pin_init::Init<T>) -> Result<TransBox<'_, 't, T>, BchError> {
         const { assert!(align_of::<T>() <= align_of::<u64>(), "transaction memory is u64 aligned") };
 
         TransBox::init_in(init, self.allocator()).map_err(|_| self.mem_restart(Layout::new::<T>()))
     }
 
     /// @len Us, zeroed, in this attempt's memory: alloc()'s, of a slice.
-    pub fn alloc_slice<U: ::pin_init::Zeroable>(&self, len: usize) -> Result<TransBox<'a, 't, [U]>, BchError> {
+    pub fn alloc_slice<U: ::pin_init::Zeroable>(&self, len: usize) -> Result<TransBox<'_, 't, [U]>, BchError> {
         const { assert!(align_of::<U>() <= align_of::<u64>(), "transaction memory is u64 aligned") };
 
         let layout = Layout::array::<U>(len).map_err(|_| self.fs().err(Errcode::ENOMEM_trans_kmalloc))?;
         TransBox::try_zeroed_slice_in(len, self.allocator()).map_err(|_| self.mem_restart(layout))
     }
 
-    fn allocator(&self) -> TransAlloc<'a, 't> {
+    fn allocator(&self) -> TransAlloc<'_, 't> {
         self.check_live();
-        TransAlloc(self.trans)
+        TransAlloc(&self.trans)
     }
 
     /// @layout didn't fit: the transaction restarted, to grow its memory.
@@ -737,13 +759,13 @@ impl<'a, 't> TransAttempt<'a, 't> {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
-    pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'a, 't>, BchError> {
+    pub fn bkey_alloc(&self, u64s: u32) -> Result<TransBkey<'_, 't>, BchError> {
         let words = TransBox::leak(self.alloc_slice::<u64>(u64s as usize)?);
 
         Ok(TransBkey { cursor: DstRoomIn::init_storage(words), t: PhantomData, v: PhantomData })
     }
 
-    pub fn bkey_alloc_typed<K: BkeyWhole>(&self) -> Result<TransBkey<'a, 't, K>, BchError> {
+    pub fn bkey_alloc_typed<K: BkeyWhole>(&self) -> Result<TransBkey<'_, 't, K>, BchError> {
         debug_assert_eq!(size_of::<BkeyI<K>>() % size_of::<u64>(), 0);
 
         let u64s = (size_of::<BkeyI<K>>() / size_of::<u64>()) as u32;
@@ -756,7 +778,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(unsafe { k.whole_unchecked() })
     }
 
-    pub fn bkey_copy(&self, k: &BkeyI) -> Result<TransBkey<'a, 't>, BchError> {
+    pub fn bkey_copy(&self, k: &BkeyI) -> Result<TransBkey<'_, 't>, BchError> {
         let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
         dst.reassemble(k.into()).unwrap_or_else(|e| panic!("{e}, as allocated"));
         Ok(dst)
@@ -768,7 +790,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// # Safety
     /// What reads the copy trusts it's valid: only for a filesystem being
     /// damaged on purpose, whatever doesn't validate in @k being the damage.
-    pub unsafe fn bkey_copy_unchecked(&self, k: &AnyKey<Unvalidated>) -> Result<TransBkey<'a, 't>, BchError> {
+    pub unsafe fn bkey_copy_unchecked(&self, k: &AnyKey<Unvalidated>) -> Result<TransBkey<'_, 't>, BchError> {
         let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
         let src = k.as_bytes();
         plain_bytes_mut(dst.as_mut_u64s())[..src.len()].copy_from_slice(src);
@@ -779,7 +801,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// exact copy of is whole - a plain type, not a grown one, whose older
     /// values bkey_make_mut_noupdate() grows.
     pub fn bkey_reassemble<V: MutBkey<Mut = V> + ?Sized>(&self, k: BkeySC<'_, V>)
-        -> Result<TransBkey<'a, 't, V>, BchError>
+        -> Result<TransBkey<'_, 't, V>, BchError>
     {
         let mut dst = self.bkey_alloc(k.k.u64s as u32)?;
         copy_key(dst.as_mut_u64s(), k.k, k.val_bytes());
@@ -791,7 +813,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// A fresh @K: bkey_init()ed header at `pos`, and `val_u64s` of zeroed
     /// value space - at least a @K's min_val_size.
     pub fn bkey_alloc_init<K: BkeyTag + SumRefinement<AnyVal>>(&self, val_u64s: usize, pos: Bpos)
-        -> Result<TransBkey<'a, 't, In<K, Validated>>, BchError>
+        -> Result<TransBkey<'_, 't, In<K, Validated>>, BchError>
     {
         assert!(val_u64s * size_of::<u64>() >= K::MIN_VAL_SIZE,
                 "{val_u64s} u64s of value, shorter than a {:?}'s {}", K::TYPE, K::MIN_VAL_SIZE);
@@ -808,7 +830,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// room for a callee to grow it - and a u64 more past the end, for
     /// varint::decode_fast().
     pub fn bkey_reassemble_room<V: MutBkey<Mut = V> + ?Sized>(&self, k: BkeySC<'_, V>, min_bytes: usize)
-        -> Result<TransBkey<'a, 't, V>, BchError>
+        -> Result<TransBkey<'_, 't, V>, BchError>
     {
         self.reassemble_room(k, min_bytes)
     }
@@ -816,7 +838,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// bkey_reassemble_room(), of any V: the copy as long as @k, read as @k
     /// is - the caller makes it what it's read as after.
     fn reassemble_room<V: ?Sized + BkeyVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
-        -> Result<TransBkey<'a, 't, V>, BchError>
+        -> Result<TransBkey<'_, 't, V>, BchError>
     {
         let k_u64s = k.k.u64s as usize;
         let u64s   = k_u64s.max(min_bytes.div_ceil(size_of::<u64>()));
@@ -830,7 +852,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// @k's own value, zeroes, which is what those fields read as, and the key
     /// covers them, so writes there go in with the commit.
     pub(crate) fn make_mut_noupdate<V: ?Sized + BkeyVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
-        -> Result<TransBkey<'a, 't, V>, BchError>
+        -> Result<TransBkey<'_, 't, V>, BchError>
     {
         let mut dst = self.reassemble_room(k, min_bytes)?;
         dst.k_mut().u64s = dst.buf_u64s() as u8;
@@ -841,7 +863,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// any key's, as it is, or a typed key's, grown to all of its value
     /// (MutBkey).
     pub fn bkey_make_mut_noupdate<V: MutBkey + ?Sized>(&self, k: BkeySC<'_, V>)
-        -> Result<TransBkey<'a, 't, V::Mut>, BchError>
+        -> Result<TransBkey<'_, 't, V::Mut>, BchError>
     {
         let k = self.make_mut_noupdate(k, V::MIN_BYTES)?;
         Ok(unsafe { k.cast() })
@@ -866,7 +888,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
         Ok(BkeyI::from_key(k).expect("peek_slot_typed() checked the type"))
     }
 
-    pub fn btree_increase_depth(&self, iter: &BtreeIter<'a>) -> Result<(), BchError> {
+    pub fn btree_increase_depth<'a>(&'a self, iter: &BtreeIter<'a>) -> Result<(), BchError> {
         let trans = self.trans();
         increase_depth(self, &mut trans.paths(), iter.path, CommitOpts::new())
     }
@@ -950,8 +972,8 @@ impl<'a, 't> TransAttempt<'a, 't> {
     }
 
     /// @node, which @iter is at, rewritten.
-    pub(crate) fn btree_node_rewrite(
-        &self,
+    pub(crate) fn btree_node_rewrite<'a>(
+        &'a self,
         iter:        &mut BtreeIter<'a>,
         node:        BtreeNodeRef,
         target:      TargetEncoded,
@@ -1120,7 +1142,7 @@ impl<'a, 't> TransBkey<'a, 't> {
     /// # Safety
     /// @ptr is a key valid and the caller's to edit while @t's attempt runs,
     /// and @buf_u64s u64s there are its.
-    pub(crate) unsafe fn from_raw_room(_t: &TransAttempt<'_, '_>, ptr: *mut BkeyI<Val>, buf_u64s: u32) -> Self {
+    pub(crate) unsafe fn from_raw_room(_t: &TransAttempt<'_>, ptr: *mut BkeyI<Val>, buf_u64s: u32) -> Self {
         assert!(!ptr.is_null(), "a key with room");
         let room = unsafe {
             DstRoomIn::from_storage_unchecked(core::slice::from_raw_parts_mut(ptr.cast::<u64>(), buf_u64s as usize))

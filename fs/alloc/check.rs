@@ -54,7 +54,7 @@ enum KeyOrHole<'k> {
 /// The key at @iter, or the hole there - as far as @end, the end of @iter's
 /// leaf node, and U32_MAX positions on, whichever comes first: as
 /// BTREE_ITER_slots does for an extents btree, on a btree that isn't one.
-fn get_key_or_hole<'k, 't>(t: &'k TransAttempt<'_, 't>, iter: &'k mut BtreeIter<'t>, mut end: Bpos)
+fn get_key_or_hole<'k, 't>(t: &'k TransAttempt<'t>, iter: &'k mut BtreeIter<'t>, mut end: Bpos)
     -> Result<KeyOrHole<'k>, BchError>
 {
     let (iter, k) = iter.peek_slot_shared(t)?;
@@ -112,7 +112,7 @@ fn next_bucket(fs: &Fs, ca: &mut Option<DevRef>, bucket: &mut Bpos) -> bool {
 /// end; @iter back shared, for updates at the key. @ca: the device of a hole
 /// returned.
 fn get_key_or_real_bucket_hole<'k, 't>(
-    t:    &'k TransAttempt<'_, 't>,
+    t:    &'k TransAttempt<'t>,
     iter: &'k mut BtreeIter<'t>,
     ca:   &mut Option<DevRef>,
 ) -> Result<Option<(&'k BtreeIter<'t>, KeyOrHole<'k>)>, BchError> {
@@ -162,7 +162,7 @@ fn get_key_or_real_bucket_hole<'k, 't>(
 /// (@discard) or freespace: reported, and, if @repair, offered to fix.
 /// Ok(false) - ignored, or not fixed - ends the check of @alloc_k.
 pub(crate) fn need_discard_or_freespace_err(
-    t:       &TransAttempt<'_, '_>,
+    t:       &TransAttempt<'_>,
     alloc_k: BkeySC<'_>,
     set:     bool,
     discard: bool,
@@ -185,7 +185,7 @@ pub(crate) fn need_discard_or_freespace_err(
 /// Alloc key @alloc_k, at @alloc_iter, against need_discard, freespace,
 /// bucket_gens and the stripes btree.
 fn check_alloc_key<'t>(
-    t:            &TransAttempt<'_, 't>,
+    t:            &TransAttempt<'t>,
     alloc_k:      BkeySC<'_>,
     alloc_iter:   &BtreeIter<'t>,
     iters:        &mut DerivedIters<'t>,
@@ -267,7 +267,7 @@ fn check_alloc_key<'t>(
 /// The alloc btree's hole from @start, buckets of @ca, against the freespace
 /// btree - @end cut to the freespace key there.
 fn check_alloc_hole_freespace<'t>(
-    t:              &TransAttempt<'_, 't>,
+    t:              &TransAttempt<'t>,
     ca:             &Dev,
     start:          Bpos,
     end:            &mut Bpos,
@@ -298,7 +298,7 @@ fn check_alloc_hole_freespace<'t>(
 /// The alloc btree's hole from @start against the bucket_gens btree: gens
 /// there zero - @end cut to the bucket_gens key there:
 fn check_alloc_hole_bucket_gens<'t>(
-    t:                &TransAttempt<'_, 't>,
+    t:                &TransAttempt<'t>,
     start:            Bpos,
     end:              &mut Bpos,
     bucket_gens_iter: &mut BtreeIter<'t>,
@@ -351,7 +351,7 @@ struct DerivedIters<'t> {
 /// The alloc key or hole at @iter, checked and committed, and @iter on past
 /// it - false at the end.
 fn check_btree_alloc_iter<'t>(
-    t:            &TransAttempt<'_, 't>,
+    t:            &TransAttempt<'t>,
     ca:           &mut Option<DevRef>,
     iter:         &mut BtreeIter<'t>,
     iters:        &mut DerivedIters<'t>,
@@ -412,7 +412,7 @@ fn check_btree_alloc(fs: &Fs, trans: &TransGuard<'_>) -> Result<(), BchError> {
 }
 
 /// Need_discard entry @iter against the bucket's alloc key:
-fn check_discard_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, last_flushed: &mut WbMaybeFlush)
+fn check_discard_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, last_flushed: &mut WbMaybeFlush)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -472,7 +472,7 @@ impl FreespaceCheck {
 /// and journal_seq_empty, if it's good. A bad one - for a bucket that doesn't
 /// exist, or isn't free, or of other gen bits - is reported, and if fsck says
 /// fix, deleted as @who repairs.
-pub(crate) fn check_freespace_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, who: FreespaceCheck)
+pub(crate) fn check_freespace_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, who: FreespaceCheck)
     -> Result<(u8, u64), BchError>
 {
     let fs = t.fs();
@@ -515,7 +515,7 @@ pub(crate) fn check_freespace_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>
 /// Bad freespace entry @iter deleted, and the error the check ends with: in
 /// place, the attempt restarted - or for the allocator, by a recheck spawned,
 /// and bucket_not_allocatable.
-fn delete_freespace_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, who: FreespaceCheck) -> BchError {
+fn delete_freespace_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, who: FreespaceCheck) -> BchError {
     let fs = t.fs();
     if who == FreespaceCheck::Allocator {
         let pos = Bbpos { btree: iter.btree(), pos: iter.pos() };
@@ -534,7 +534,7 @@ fn delete_freespace_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, who: Fre
 
 /// check_freespace_key(), repairing in place: an entry left bad - fsck said
 /// not to fix it - isn't an error.
-fn repair_freespace_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, who: FreespaceCheck)
+fn repair_freespace_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, who: FreespaceCheck)
     -> Result<(), BchError>
 {
     match check_freespace_key(t, iter, who) {
@@ -559,7 +559,7 @@ fn recheck_freespace_key(fs: &Fs, pos: Bbpos) -> Result<(), BchError> {
 
 /// Bucket_gens key @k, at @iter, against the device's buckets - gens for
 /// buckets that exist were checked against their alloc keys:
-fn check_bucket_gens_key(t: &TransAttempt<'_, '_>, iter: &BtreeIter<'_>, k: BkeySC<'_>)
+fn check_bucket_gens_key(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, k: BkeySC<'_>)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -650,7 +650,7 @@ crate::recovery_pass!(check_alloc_info => check_alloc_info);
 /// Alloc key @alloc_k, at @alloc_iter, against the lrus it should be in - its
 /// device's fragmentation lru, and for cached data, its read lru:
 fn check_alloc_to_lru_ref<'t>(
-    t:            &TransAttempt<'_, 't>,
+    t:            &TransAttempt<'t>,
     alloc_iter:   &BtreeIter<'t>,
     alloc_k:      BkeySC<'_>,
     last_flushed: &mut WbMaybeFlush,
@@ -713,7 +713,7 @@ crate::recovery_pass!(check_alloc_to_lru_refs => check_alloc_to_lru_refs);
 /// The alloc key or hole at @iter, short of @end, into the freespace,
 /// need_discard and need_gc_gens btrees, committed, and @iter on past it:
 /// dev_freespace_init_iter().
-fn dev_freespace_init_iter<'t>(t: &TransAttempt<'_, 't>, ca: &Dev, iter: &mut BtreeIter<'t>,
+fn dev_freespace_init_iter<'t>(t: &TransAttempt<'t>, ca: &Dev, iter: &mut BtreeIter<'t>,
                                end: Bpos) -> Result<(), BchError> {
     match get_key_or_hole(t, iter, end)? {
         // Live keys, one at a time:

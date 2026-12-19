@@ -79,7 +79,7 @@ pub(crate) struct DevDrop<'e> {
 }
 
 impl DevDrop<'_> {
-    fn drop_ptrs<'a, 't>(&mut self, t: &TransAttempt<'a, 't>, k: BkeySC<'_, Ptrs>)
+    fn drop_ptrs<'a, 't>(&mut self, t: &'a TransAttempt<'t>, k: BkeySC<'_, Ptrs>)
         -> Result<Option<TransBkey<'a, 't>>, BchError>
     {
         let fs = t.fs();
@@ -115,7 +115,7 @@ impl DevDrop<'_> {
         Ok(Some(n))
     }
 
-    fn btree_node<'a>(&mut self, t: &TransAttempt<'a, '_>, iter: &mut BtreeIter<'a>, b: BtreeNodeRef)
+    fn btree_node<'a>(&mut self, t: &'a TransAttempt<'_>, iter: &mut BtreeIter<'a>, b: BtreeNodeRef)
         -> Result<(), BchError>
     {
         /* a copy: drop_ptrs() looks up the io options */
@@ -125,7 +125,7 @@ impl DevDrop<'_> {
         t.btree_node_update_key(iter, b, n, CommitFlags::empty(), false)
     }
 
-    fn usrdata_key<'a>(&mut self, t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_, Ptrs>)
+    fn usrdata_key<'a>(&mut self, t: &'a TransAttempt<'_>, iter: &BtreeIter<'a>, k: BkeySC<'_, Ptrs>)
         -> Result<(), BchError>
     {
         let Some(mut n) = self.drop_ptrs(t, k)? else { return Ok(()) };
@@ -152,7 +152,7 @@ impl DevDrop<'_> {
     /// extents are recorded lost first, in transactions of their own -
     /// @recorded, the stripe last recorded, so the restart that follows
     /// doesn't record it again.
-    fn stripe<'a>(&mut self, t: &TransAttempt<'a, '_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, open: &mut Option<u64>,
+    fn stripe<'a>(&mut self, t: &'a TransAttempt<'_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, open: &mut Option<u64>,
                   recorded: &mut u64) -> Result<(), BchError> {
         let fs = t.fs();
         let Some(old) = k.arm::<Stripe>() else { return Ok(()) };
@@ -301,7 +301,7 @@ impl DevDrop<'_> {
         Ok(())
     }
 
-    fn bp(&mut self, t: &TransAttempt<'_, '_>, bp: BkeySC<'_, Backpointer>, mut last_flushed: WbFlush<'_>,
+    fn bp(&mut self, t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>, mut last_flushed: WbFlush<'_>,
           open_stripe: &mut Option<u64>, recorded_stripe: &mut u64) -> Result<(), BchError>
     {
         let fs = t.fs();

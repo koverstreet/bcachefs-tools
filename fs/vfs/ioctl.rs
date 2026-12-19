@@ -504,7 +504,7 @@ struct WalkDown {
 impl WalkDown {
     /// None if the walk doesn't reach @start: @n isn't under it, a rename
     /// raced it, or an inode's gone.
-    fn find(t: &TransAttempt<'_, '_>, n: SubvolInum, start: SubvolInum) -> Result<Option<Self>, BchError> {
+    fn find(t: &TransAttempt<'_>, n: SubvolInum, start: SubvolInum) -> Result<Option<Self>, BchError> {
         let mut path = PathUp::new();
         let mut d_type = None;
         let mut chain: Vec<SubvolInum> = Vec::new();
@@ -549,7 +549,7 @@ impl WalkDown {
     /// MAY_EXEC on the directories above, less @opened, what open() checked
     /// on the start. If they pass, @n's path goes to @out. Unlocked: reading
     /// an ACL takes its own transaction.
-    fn visible(&self, t: &TransAttempt<'_, '_>, caller: Caller<'_>, listing: u32, opened: u32,
+    fn visible(&self, t: &TransAttempt<'_>, caller: Caller<'_>, listing: u32, opened: u32,
                out: &mut Printbuf) -> Result<bool, BchError> {
         t.unlock();
         for (k, i) in self.dirs.iter().enumerate() {
@@ -570,7 +570,7 @@ impl WalkDown {
 
 /// A recursive READDIR_FLAGS entry's d_type, if the caller may see it. open()
 /// checked MAY_READ on @dir.
-fn readdir_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, n: SubvolInum, dir: SubvolInum,
+fn readdir_visible(t: &TransAttempt<'_>, caller: Caller<'_>, n: SubvolInum, dir: SubvolInum,
                    out: &mut Printbuf) -> Result<Option<DType>, BchError> {
     let Some(w) = WalkDown::find(t, n, dir)? else { return Ok(None) };
     let Some(d_type) = w.d_type else { return Ok(None) };
@@ -578,14 +578,14 @@ fn readdir_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, n: SubvolInum, 
 }
 
 /// No open checked the root.
-fn to_path_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, n: SubvolInum,
+fn to_path_visible(t: &TransAttempt<'_>, caller: Caller<'_>, n: SubvolInum,
                    out: &mut Printbuf) -> Result<bool, BchError> {
     let Some(w) = WalkDown::find(t, n, SubvolInum::ROOT)? else { return Ok(false) };
     w.visible(t, caller, c::MAY_READ, 0, out)
 }
 
 /// @start is the root of @root's parent subvolume.
-fn subvol_visible(t: &TransAttempt<'_, '_>, caller: Caller<'_>, root: SubvolInum, start: SubvolInum,
+fn subvol_visible(t: &TransAttempt<'_>, caller: Caller<'_>, root: SubvolInum, start: SubvolInum,
                   out: &mut Printbuf) -> Result<bool, BchError> {
     let Some(w) = WalkDown::find(t, root, start)? else { return Ok(false) };
     w.visible(t, caller, c::MAY_EXEC, 0, out)
