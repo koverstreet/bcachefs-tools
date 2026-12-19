@@ -25,7 +25,6 @@
 //! again - see backpointers.rs.
 
 use core::ops::{ControlFlow, RangeInclusive};
-use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointers_maybe_flush,
     bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
@@ -47,7 +46,6 @@ use crate::data::extents_format::{BtreePtrV2, Extent};
 use crate::data::ptrs::{extents_match, BkeyVPtrs, Ptrs};
 use crate::data::reflink::make_extent_indirect;
 use crate::data::reflink_format::ReflinkP;
-use bitvec::slice::BitSlice;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Backpointer, BkeyType, Bpos, Btree, DataType, MetadataVersion};
 use crate::fs::{Dev, Fs};
@@ -55,38 +53,10 @@ use crate::init::damage;
 use crate::init::error::id;
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::init::progress::Progress;
-use crate::locking::{Locked, Mutex};
 use crate::sb::members_format::MEMBER_INVALID;
-use crate::types::bits_to_longs;
-use crate::util::rcu::{read_lock, RcuArray, ReadGuard};
+use crate::util::rcu::read_lock;
 use crate::util::{Printbuf, ToText};
 use crate::{fsck_err, inode_fsck_err, prt};
-use cstruct_macros::{Init, MaybeZeroable, Publish};
-use pin_init::pin_data;
-
-/// A BucketBitmap's words: replaced by a copy when the device grows.
-pub type BucketBitmapWords = RcuArray<AtomicUsize>;
-
-/// A BucketBitmap's bits: read without its lock - by copygc, while a
-/// check sets and frees them - so they're atomic words under RCU.
-#[repr(C)]
-#[derive(MaybeZeroable, Publish)]
-pub struct BucketBits {
-    pub buckets: BucketBitmapWords,
-    /// Bits set
-    pub nr:      u64,
-}
-
-/// One bit per bucket of a device, allocated when the first is set:
-/// check_extents_to_backpointers' buckets whose backpointers don't add up, and
-/// those with none. The lock serializes setting, growing and freeing.
-#[pin_data]
-#[derive(MaybeZeroable, Init)]
-pub struct BucketBitmap {
-    #[pin]
-    #[init(crate::new_lock!((), ::pin_init::zeroed(), "BucketBitmap::bits"))]
-    pub bits: Locked<Mutex, (), BucketBits>,
-}
 
 fn check_backpointer_has_valid_bucket(t: &TransAttempt<'_>, k: BkeySC<'_>,
                                       last_flushed: &mut WbMaybeFlush) -> Result<(), BchError> {
@@ -478,9 +448,9 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
         backpointers_maybe_flush(t, alloc_k, last_flushed)?;
     }
 
-    ca.bucket_backpointer_mismatch.set(&ca, alloc_k.k.p.offset)?;
+    ca.bucket_backpointer_mismatch.put(&ca, alloc_k.k.p.offset, true).or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
     if sectors.is_empty() && want.stripes.is_none_or(|_| nr_stripe_bps == 0) {
-        ca.bucket_backpointer_empty.set(&ca, alloc_k.k.p.offset)?;
+        ca.bucket_backpointer_empty.put(&ca, alloc_k.k.p.offset, true).or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
     }
     Ok(true)
 }
@@ -927,62 +897,4 @@ fn check_backpointers_to_extents(fs: &Fs) -> Result<(), BchError> {
 
 crate::recovery_pass!(check_backpointers_to_extents => check_backpointers_to_extents);
 
-impl BucketBitmap {
-    pub fn nr(&self) -> u64 {
-        self.bits.nr.get()
-    }
 
-    /// Empty if it isn't allocated.
-    pub fn bits<'a>(&'a self, rcu: &'a ReadGuard) -> &'a BitSlice<AtomicUsize> {
-        BitSlice::from_slice(self.bits.buckets.read(rcu))
-    }
-
-    pub fn test(&self, b: u64) -> bool {
-        self.bits.buckets.with(|w| BitSlice::<AtomicUsize>::from_slice(w).test(b as usize))
-    }
-
-    /// The first allocates the bitmap.
-    pub fn set(&self, ca: &Dev, b: u64) -> Result<(), BchError> {
-        let mut l = self.bits.lock();
-        let w = l.published();
-
-        if w.buckets.with(|words| words.is_empty()) {
-            w.buckets.rebuild(bits_to_longs(ca.mi.nbuckets() as usize), |_| ())
-                .or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
-        }
-
-        if !w.buckets.with(|words| BitSlice::<AtomicUsize>::from_slice(words)
-                                       .replace_aliased(b as usize, true, Ordering::SeqCst)) {
-            *w.nr.place() += 1;
-        }
-        Ok(())
-    }
-
-    /// Only if it's allocated: a copy, the old words freed after a grace period.
-    pub fn resize(&self, ca: &Dev, nbuckets: u64) -> Result<(), BchError> {
-        let mut l = self.bits.lock();
-        let w = l.published();
-
-        if w.buckets.with(|old| old.is_empty()) {
-            return Ok(());
-        }
-
-        w.buckets.rebuild(bits_to_longs(nbuckets as usize), |new| {
-            w.buckets.with(|old| {
-                for (n, o) in new.iter_mut().zip(old) {
-                    *n.get_mut() = o.load(Ordering::Relaxed);
-                }
-            })
-        })
-        .or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))
-    }
-
-    /// The words are freed after a grace period.
-    pub fn free(&self) {
-        let mut l = self.bits.lock();
-        let w = l.published();
-
-        w.buckets.clear();
-        w.nr.set(0);
-    }
-}

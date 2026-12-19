@@ -682,7 +682,7 @@ impl BpExtents {
         match self.owner {
             BpOwner::Bucket { pos, copygc } => {
                 let Some(ca) = fs.dev_get(pos.inode as u32) else { return Ok(()) };
-                ca.bucket_backpointer_mismatch.set(&ca, pos.offset)?;
+                ca.bucket_backpointer_mismatch.put(&ca, pos.offset, true).or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
                 schedule_backpointers_repair(&ca, pos.offset, copygc);
             }
             BpOwner::StripeBlock { idx, block } => {
