@@ -581,7 +581,7 @@ fn trigger_extent_key(t: &TransAttempt<'_, '_>, btree: Btree, level: u32, k: Bke
             nr_required = 0;
         } else {
             replicas_sectors += disk_sectors;
-            devs.push(p.ptr.dev());
+            devs.insert(devs.partition_point(|&d| d < p.ptr.dev()), p.ptr.dev());
         }
 
         if compression_type != CompressionType::none && p.crc.compression_type != compression_type {

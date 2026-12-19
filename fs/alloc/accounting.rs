@@ -52,7 +52,6 @@ pub use crate::data::reconcile::format::ReconcileType;
 
 use core::num::Wrapping;
 use core::ops::Range;
-use crate::data_structures::sort::insertion_sort;
 use crate::alloc::accounting_mem::{self, mem_read, mem_read_locked, usage_of, Delta, MarkHeld};
 use crate::alloc::buckets::FsUsageBase;
 use crate::alloc::replicas::{replicas_acct, SbEntry};
@@ -324,21 +323,8 @@ impl BkeyOps for Accounting {
     }
 }
 
-fn normalized_bpos(pos: &DiskAccountingPos) -> Bpos {
-    match pos.get() {
-        Ok(DiskAccountingPosRef::replicas(r)) => {
-            let mut devs = [0u8; BPOS_SIZE];
-            let devs = &mut devs[..r.devs.len()];
-            devs.copy_from_slice(&r.devs);
-            insertion_sort(devs);
-            replicas_acct(r.data_type.get(), r.nr_required, devs).to_bpos()
-        }
-        _ => pos.to_bpos(),
-    }
-}
-
 pub(crate) fn mod_normal(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
-    let p = normalized_bpos(pos);
+    let p = pos.to_bpos();
 
     let accounting = &t.trans().accounting;
     let queued = t.subbuf_find_mut(accounting, |k| {
@@ -366,7 +352,7 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &
 
 fn mod_gc(t: &TransAttempt<'_, '_>, pos: &DiskAccountingPos, d: &[u64]) -> Result<(), BchError> {
     let fs = t.fs();
-    let a = Delta { p: normalized_bpos(pos), d };
+    let a = Delta { p: pos.to_bpos(), d };
     accounting_mem::mem_add(fs, a, true, &mut fs.mark_lock().read()).map(|_| ())
 }
 
