@@ -895,6 +895,7 @@ fn mount(cli: Cli) -> std::process::ExitCode {
         let fuse_cli = super::fusemount::Cli {
             options: if options.is_empty() { None } else { Some(options) },
             foreground: false,
+            daemon_fd: None,
             device: cli.dev.clone(),
             mountpoint: cli.mountpoint.as_ref()
                 .map(|p| p.to_string_lossy().into_owned())

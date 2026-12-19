@@ -223,10 +223,6 @@ pub fn build_cli() -> clap::Command {
     cmd
 }
 
-pub fn defers_shrinkers(name: &str) -> bool {
-    name == "mount" || name == "fusemount"
-}
-
 // ── Cross-module groups (assembled here) ─────────────────────────────
 
 static FS_CMD: CmdDef = CmdDef {

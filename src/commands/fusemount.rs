@@ -1,8 +1,9 @@
 // FUSE mount for bcachefs: fuser's Filesystem trait over the same code the
 // kernel driver runs, so a filesystem can be mounted without the module.
 //
-// Daemonizing: we fork before any thread starts - shrinker threads and
-// fs_start come after. The daemon lives as long as the mount, not the process
+// Daemonizing: the daemon is this binary run again, with --daemon-fd, not a
+// fork: the caller has threads - executors, shrinkers - and fork() keeps only
+// the one calling it. The daemon lives as long as the mount, not the process
 // that mounted it, so it gets a systemd scope of its own; otherwise stopping
 // the caller's scope (xfstests stops one per test) kills it and leaves a dead
 // mount.
@@ -68,14 +69,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::ffi::{c_long, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustix::event::epoll::EventFlags;
 use rustix::mount::MountFlags;
+use anyhow::Context;
 
 use crate::wrappers::fs::FsExt;
 use bcachefs_kernel::c;
@@ -96,7 +100,6 @@ use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef, Vfs};
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::os::kthread::KthreadRef;
 use bcachefs_kernel::os::sched::{linux_thread_init, ring_poll, ring_supported};
-use bcachefs_kernel::os::shrinker::linux_shrinkers_init;
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
 use bcachefs_kernel::util::alloc::Flags;
@@ -1311,6 +1314,10 @@ pub struct Cli {
     #[arg(short = 'f')]
     pub foreground: bool,
 
+    /// The daemon's: the pipe it reports to its caller on
+    #[arg(long, hide = true)]
+    pub daemon_fd: Option<i32>,
+
     /// Device(s) to mount (dev1:dev2:...)
     pub device: String,
 
@@ -1823,67 +1830,14 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     if cli.foreground {
         let (fs, mount, held) = open_fs(&cli.device, bch_opts, ms_flags)
             .map_err(|e| stage_error(CHILD_ERR_OPEN, &format!("{e:#}")))?;
-        linux_shrinkers_init();
         return mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, None)
             .map_err(|(stage, reason)| stage_error(stage, &reason));
     }
 
-    // Daemonize with pipe-based synchronization.
-    //
-    // The parent must not return until the FUSE mount is established,
-    // otherwise mount(8) reports success before the mountpoint is usable.
-    // The child signals readiness from the FUSE init() callback, which
-    // fires after the kernel has acknowledged the mount.
-    //
-    // fork() comes before anything of the filesystem's: the superblock scan,
-    // Fs::open(), the threads they start - the http server's, the shrinkers',
-    // the executors - and the IO rings they make. Only the calling thread
-    // survives fork(), with whatever the others held, and a ring is shared
-    // with the parent. So the child does all of it, reporting a failure over
-    // the pipe. It keeps the caller's stdio until it's opened the filesystem,
-    // so what open says on failure reaches the caller, and the caller's
-    // session until it's mounted, so a ^C meanwhile stops it.
-    let (read_fd, write_fd) = rustix::pipe::pipe()?;
-
-    let pid = unsafe { libc::fork() };
-    if pid < 0 {
-        anyhow::bail!("fork() failed");
-    }
-
-    if pid > 0 {
-        move_to_own_scope(pid, &cli.device, &cli.mountpoint);
-
-        // Parent: wait for child to signal mount readiness
-        drop(write_fd);
-        let mut pipe = File::from(read_fd);
-
-        // Read the status byte on its own. On success the child carries on as
-        // the daemon, holding its end of the pipe open, so there is no EOF to
-        // wait for and reading to end here would hang the mount.
-        let mut status = [0u8; 1];
-        let got = pipe.read(&mut status)?;
-
-        if got == 1 && status[0] == CHILD_OK {
-            std::process::exit(0);
-        }
-
-        // A failing child writes stage and reason in a single write and
-        // then exits, so the rest is already queued and EOF follows.
-        let mut buf = Vec::with_capacity(1 + CHILD_MSG_MAX);
-        if got == 1 {
-            buf.push(status[0]);
-        }
-        let _ = pipe.take(CHILD_MSG_MAX as u64).read_to_end(&mut buf);
-        let pid = rustix::process::Pid::from_raw(pid)
-            .ok_or_else(|| anyhow::anyhow!("invalid child pid {}", pid))?;
-        let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
-
-        let reason = String::from_utf8_lossy(buf.get(1..).unwrap_or_default());
-        return Err(stage_error(buf.first().copied().unwrap_or(CHILD_OK), reason.trim()));
-    }
-
-    // Child
-    drop(read_fd);
+    let Some(write_fd) = cli.daemon_fd else {
+        return spawn_daemon(&cli);
+    };
+    let write_fd = unsafe { OwnedFd::from_raw_fd(write_fd) };
 
     let (fs, mount, held) = match open_fs(&cli.device, bch_opts, ms_flags) {
         Ok(opened) => opened,
@@ -1909,8 +1863,6 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
         rustix::stdio::dup2_stderr(&log)?;
     }
 
-    linux_shrinkers_init();
-
     match mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, Some(&write_fd)) {
         Ok(()) => eprintln!("fusemount: unmounted"),
         Err((stage, reason)) => {
@@ -1921,6 +1873,53 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Start the daemon, and wait for it to say it's mounted - or why it failed:
+/// mount(8) mustn't report success before the mountpoint is usable. It
+/// keeps our stdio until it's opened the filesystem, so what open says on
+/// failure reaches the caller, and our session until it's mounted, so a ^C
+/// meanwhile stops it.
+fn spawn_daemon(cli: &Cli) -> anyhow::Result<()> {
+    let (read_fd, write_fd) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    let fd = write_fd.as_raw_fd();
+
+    let mut cmd = Command::new("/proc/self/exe");
+    cmd.arg0("bcachefs").arg("fusemount").arg("--daemon-fd").arg(fd.to_string());
+    if let Some(o) = &cli.options {
+        cmd.arg("-o").arg(o);
+    }
+    cmd.arg("--").arg(&cli.device).arg(&cli.mountpoint);
+    unsafe {
+        cmd.pre_exec(move || Ok(rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?));
+    }
+    let mut child = cmd.spawn().context("starting the fuse daemon")?;
+    drop(write_fd);
+
+    move_to_own_scope(child.id() as libc::pid_t, &cli.device, &cli.mountpoint);
+
+    // Read the status byte on its own. On success the daemon carries on,
+    // holding its end of the pipe open, so there is no EOF to wait for and
+    // reading to end here would hang the mount.
+    let mut pipe = File::from(read_fd);
+    let mut status = [0u8; 1];
+    let got = pipe.read(&mut status)?;
+
+    if got == 1 && status[0] == CHILD_OK {
+        std::process::exit(0);
+    }
+
+    // A failing daemon writes stage and reason in a single write and then
+    // exits, so the rest is already queued and EOF follows.
+    let mut buf = Vec::with_capacity(1 + CHILD_MSG_MAX);
+    if got == 1 {
+        buf.push(status[0]);
+    }
+    let _ = pipe.take(CHILD_MSG_MAX as u64).read_to_end(&mut buf);
+    let _ = child.wait();
+
+    let reason = String::from_utf8_lossy(buf.get(1..).unwrap_or_default());
+    Err(stage_error(buf.first().copied().unwrap_or(CHILD_OK), reason.trim()))
 }
 
 /// Mount, start the filesystem and serve it until it's unmounted - with
