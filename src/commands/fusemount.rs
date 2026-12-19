@@ -192,15 +192,16 @@ fn dtype_to_filetype(dtype: DType) -> FileType {
 
 /// Bytes the daemonising child sends its parent over the sync pipe.
 ///
-/// The parent cannot see the child's stderr -- daemon mode sends it to
-/// /dev/null, deliberately, since 8d2ea5aef1 -- so anything it is to report has
-/// to come through here. Reporting every failure as a FUSE problem sends people
-/// looking in the wrong place.
+/// The parent cannot see the child's stderr once it's opened the filesystem --
+/// daemon mode sends it to /dev/null, deliberately, since 8d2ea5aef1 -- so
+/// anything it is to report has to come through here. Reporting every failure
+/// as a FUSE problem sends people looking in the wrong place.
 const CHILD_OK: u8            = 0;
 const CHILD_ERR_FS_START: u8  = 1;
 const CHILD_ERR_MOUNT: u8     = 2;
 /// After start, before serving: the filesystem is up but nothing ever served it.
 const CHILD_ERR_SETUP: u8     = 3;
+const CHILD_ERR_OPEN: u8      = 4;
 
 /// Bounded well under a pipe buffer so the child never blocks writing it, even
 /// if the parent is slow to read.
@@ -759,8 +760,10 @@ impl Filesystem for BcachefsFs {
                            inode's mode even where a default ACL says otherwise");
             }
         }
-        // Signal parent that mount is established
+        // Signal parent that mount is established - out of the caller's
+        // session first, as a daemon
         if let Some(fd) = self.signal_fd.take() {
+            let _ = rustix::process::setsid();
             signal_parent(fd, CHILD_OK, "");
         }
         Ok(())
@@ -1757,13 +1760,15 @@ fn journal_stream() -> Option<UnixStream> {
     Some(s)
 }
 
-pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
+/// The filesystem on @device, opened: its superblocks scanned, its devices
+/// locked against another fusemount - and, for fuseblk, the other members
+/// claimed - held until destroy().
+fn open_fs(device: &String, mut bch_opts: OptsGiven, ms_flags: MountFlags)
+    -> anyhow::Result<(OpenFs, FuseMount, Vec<File>)>
+{
     use crate::device_scan::scan_sbs;
 
-    let (mut bch_opts, mount_options, ms_flags) =
-        parse_fuse_mount_options(&cli.device, cli.options.as_deref())?;
-
-    let sbs = crate::util::stderr_unless_error(|| scan_sbs(&cli.device, &bch_opts))?;
+    let sbs = crate::util::stderr_unless_error(|| scan_sbs(device, &bch_opts))?;
     let devs: Vec<PathBuf> = sbs.iter().map(|(p, _)| p.clone()).collect();
 
     let mount = match devs.first() {
@@ -1776,16 +1781,19 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
         bch_opts.set_noexcl(true);
     }
 
-    // Held until destroy(), with the claims below: see lock_devices(). Across
-    // the fork, the child's copies keep them.
     let mut held = lock_devices(&devs)?;
 
-    let fs = crate::util::stderr_unless_error(|| Fs::open(&devs, bch_opts))
-        .map_err(|e| anyhow::anyhow!("Error opening filesystem: {}", e))?;
+    let fs = crate::util::stderr_unless_error(|| Fs::open(&devs, bch_opts))?;
 
     if let FuseMount::Fuseblk { .. } = &mount {
         held.extend(claim_devices(&devs[1..])?);
     }
+    Ok((fs, mount, held))
+}
+
+pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
+    let (bch_opts, mount_options, ms_flags) =
+        parse_fuse_mount_options(&cli.device, cli.options.as_deref())?;
 
     let mut config = Config::default();
     config.mount_options = mount_options;
@@ -1807,6 +1815,8 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     let atime = AtimeOpts::from_ms_flags(ms_flags);
 
     if cli.foreground {
+        let (fs, mount, held) = open_fs(&cli.device, bch_opts, ms_flags)
+            .map_err(|e| stage_error(CHILD_ERR_OPEN, &format!("{e:#}")))?;
         shrinkers_init();
         return mount_and_serve(fs, &cli.mountpoint, &mount, &config, atime, held, None)
             .map_err(|(stage, reason)| stage_error(stage, &reason));
@@ -1819,8 +1829,14 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     // The child signals readiness from the FUSE init() callback, which
     // fires after the kernel has acknowledged the mount.
     //
-    // fork() must happen before spawning threads (linux_shrinkers_init, the
-    // filesystem's start()) because only the calling thread survives fork().
+    // fork() comes before anything of the filesystem's: the superblock scan,
+    // Fs::open(), the threads they start - the http server's, the shrinkers',
+    // the executors - and the IO rings they make. Only the calling thread
+    // survives fork(), with whatever the others held, and a ring is shared
+    // with the parent. So the child does all of it, reporting a failure over
+    // the pipe. It keeps the caller's stdio until it's opened the filesystem,
+    // so what open says on failure reaches the caller, and the caller's
+    // session until it's mounted, so a ^C meanwhile stops it.
     let (read_fd, write_fd) = rustix::pipe::pipe()?;
 
     let pid = unsafe { libc::fork() };
@@ -1829,10 +1845,6 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
     }
 
     if pid > 0 {
-        // The child owns the filesystem now: the parent's copy must never
-        // shut it down, not even on the error paths below.
-        let _ = std::mem::ManuallyDrop::new(fs);
-
         move_to_own_scope(pid, &cli.device, &cli.mountpoint);
 
         // Parent: wait for child to signal mount readiness
@@ -1866,14 +1878,14 @@ pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
 
     // Child
     drop(read_fd);
-    rustix::process::setsid()?;
 
-    // The daemon needs its own http server: only the calling thread survives
-    // fork(), so the parent's is gone. This is the call that used to happen
-    // from a pthread_atfork child handler -- which also fired in the child of
-    // every other fork, including the one that execs fusermount3, where
-    // binding a socket and spawning threads is not allowed.
-    crate::http::start_lazy();
+    let (fs, mount, held) = match open_fs(&cli.device, bch_opts, ms_flags) {
+        Ok(opened) => opened,
+        Err(e) => {
+            signal_parent(write_fd, CHILD_ERR_OPEN, &format!("{e:#}"));
+            std::process::exit(1);
+        }
+    };
 
     // Daemon mode must not hold on to the caller's stdio, nor grow a fixed log
     // file under /tmp; foreground mode still leaves debug output visible.
@@ -1953,6 +1965,7 @@ fn stage_error(stage: u8, reason: &str) -> anyhow::Error {
         CHILD_ERR_FS_START => "error starting filesystem",
         CHILD_ERR_MOUNT    => "FUSE mount failed",
         CHILD_ERR_SETUP    => "filesystem started but was never served",
+        CHILD_ERR_OPEN     => "error opening filesystem",
         _                  => "child exited without reporting a reason",
     };
     match reason {
