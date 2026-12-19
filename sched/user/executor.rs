@@ -6,11 +6,13 @@
 //!
 //! An executor's thread first runs set_cpu_online()'s function - the
 //! kernel's CPU bring-up: what the os keeps per CPU, its percpu memory -
-//! before any coroutine. It's a thread task, its idle task: with no coroutine
-//! to run it sleeps in schedule(), on its ring - reaping its CPU's IO - till
-//! a wake_up_process() of it. A wake queues a coroutine - on @incoming from
-//! another thread, on the run queue from its own CPU - then wakes the idle
-//! task: an endio reaped in the idle sleep is a wake from its own CPU.
+//! before any coroutine; and, as at boot, the CPUs come up one at a time,
+//! before there's any kthread: nothing it takes is contended. It's a thread
+//! task, its idle task: with no coroutine to run it sleeps in schedule(), on
+//! its ring - reaping its CPU's IO - till a wake_up_process() of it. A wake
+//! queues a coroutine - on @incoming from another thread, on the run queue
+//! from its own CPU - then wakes the idle task: an endio reaped in the idle
+//! sleep is a wake from its own CPU.
 //!
 //! A coroutine is built by kthread_create(), on whatever thread, unstarted -
 //! nothing on its stack yet, so nothing that couldn't be sent - on the
@@ -88,10 +90,12 @@ fn executors() -> &'static [Executor] {
         }).collect());
 
         for (e, &cpu) in all.iter().zip(&cpus) {
+            let (online, is_online) = std::sync::mpsc::channel();
             std::thread::Builder::new()
                 .name(format!("executor/{cpu}"))
-                .spawn(move || executor_main(e, cpu))
+                .spawn(move || executor_main(e, cpu, online))
                 .expect("spawning an executor thread");
+            is_online.recv().expect("an executor coming online");
         }
         all
     })
@@ -233,7 +237,7 @@ pub(super) fn need_resched() -> bool {
     e.queued() && jiffies().wrapping_sub(SWITCHED_IN.get()) >= SLICE
 }
 
-fn executor_main(e: &'static Executor, cpu: usize) {
+fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Sender<()>) {
     let mut set = CpuSet::new();
     set.set(cpu);
     let _ = sched_setaffinity(None, &set);
@@ -241,6 +245,7 @@ fn executor_main(e: &'static Executor, cpu: usize) {
     CPU_ONLINE.get().expect("an executor started before set_cpu_online()")();
     THIS.set(e);
     e.idle.store(get_current(), SeqCst);
+    let _ = online.send(());
 
     loop {
         e.rcu.quiescent();
