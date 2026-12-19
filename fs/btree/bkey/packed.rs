@@ -4,6 +4,7 @@
 //! other forms.
 
 use core::cmp::Ordering;
+use core::ptr::NonNull;
 use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, In, KeyState};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
@@ -137,13 +138,13 @@ impl<S: KeyState> BkeyP<S> {
     {
         *u = self.unpack(b)?;
         let at = self.key_bytes(&b.format);
-        Ok(unsafe { BkeyS::from_parts(u, (self as *mut Self).cast::<u8>().add(at).cast()) })
+        Ok(unsafe { BkeyS::from_parts(u, NonNull::from(self).cast::<u8>().add(at).cast()) })
     }
 
     /// The key, unpacked as @k, into @u, and its value, @val, where it is.
     fn split<'a>(&'a self, val: &'a [u64], k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
         *u = k;
-        unsafe { BkeySC::from_parts(u, val.as_ptr().cast()) }
+        unsafe { BkeySC::from_parts(u, NonNull::from(val).cast()) }
     }
 }
 

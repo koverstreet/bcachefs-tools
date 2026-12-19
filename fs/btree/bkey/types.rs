@@ -47,6 +47,7 @@
 //! #[sized_val].
 
 use core::marker::PhantomData;
+use core::ptr::NonNull;
 use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, KeyCursor, TransBkey}};
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val};
 use crate::fs::Fs;
@@ -60,7 +61,7 @@ use sum_refinements::{Form, Payload, Retype, SumRefinement};
 #[repr(C)]
 pub struct BkeySC<'a, V: ?Sized = AnyVal> {
     pub k: &'a Bkey,
-    v:     *const Val,
+    v:     NonNull<Val>,
     iter:  PhantomData<&'a mut BtreeIter<'a>>,
     val:   PhantomData<*const V>,
 }
@@ -78,7 +79,7 @@ impl<V: ?Sized> Copy for BkeySC<'_, V> {}
 #[repr(C)]
 pub struct BkeyS<'a, V: ?Sized = AnyVal> {
     pub k: &'a mut Bkey,
-    v:     *mut Val,
+    v:     NonNull<Val>,
     val:   PhantomData<*mut V>,
 }
 
@@ -157,10 +158,10 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
 
     pub fn val_bytes(&self) -> &'a [u8] {
         // SAFETY: its value follows its header, as long as u64s says, for 'a
-        unsafe { core::slice::from_raw_parts(self.v.cast::<u8>(), self.k.val_bytes()) }
+        unsafe { core::slice::from_raw_parts(self.v.cast::<u8>().as_ptr(), self.k.val_bytes()) }
     }
 
-    pub(crate) fn val_ptr(&self) -> *const Val {
+    pub(crate) fn val_ptr(&self) -> NonNull<Val> {
         self.v
     }
 
@@ -185,7 +186,7 @@ impl<'a, V: ?Sized + BkeyVal<State = Unvalidated>> BkeyS<'a, V> {
     /// Its value's bytes, to edit: any are an Unvalidated value's.
     pub fn into_val_bytes_mut(self) -> &'a mut [u8] {
         // SAFETY: as val_bytes()'s, for 'a, whose borrow this consumes
-        unsafe { core::slice::from_raw_parts_mut(self.v.cast::<u8>(), self.k.val_bytes()) }
+        unsafe { core::slice::from_raw_parts_mut(self.v.cast::<u8>().as_ptr(), self.k.val_bytes()) }
     }
 }
 
@@ -193,7 +194,7 @@ impl<'a, V: ?Sized + BkeyVal + ArmRef> BkeyS<'a, V> {
     pub fn into_v_mut(self) -> &'a mut V {
         const { assert!(V::WRITABLE, "a value with padding, not edited in place") };
         let len = checked(V::arm_len(self.as_sc().val_bytes()));
-        unsafe { &mut *V::from_raw_mut(self.v.cast::<u8>(), len) }
+        unsafe { &mut *V::from_raw_mut(self.v.cast::<u8>().as_ptr(), len) }
     }
 }
 
@@ -201,7 +202,7 @@ impl<'a, S: KeyState> BkeySC<'a, AnyVal<S>> {
     /// # Safety
     /// @v is @k's value, as long as k.u64s says, unwritten for 'a, and what S
     /// says of it is true. A hole's is KeyVal::HOLE.
-    pub unsafe fn from_parts(k: &'a Bkey, v: *const Val) -> Self {
+    pub unsafe fn from_parts(k: &'a Bkey, v: NonNull<Val>) -> Self {
         BkeySC { k, v, iter: PhantomData, val: PhantomData }
     }
 }
@@ -210,7 +211,7 @@ impl<'a, S: KeyState> BkeyS<'a, AnyVal<S>> {
     /// # Safety
     /// @v is @k's value, as long as k.u64s says, nothing else touching it for
     /// 'a, and what S says of it is true.
-    pub unsafe fn from_parts(k: &'a mut Bkey, v: *mut Val) -> Self {
+    pub unsafe fn from_parts(k: &'a mut Bkey, v: NonNull<Val>) -> Self {
         BkeyS { k, v, val: PhantomData }
     }
 }
@@ -298,19 +299,19 @@ impl<V: BkeyWhole> BkeyI<V> {
 
 impl<'a, V: ?Sized + BkeyVal> From<&'a BkeyI<V>> for BkeySC<'a, V> {
     fn from(k: &'a BkeyI<V>) -> Self {
-        BkeySC { k: &k.k, v: (&raw const k.v).cast(), iter: PhantomData, val: PhantomData }
+        BkeySC { k: &k.k, v: NonNull::from(&k.v).cast(), iter: PhantomData, val: PhantomData }
     }
 }
 
 impl<'a, V: ?Sized + BkeyVal> From<&'a BkeyS<'_, V>> for BkeySC<'a, V> {
     fn from(k: &'a BkeyS<'_, V>) -> Self {
-        BkeySC { k: &*k.k, v: k.v.cast_const(), iter: PhantomData, val: PhantomData }
+        BkeySC { k: &*k.k, v: k.v, iter: PhantomData, val: PhantomData }
     }
 }
 
 impl<'a, V: ?Sized + BkeyVal> From<&'a mut BkeyI<V>> for BkeyS<'a, V> {
     fn from(k: &'a mut BkeyI<V>) -> Self {
-        BkeyS { k: &mut k.k, v: (&raw mut k.v).cast(), val: PhantomData }
+        BkeyS { k: &mut k.k, v: NonNull::from(&mut k.v).cast(), val: PhantomData }
     }
 }
 
@@ -604,7 +605,7 @@ pub unsafe trait BkeyWhole: Sized + BkeyTag + SumRefinement<AnyVal, Of: BkeyVal<
         let n = k.k.val_bytes().min(size_of::<Self>());
         // SAFETY: @n of a Self's bytes, into a zeroed one: BkeyWhole's
         unsafe {
-            core::ptr::copy_nonoverlapping(k.v.cast::<u8>(), v.as_mut_ptr().cast::<u8>(), n);
+            core::ptr::copy_nonoverlapping(k.v.cast::<u8>().as_ptr(), v.as_mut_ptr().cast::<u8>(), n);
             Some(v.assume_init())
         }
     }

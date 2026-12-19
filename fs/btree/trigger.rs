@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
+use core::ptr::NonNull;
+
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
 use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::{bkey_to_text, AnyVal_match, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
@@ -143,7 +145,7 @@ pub(crate) fn verify_update_old_key(t: &TransAttempt<'_, '_>, paths: &Paths<'_>,
         let at = Blbpos { btree: i.bits.btree_id(), level: i.bits.level().into(), pos: i.key().k.p };
         if let Some(j) = journal_overlay::peek_slot(jk, at) {
             k = &j.k;
-            v = (&raw const j.v).cast();
+            v = NonNull::from(&j.v).cast();
         }
     }
 

@@ -67,12 +67,12 @@ macro_rules! copy {
 /// What a peek found: a key's value - HOLE for a hole - its header where the
 /// peek unpacked or copied it - for an iterator's peek, its own, iter->k.
 #[derive(Clone, Copy)]
-pub(crate) struct KeyVal(pub(crate) *const Val);
+pub(crate) struct KeyVal(pub(crate) NonNull<Val>);
 
 impl KeyVal {
     /// A hole's value, synthesized: empty, at a dangling address - aligned
     /// and never null, as a slice of it has to be.
-    pub(crate) const HOLE: KeyVal = KeyVal(NonNull::dangling().as_ptr());
+    pub(crate) const HOLE: KeyVal = KeyVal(NonNull::dangling());
 }
 
 /// A path level's node, as C has it: NULL above the root, an error pointer
@@ -1403,7 +1403,7 @@ impl BtreePath {
 
             let k = ck.contents().key();
             *u = k.k;
-            Some(KeyVal((&raw const k.v).cast()))
+            Some(KeyVal(NonNull::from(&k.v).cast()))
         }
     }
 

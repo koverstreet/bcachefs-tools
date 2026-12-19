@@ -6,6 +6,7 @@ use bcachefs_kernel::sb::members::{DevIoRef, DevReadRefKind};
 use bcachefs_kernel::btree::bkey::prelude::*;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
@@ -395,7 +396,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
                         .ok_or_else(|| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x} not 8 byte aligned"))?;
 
                     u = format.unpack_key(key.into());
-                    let v = buf[vs..].as_mut_ptr().cast::<Val>();
+                    let v = NonNull::from(&mut buf[vs..]).cast::<Val>();
                     // SAFETY: the value after the packed key, in the node's
                     // buffer: as long as the unpacked key's u64s says
                     unsafe { BkeyS::from_parts(&mut u, v) }

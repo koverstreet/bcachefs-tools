@@ -537,7 +537,7 @@ impl<'t> BtreeIter<'t> {
     /// @k - a journal key, or an update's - is what's found: its header ours.
     fn found_i(&mut self, k: &BkeyI) -> KeyVal {
         self.k = k.k;
-        KeyVal((&raw const k.v).cast())
+        KeyVal(NonNull::from(&k.v).cast())
     }
 
     /* Debug: */

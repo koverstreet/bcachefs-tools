@@ -68,7 +68,7 @@ nest! {
         k: *mut BkeyI<Val>,
         /* key being overwritten: */
         pub old_k: Bkey,
-        pub old_v: *const Val,
+        pub old_v: NonNull<Val>,
         pub ip_allocated: usize,
     }
 }
@@ -234,7 +234,7 @@ impl BtreeInsertEntry {
  * bch2_btree_path_peek_slot() for a cached iterator might return a key in a
  * different snapshot:
  */
-pub(crate) fn peek_slot_exact(path: &BtreePath, u: &mut Bkey) -> *const Val {
+pub(crate) fn peek_slot_exact(path: &BtreePath, u: &mut Bkey) -> NonNull<Val> {
     match path.peek_slot(u) {
         Some(KeyVal(v)) if u.p == path.pos => v,
         _ => {
@@ -1043,7 +1043,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
             if let Some(jk) = self.journal_keys() {
                 if let Some(j_k) = journal_overlay::peek_slot(jk, Blbpos { btree, level: level.into(), pos: k_p }) {
                     u.old_k = j_k.k;
-                    u.old_v = (&raw const j_k.v).cast();
+                    u.old_v = NonNull::from(&j_k.v).cast();
                 }
             }
         }

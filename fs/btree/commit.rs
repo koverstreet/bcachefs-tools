@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::ptr;
+use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting::Accounting;
 use crate::alloc::accounting_mem::{self, mem_add, Delta, MarkRead};
@@ -246,10 +246,10 @@ impl BtreeTrans<'_> {
             let mut ck = paths[path].locked_key_cached_mut().expect("a cached update's entry, write locked");
             let old_k = ck.contents().key();
             new_k.set_key(old_k);
-            let (old_v, new_v) = ((&raw const old_k.v).cast(), (&raw const new_k.v).cast());
+            let (old_v, new_v) = (NonNull::from(&old_k.v).cast(), NonNull::from(&new_k.v).cast());
 
             for i in updates.iter_mut() {
-                if ptr::eq(i.old_v, old_v) {
+                if i.old_v == old_v {
                     i.old_v = new_v;
                 }
             }
