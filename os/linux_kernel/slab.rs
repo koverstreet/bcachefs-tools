@@ -90,12 +90,7 @@ impl<T> KmemCache<T> {
         let gfp = if zeroed { flags::ZERO } else { Flags::empty() };
         let gfp = crate::util::alloc::current_gfp_context_raw(gfp.raw());
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
-        {
-            super::unfailable::note(gfp, t.size(), false);
-            if super::unfailable::inject(gfp) {
-                return Err(AllocError);
-            }
-        }
+        super::unfailable::pre_alloc_hook(gfp, t.size(), false)?;
         let p = NonNull::new(charged(AllocTag::of::<T>(), || unsafe { c::kmem_cache_alloc_noprof(self.as_ptr(), gfp) }))
             .ok_or(AllocError)?;
         Ok(NonNull::slice_from_raw_parts(p.cast(), t.size()))

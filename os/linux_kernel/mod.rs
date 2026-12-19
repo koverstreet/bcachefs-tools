@@ -55,13 +55,13 @@ pub mod simd;
 pub mod slab;
 pub mod spinlock;
 pub mod stacktrace;
-#[cfg(CONFIG_BCACHEFS_DEBUG)]
-pub mod unfailable;
 pub mod super_block;
 pub mod sysfs;
 pub mod time;
 pub mod timer;
 pub mod tracepoint;
+#[cfg(CONFIG_BCACHEFS_DEBUG)]
+pub mod unfailable;
 pub mod unicode;
 pub mod user_pages;
 pub mod vfs_inode;
