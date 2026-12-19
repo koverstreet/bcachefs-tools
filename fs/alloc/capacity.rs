@@ -154,7 +154,7 @@ pub(crate) fn recalc_capacity(fs: &Fs) {
         ca.reserved_sectors.set(r.unwrap_or(0));
         if let Some(r) = r {
             reserved += r;
-            bucket_size_max = bucket_size_max.max(u32::from(ca.mi.bucket_size()));
+            bucket_size_max = bucket_size_max.max(ca.mi.bucket_size());
         }
     }
     drop(rcu);

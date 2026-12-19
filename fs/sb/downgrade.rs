@@ -266,6 +266,9 @@ const DOWNGRADE: &[UpDown] = table! {
         [lru_entry_bad, alloc_key_to_missing_lru_entry, accounting_mismatch];
     /// Nothing, but with stripes: its row there
     inline_data_csum            => [], [];
+    /// Nothing: version_incompat keeps older versions off a filesystem with
+    /// large buckets
+    large_buckets               => [], [];
 };
 
 /// UPGRADE_STRIPES', for a downgrade: added to the version's DOWNGRADE row,

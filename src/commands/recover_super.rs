@@ -187,7 +187,7 @@ fn recover_from_member(src_device: &str, dev_idx: i32, dev_size: u64) -> Result<
     // Read fields safely before layout mutation
     let sb = src_sb.sb();
     let block_size = sb.block_size.get() as u32;
-    let bucket_size = m.bucket_size.get() as u32;
+    let bucket_size = m.bucket_size();
     let sb_max_size = 1u32 << sb.layout.sb_max_size_bits;
 
     format_util::sb_layout_init(

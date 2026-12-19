@@ -616,8 +616,16 @@ fn may_add(fs: &Fs, sb: &Sb) -> Result<(), BchError> {
         return fs.throw(Errcode::mismatched_block_size);
     }
 
-    if m.bucket_size.get() < fs.sb_lock().sb().btree_node_size() {
+    if m.bucket_size() < u32::from(fs.sb_lock().sb().btree_node_size()) {
         return fs.throw(Errcode::bucket_size_too_small);
+    }
+
+    if Member::bucket_size_needs_incompat(m.bucket_size()) {
+        fs.request_incompat_feature(MetadataVersion::large_buckets)?;
+
+        if fs.opts().erasure_code.get() {
+            fs.log().notice(message!("erasure coding doesn't use the device being added: its buckets are 32 MiB or more"));
+        }
     }
 
     Ok(())
@@ -826,7 +834,7 @@ fn dev_alloc(fs: &Fs, member: &Member) -> Option<NewDev> {
         let mut this = ca.as_pin_mut().project();
         *this.uuid = member.uuid;
         *this.nr_btree_reserve =
-            BTREE_NODE_RESERVE.div_ceil(u32::from(this.mi.bucket_size()) / fs.btree_sectors());
+            BTREE_NODE_RESERVE.div_ceil(this.mi.bucket_size() / fs.btree_sectors());
         this.sb_read_scratch.set(Some(Pin::into_inner(kbox_pin_init(SbReadScratch::new()).ok()?)));
     }
     ca.as_pin_mut().buckets_alloc().ok()?;

@@ -612,9 +612,10 @@ pub struct Opts {
           hint = "(domain)")]
     pub failure_domain: FailureDomain,
 
-    /// Specifies the bucket size; must be greater than the btree node size
+    /// Specifies the bucket size; must be greater than the btree node size,
+    /// and at most 2G
     #[opt(flags = device | human_readable | sb_field_sectors,
-          sb = Member.bucket_size,
+          sb = Member::bucket_size,
           hint = "size")]
     pub bucket_size: u32,
 

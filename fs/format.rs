@@ -1246,6 +1246,9 @@ pub enum MetadataVersion {
     /// parity blocks
     #[date("2026-11")]
     inline_data_csum = BCH_VERSION(1, 40),
+    /// Bucket sizes over 16 bits of sectors: a nonzero bucket_size_hi
+    #[date("2026-12")]
+    large_buckets = BCH_VERSION(1, 41),
 }
 
 impl MetadataVersion {

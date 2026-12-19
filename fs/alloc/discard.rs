@@ -407,7 +407,7 @@ impl Discard {
     fn submit(self, fs: &Fs, done: GatherRef<'_, Vec<Discard>, waiter::Sync>) {
         let ca = &self.ca;
         let sector = ca.bucket_to_sector(u64_to_bucket(self.dev_bucket).offset);
-        let size = u32::from(ca.mi.bucket_size()) << 9;
+        let size = ca.mi.bucket_size() << 9;
         // noio: what this waits on mustn't be our own IO
         let _noio = MemallocFlags::noio();
         let mut bio = fs.discards.bioset

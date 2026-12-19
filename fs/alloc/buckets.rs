@@ -845,7 +845,7 @@ fn trans_mark_dev_sb_in(trans: &TransGuard<'_>, ca: &Dev, flags: UpdateTriggerFl
     /* each under the journal lock: marking sleeps */
     let owned = |i| ca.with_journal_ring(|r| r.buckets().get(i).map(|&b| r.owns(b).then_some(b)));
     for b in (0..).map_while(owned).flatten() {
-        trans_mark_metadata_bucket(trans, ca, b, DataType::journal, ca.mi.bucket_size().into(), flags)?;
+        trans_mark_metadata_bucket(trans, ca, b, DataType::journal, ca.mi.bucket_size(), flags)?;
     }
     Ok(())
 }

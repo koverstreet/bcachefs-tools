@@ -11,11 +11,12 @@ use crate::alloc::disk_groups_format::{SbFieldDiskGroups, TargetEncoded};
 use crate::bcachefs_ioctl::ForceIf;
 use crate::data::{compress, reconcile::check::rotational_changed};
 use crate::errcode::{BchError, Errcode};
-use crate::format::{MemberState, SbFeature, VersionUpgradeOpt};
+use crate::format::{MemberState, MetadataVersion, SbFeature, VersionUpgradeOpt};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::locking::{ExclusiveGuard, Mutex};
 use crate::opts::{opt, OPTS, Opt, OptShowFlags, OptValue};
 use crate::sb::io::SbFieldOps;
+use crate::sb::members_format::Member;
 use crate::util::vstructs::Validated;
 use crate::util::Printbuf;
 
@@ -116,6 +117,9 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, v: OptValue, change: b
             compress::check_set_has_compressed_data(fs, c.type_())?;
         }
         OptValue::erasure_code(true) => fs.check_set_feature(SbFeature::ec),
+        OptValue::bucket_size(bytes) if Member::bucket_size_needs_incompat(bytes >> 9) => {
+            fs.request_incompat_feature(MetadataVersion::large_buckets)?;
+        }
         OptValue::rotational(rotational) => {
             // Offline: there's no post hook, and nothing to race with
             if let Some(ca) = ca {
