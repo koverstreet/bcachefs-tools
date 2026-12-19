@@ -1034,13 +1034,11 @@ impl<'a, 't> TransAttempt<'a, 't> {
             u.path         = n.path;
             u.ip_allocated = n.ip_allocated;
         } else {
-            let mut old_k = Bkey::new();
-            let old_v = peek_slot_exact(&paths[path_idx], &mut old_k);
-
-            let u = paths.insert_update(i, n);
-            u.old_k = old_k;
-            u.old_v = old_v;
-            u.old_btree_u64s = if !old_k.key_type().is_deleted() { old_k.u64s } else { 0 };
+            paths.insert_update(i, n);
+            let pu = paths.paths_and_updates();
+            let u = &mut pu.updates[i];
+            u.old_v = peek_slot_exact(&pu.paths[path_idx], &mut u.old_k);
+            u.old_btree_u64s = if !u.old_k.key_type().is_deleted() { u.old_k.u64s } else { 0 };
 
             if let Some(jk) = self.journal_keys() {
                 if let Some(j_k) = journal_overlay::peek_slot(jk, Blbpos { btree, level: level.into(), pos: k_p }) {
