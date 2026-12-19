@@ -95,8 +95,10 @@ export BCACHEFS_CONFIG
 
 CARGO=cargo $(CARGO_ARGS)
 
-# Cold paths out of line, as the module's are: fs/Makefile.rust
-export RUSTFLAGS:=$(RUSTFLAGS) -C default-linker-libraries -C llvm-args=-hot-cold-split=true
+# Cold paths out of line, as the module's are: fs/Makefile.rust; and frame
+# pointers, for a suspended kthread's backtrace: .cargo/config.toml
+export RUSTFLAGS:=$(RUSTFLAGS) -C default-linker-libraries -C llvm-args=-hot-cold-split=true \
+	-C force-frame-pointers=yes
 
 # A cross build links what it builds for the target with $(CC), and only that:
 # in RUSTFLAGS it would link the host tools cargo runs too.

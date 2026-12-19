@@ -4,3 +4,8 @@
 # dependency builds as if on nightly.
 [env]
 RUSTC_BOOTSTRAP = "bcachefs_kernel,bcachefs_errno,bcachefs_vstructs"
+
+# A suspended kthread's backtrace walks its frame records: bcachefs-sched.
+# The Makefile's RUSTFLAGS, which override these, say it again.
+[build]
+rustflags = ["-C", "force-frame-pointers=yes"]

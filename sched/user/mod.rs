@@ -9,6 +9,12 @@
 //! above PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
 //! executor's io_uring, ring.rs.
 //!
+//! A suspended kthread's backtrace is its frame records, walked from the
+//! frame pointer schedule() leaves as it suspends - frame pointers are forced
+//! in the build for it - read inside its stack, which lives as long as its
+//! Thread: a walk can race the kthread waking, and read a stale record, but
+//! never an unmapped one.
+//!
 //! Nothing preempts here, but a sleep inside what may not sleep - a spinlock
 //! held, an RCU read section, a CPU pinned - lets another task on the CPU
 //! into it: an executor's next coroutine. So a debug build counts those, as
@@ -29,10 +35,12 @@ use executor::{Coro, Executor, STACK_SIZE};
 use core::alloc::Layout;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_int, c_void, CStr};
-use core::mem::offset_of;
+use core::mem::{offset_of, size_of};
+use core::ops::Range;
 use core::ptr::{self, null_mut, NonNull};
-use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
-use corosensei::stack::DefaultStack;
+use core::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicUsize,
+                        Ordering::{Acquire, Relaxed, Release, SeqCst}};
+use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
@@ -81,6 +89,8 @@ pub struct Thread {
     yielder:           Cell<*const Yielder<(), ()>>,
     exited:            Exited,
     should_stop:       AtomicBool,
+    stack:             Range<usize>,
+    suspended_fp:      AtomicUsize,
 
     pub comm:          [c_char; TASK_COMM_LEN],
     pid:               i32,
@@ -116,18 +126,20 @@ pub(super) fn kthread_create_on(executor: &'static Executor, name: &CStr,
     let stack = DefaultStack::new(stack_size).ok()?;
 
     let mut t = Thread {
-        usage:       AtomicU32::new(1),
-        state:       AtomicU32::new(TASK_UNINTERRUPTIBLE),
+        usage:        AtomicU32::new(1),
+        state:        AtomicU32::new(TASK_UNINTERRUPTIBLE),
         executor,
-        on_rq:       AtomicBool::new(false),
-        rq_next:     AtomicPtr::new(null_mut()),
-        coro:        UnsafeCell::new(None),
-        yielder:     Cell::new(ptr::null()),
-        exited:      Exited::new(),
-        should_stop: AtomicBool::new(false),
-        comm:        [0; TASK_COMM_LEN],
-        pid:         COROUTINE_PIDS.fetch_add(1, Relaxed),
-        rcu:         Default::default(),
+        on_rq:        AtomicBool::new(false),
+        rq_next:      AtomicPtr::new(null_mut()),
+        coro:         UnsafeCell::new(None),
+        yielder:      Cell::new(ptr::null()),
+        exited:       Exited::new(),
+        should_stop:  AtomicBool::new(false),
+        stack:        stack.limit().get()..stack.base().get(),
+        suspended_fp: AtomicUsize::new(0),
+        comm:         [0; TASK_COMM_LEN],
+        pid:          COROUTINE_PIDS.fetch_add(1, Relaxed),
+        rcu:          Default::default(),
     };
     for (d, &s) in t.comm[..TASK_COMM_LEN - 1].iter_mut().zip(name.to_bytes()) {
         *d = s as c_char;
@@ -285,6 +297,40 @@ pub fn might_sleep() {
     assert_eq!(PREEMPT_COUNT.get(), 0, "sleeping in atomic context: a spinlock held, in an RCU read section, or a CPU pinned");
 }
 
+#[inline(always)]
+fn frame_pointer() -> usize {
+    let fp: usize;
+    #[cfg(target_arch = "x86_64")]
+    unsafe { core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+    #[cfg(target_arch = "aarch64")]
+    unsafe { core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags)) };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    { fp = 0; }
+    fp
+}
+
+/// The return addresses on @task's stack, while it's suspended in
+/// schedule(): its frame records, from schedule()'s caller's.
+///
+/// # Safety
+/// @task is a task, live while they're read.
+pub unsafe fn suspended_frames(task: *mut Thread) -> impl Iterator<Item = usize> {
+    const WORD: usize = size_of::<usize>();
+    let t = unsafe { &*task };
+    let stack = t.stack.clone();
+    let mut fp = t.suspended_fp.load(Acquire);
+
+    core::iter::from_fn(move || {
+        if fp % WORD != 0 || fp < stack.start || fp + 2 * WORD > stack.end {
+            return None;
+        }
+        let word = |a: usize| unsafe { AtomicUsize::from_ptr(a as *mut usize) }.load(Relaxed);
+        let (next, ret) = (word(fp), word(fp + WORD));
+        fp = if next > fp { next } else { 0 };
+        (ret != 0).then_some(ret)
+    })
+}
+
 /// # Safety
 /// @task is a task, live.
 pub unsafe fn task_pid(task: *mut Thread) -> i32 {
@@ -364,8 +410,10 @@ pub unsafe fn wake_up_process(p: *mut Thread) -> i32 {
 pub fn schedule() {
     might_sleep();
 
-    let y = current_kthread().yielder.get();
-    unsafe { (*y).suspend(()) };
+    let t = current_kthread();
+    t.suspended_fp.store(frame_pointer(), Release);
+    unsafe { (*t.yielder.get()).suspend(()) };
+    t.suspended_fp.store(0, Relaxed);
 }
 
 pub fn schedule_timeout(timeout: c_long) -> c_long {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A task's stack, for userspace: unwound by the backtrace crate - the
-//! running kthread's only: another's is suspended on its own stack, which
-//! isn't unwound yet - and an address's symbol, from the binary's debug info.
+//! A task's stack, for userspace: the running kthread's unwound by the
+//! backtrace crate; another's, suspended, its frame records, from
+//! bcachefs-sched; and an address's symbol, from the binary's debug info.
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -45,10 +45,19 @@ fn unwind(store: *mut c_ulong, size: usize, skipnr: u32, own: usize) -> usize {
 /// @task is live, and @store has room for @size.
 #[inline(never)]
 pub unsafe fn save_tsk(task: *mut super::sched::Thread, store: *mut c_ulong, size: usize, skipnr: u32) -> usize {
-    if task.is_null() || task != super::sched::current() || size == 0 {
+    if task.is_null() || size == 0 {
         return 0;
     }
-    unwind(store, size, skipnr, save_tsk as *const () as usize)
+    if task == super::sched::current() {
+        return unwind(store, size, skipnr, save_tsk as *const () as usize);
+    }
+
+    let mut nr = 0;
+    for ret in unsafe { super::sched::suspended_frames(task) }.skip(skipnr as usize).take(size) {
+        unsafe { store.add(nr).write(ret as c_ulong) };
+        nr += 1;
+    }
+    nr
 }
 
 /*

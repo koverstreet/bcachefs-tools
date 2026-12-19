@@ -201,7 +201,6 @@ impl Executor {
                 }
             },
             Ok(CoroutineResult::Return(())) => unsafe {
-                *(*t).coro.get() = None;
                 (*t).exited.set();
                 put_task_struct(t);
             },
