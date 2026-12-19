@@ -3,10 +3,92 @@
 //! Comparing positions: Bpos's Ord - every field, C's bpos_*() - and
 //! bkey_*() - inode and offset, the snapshot field ignored. Its Hash is of
 //! every field too, as its Eq.
+//!
+//! lex_order!(T, |s| fields): T ordered by its fields in turn, as C's ?:
+//! chains of cmp_int() are - compares and branches, stopping at the first
+//! field that differs, not an Ordering built for each. A field's lex_lt() is
+//! None if it's equal, else whether it's less: so a field that's itself
+//! lex_order!'d, a position in a sort key, continues the one chain.
 
-use core::cmp::Ordering;
+use core::cmp::Reverse;
 use core::hash::{Hash, Hasher};
 use crate::format::Bpos;
+
+pub trait LexLt: Eq {
+    fn lex_lt(&self, o: &Self) -> Option<bool>;
+}
+
+macro_rules! lex_lt_scalar {
+    ($($t:ty),+) => {$(
+        impl LexLt for $t {
+            #[inline(always)]
+            fn lex_lt(&self, o: &Self) -> Option<bool> {
+                if self != o { Some(self < o) } else { None }
+            }
+        }
+    )+};
+}
+
+lex_lt_scalar!(bool, u8, u16, u32, u64);
+
+impl<T: LexLt> LexLt for Reverse<T> {
+    #[inline(always)]
+    fn lex_lt(&self, o: &Self) -> Option<bool> {
+        o.0.lex_lt(&self.0)
+    }
+}
+
+macro_rules! lex_order {
+    ($t:ty, |$s:ident| $($f:expr),+ $(,)?) => {
+        impl $crate::btree::bkey::LexLt for $t {
+            #[inline(always)]
+            fn lex_lt(&self, o: &Self) -> Option<bool> {
+                $(
+                    let lt = $crate::btree::bkey::LexLt::lex_lt(&{ let $s = self; $f }, &{ let $s = o; $f });
+                    if lt.is_some() {
+                        return lt;
+                    }
+                )+
+                None
+            }
+        }
+
+        impl PartialEq for $t {
+            #[inline(always)]
+            fn eq(&self, o: &Self) -> bool {
+                $(({ let $s = self; $f }) == ({ let $s = o; $f }))&&+
+            }
+        }
+
+        impl Eq for $t {}
+
+        impl PartialOrd for $t {
+            #[inline(always)]
+            fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+                Some(self.cmp(o))
+            }
+            #[inline(always)]
+            fn lt(&self, o: &Self) -> bool { $crate::btree::bkey::LexLt::lex_lt(self, o).unwrap_or(false) }
+            #[inline(always)]
+            fn le(&self, o: &Self) -> bool { $crate::btree::bkey::LexLt::lex_lt(self, o).unwrap_or(true) }
+            #[inline(always)]
+            fn gt(&self, o: &Self) -> bool { $crate::btree::bkey::LexLt::lex_lt(o, self).unwrap_or(false) }
+            #[inline(always)]
+            fn ge(&self, o: &Self) -> bool { $crate::btree::bkey::LexLt::lex_lt(o, self).unwrap_or(true) }
+        }
+
+        impl Ord for $t {
+            #[inline(always)]
+            fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+                match $crate::btree::bkey::LexLt::lex_lt(self, o) {
+                    None        => core::cmp::Ordering::Equal,
+                    Some(true)  => core::cmp::Ordering::Less,
+                    Some(false) => core::cmp::Ordering::Greater,
+                }
+            }
+        }
+    };
+}
 
 impl Hash for Bpos {
     fn hash<H: Hasher>(&self, h: &mut H) {
@@ -15,26 +97,7 @@ impl Hash for Bpos {
     }
 }
 
-impl PartialEq for Bpos {
-    fn eq(&self, other: &Self) -> bool {
-        (self.inode, self.offset, self.snapshot) == (other.inode, other.offset, other.snapshot)
-    }
-}
-
-impl Eq for Bpos {}
-
-impl PartialOrd for Bpos {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Bpos {
-    fn cmp(&self, other: &Self) -> Ordering {
-        /* not Ordering::then(): that compares every field, and < can't skip it */
-        (self.inode, self.offset, self.snapshot).cmp(&(other.inode, other.offset, other.snapshot))
-    }
-}
+lex_order!(Bpos, |p| p.inode, p.offset, p.snapshot);
 
 #[inline(always)]
 pub fn bkey_eq(l: Bpos, r: Bpos) -> bool {
