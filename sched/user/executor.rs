@@ -235,8 +235,8 @@ fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Send
     set.set(cpu);
     let _ = sched_setaffinity(None, &set);
 
-    CPU_ONLINE.get().expect("an executor started before set_cpu_online()")();
     THIS.set(e);
+    CPU_ONLINE.get().expect("an executor started before set_cpu_online()")();
     let _ = online.send(());
 
     loop {

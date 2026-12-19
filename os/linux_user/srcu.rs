@@ -10,6 +10,11 @@
 //! synchronize_rcu() orders it, where classic SRCU had smp_mb()s on both
 //! sides: srcu_readers_active_idx_check()'s X. The reader is in RCU's section
 //! only for its count: holding the domain, it sleeps as it likes.
+//!
+//! Grace periods run a jiffy apart, as the kernel's SRCU_INTERVAL has them:
+//! each is two of RCU's, and back to back they'd keep RCU running grace
+//! periods for nothing but each other, the callbacks queued meanwhile
+//! batched into the next.
 
 use core::ffi::CStr;
 use core::mem::offset_of;
@@ -202,7 +207,7 @@ impl Srcu {
             s.done.fetch_add(n, Release);
             s.event.wake();
 
-            super::kernel::cond_resched();
+            super::kernel::msleep(1);
         }
     }
 
