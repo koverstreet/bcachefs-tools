@@ -70,7 +70,8 @@ use crate::init::passes::RecoveryRunner as Runner;
 use crate::init::passes_format::{RecoveryPassEntry, SbFieldRecoveryPasses};
 use crate::init::progress::ProgressIndicator;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLockIrq};
-use crate::os::kernel::{ktime_get_ns, ktime_get_real_seconds, NSEC_PER_SEC};
+use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC};
+use crate::os::time::{Instant, Monotonic};
 use crate::os::workqueue::{Queue, ReffedWork};
 use crate::posix::{inode, inode_format::BCACHEFS_ROOT_INO};
 use crate::sb::io::{SbFieldOps, SbResize, SbWrite};
@@ -95,7 +96,7 @@ pub enum RunRecoveryPassFlag {
 
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
 pub struct RecoveryRunner {
-    pub pass_start_time: u64,
+    pub pass_start_time: Instant<Monotonic>,
     pub rewound_from: RecoveryPass,
     pub rewound_to: RecoveryPass,
     pub passes_attempted: RecoveryPasses,
@@ -651,7 +652,7 @@ pub fn run_passes(fs: &Fs, mut passes: RecoveryPasses, failfast: bool) -> Result
 
         let (runner, w) = r.parts();
         w.current_pass.set(pass);
-        runner.pass_start_time = ktime_get_ns();
+        runner.pass_start_time = Instant::now();
         *w.current_passes.place() -= pass;
         *w.scheduled_passes_ephemeral.place() -= pass;
         runner.passes_attempted |= pass;
@@ -791,7 +792,7 @@ pub fn status_to_text(fs: &Fs, out: &mut Printbuf) {
     if current != NONE {
         write!(out, "Currently running:\t{} ({})\n", current.name(), current as u32);
 
-        prt!(out, "Elapsed:\t{}\n", Nsecs(ktime_get_ns().wrapping_sub(start_time)));
+        prt!(out, "Elapsed:\t{}\n", start_time.elapsed());
 
         if r.progress.has_total() {
             write!(out, "Progress:\t");

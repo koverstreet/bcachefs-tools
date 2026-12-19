@@ -29,13 +29,13 @@ use crate::os::file::File;
 use crate::os::folio::FsMapping;
 use super::file::InodeFile;
 use crate::util::gather::Gather;
-use crate::os::kernel::{current_id, ktime_get_coarse_real_ts64, ktime_get_ns, MAX_FILE_SIZE, PAGE_BYTES, PAGE_SECTORS,
+use crate::os::kernel::{current_id, ktime_get_coarse_real_ts64, MAX_FILE_SIZE, PAGE_BYTES, PAGE_SECTORS,
                         PAGE_SECTORS_SHIFT};
+use crate::os::time::{Instant, Monotonic};
 use crate::util::refcount::TryRefcount;
 use crate::util::rcu::read_lock;
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
-use crate::util::Nsecs;
 use crate::prt;
 
 use crate::os::iattr::{SetAttr, ATTR_CTIME, ATTR_MTIME};
@@ -90,7 +90,7 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
     -> Result<(), BchError>
 {
     let fs = inode.fs();
-    let start_time = ktime_get_ns();
+    let start_time = Instant::<Monotonic>::now();
     let mut flushed_seq = 0;
 
     let ret = (|| -> Result<(), BchError> {
@@ -109,7 +109,7 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
         prt!(out, "datasync: {datasync}\n");
         prt!(out, "journal_flush_disabled: {}\n", fs.opts.journal_flush_disabled.get());
         prt!(out, "ret: {}\n", result_to_ret(ret));
-        prt!(out, "duration: {}\n", Nsecs(ktime_get_ns() - start_time));
+        prt!(out, "duration: {}\n", start_time.elapsed());
     });
 
     ret

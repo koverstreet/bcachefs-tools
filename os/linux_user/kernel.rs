@@ -5,7 +5,7 @@ mod common;
 pub use bcachefs_shim::sync::SetOnce;
 pub use common::*;
 
-use rustix::time::{clock_gettime, ClockId, Timespec};
+use rustix::time::{clock_gettime, ClockId};
 use crate::os::time::Duration;
 use crate::util::sleep::{sleep_until, Sleep};
 
@@ -75,15 +75,6 @@ pub fn capable(_cap: Capability) -> bool {
 /// Nothing signals a thread here.
 pub fn fatal_signal_pending() -> bool {
     false
-}
-
-fn nsecs(ts: Timespec) -> u64 {
-    (ts.tv_sec * NSEC_PER_SEC as i64 + ts.tv_nsec) as u64
-}
-
-/// The monotonic clock, in nanoseconds: ktime_get_ns().
-pub fn ktime_get_ns() -> u64 {
-    nsecs(clock_gettime(ClockId::Monotonic))
 }
 
 /// Wall-clock time, in seconds: ktime_get_real_seconds().

@@ -1090,7 +1090,8 @@ impl BtreeTrans<'_> {
 
     pub(crate) fn maybe_inject_restart(&self, ip: usize) -> Result<(), BchError> {
         #[cfg(CONFIG_BCACHEFS_INJECT_TRANSACTION_RESTARTS)]
-        if crate::os::kernel::ktime_get_ns() & !(!0u64 << (10 + self.restart_count_this_trans.get()).min(63)) == 0 {
+        if Instant::<crate::os::time::Monotonic>::now().ticks() &
+           !(!0u64 << (10 + self.restart_count_this_trans.get()).min(63)) == 0 {
             self.fs().event_inc_trace(events::trans_restart_injected, |out| prt!(out, "{}", self.fn_name()));
             return Err(self.restart_ip(Errcode::transaction_restart_fault_inject, ip));
         }

@@ -90,13 +90,14 @@ use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
 use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
-use crate::os::kernel::{cond_resched, ktime_get_ns, WRITE};
+use crate::os::kernel::{cond_resched, WRITE};
+use crate::os::time::{Instant, Monotonic};
 use crate::os::kthread::{self, Daemon};
 use crate::os::power_supply::{self, PowerNotifier};
 use crate::util::backref::BackRef;
 use crate::util::par::{self, Backend};
 use crate::util::place::{Contained, PlacedDrop};
-use crate::util::{HumanReadable, Nsecs, ToText, Printbuf};
+use crate::util::{HumanReadable, ToText, Printbuf};
 use crate::util::task::{requeue, MakeTask, Resume, Spawn, UninitSlot};
 use crate::os::workqueue::Queue;
 use crate::util::alloc::Global;
@@ -206,13 +207,13 @@ pub enum Status {
     /// In a pass: in @phase - None between phases - at @pos.
     Running { phase: Option<&'static Phase>, pos: Bpos },
     /// Waiting for the write io clock to reach @iotime_end, from
-    /// @iotime_start - since @since, ktime_get_ns() - or a kick.
-    Waiting { iotime_start: u64, iotime_end: u64, since: u64 },
+    /// @iotime_start - since @since - or a kick.
+    Waiting { iotime_start: u64, iotime_end: u64, since: Instant<Monotonic> },
 }
 
 impl Status {
     pub const fn new() -> Self {
-        Status::Waiting { iotime_start: 0, iotime_end: 0, since: 0 }
+        Status::Waiting { iotime_start: 0, iotime_end: 0, since: pin_init::zeroed() }
     }
 }
 
@@ -999,7 +1000,7 @@ fn wait(fs: &Fs, me: &Daemon, kick: u32) {
 
     let status = match fs.reconcile.status.read() {
         Status::Waiting { iotime_start, since, .. } => Status::Waiting { iotime_start, iotime_end, since },
-        Status::Running { .. } => Status::Waiting { iotime_start: now, iotime_end, since: ktime_get_ns() },
+        Status::Running { .. } => Status::Waiting { iotime_start: now, iotime_end, since: Instant::now() },
     };
     set_status(fs, status);
 
@@ -1117,7 +1118,7 @@ impl Fs {
                 prt!(out, "waiting:\n");
                 prt!(out, "io wait duration:\t{}\n", HumanReadable((iotime_end.wrapping_sub(iotime_start) << 9) as i64));
                 prt!(out, "io wait remaining:\t{}\n", HumanReadable((iotime_end.wrapping_sub(now) << 9) as i64));
-                prt!(out, "duration waited:\t{}\n", Nsecs(ktime_get_ns().wrapping_sub(since)));
+                prt!(out, "duration waited:\t{}\n", since.elapsed());
             }
             Status::Running { phase: None, .. } => write!(out, "between phases\n"),
             Status::Running { phase: Some(phase), pos } if phase.kind == PhaseKind::Scan => {

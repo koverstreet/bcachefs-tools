@@ -1,6 +1,6 @@
 use core::time::Duration;
 use crate::fs::Fs;
-use crate::os::kernel::ktime_get_ns;
+use crate::os::time::{Instant, Monotonic};
 use crate::util::alloc::{Arc, Vec};
 use crate::util::prompt::{Question, Reply, UNANSWERED};
 use crate::util::errno::Errno;
@@ -26,7 +26,7 @@ impl Prompt {
         let mut rec = Printbuf::new();
         q.record(&mut rec);
 
-        let mut slow = slow.map(|s| (ktime_get_ns().saturating_add(s.after.as_nanos() as u64), s.then));
+        let mut slow = slow.map(|s| (Instant::<Monotonic>::now() + s.after.into(), s.then));
         let mut line = Vec::new();
 
         loop {
@@ -35,7 +35,7 @@ impl Prompt {
             }
 
             loop {
-                let timeout = slow.as_ref().map(|(at, _)| Duration::from_nanos(at.saturating_sub(ktime_get_ns())));
+                let timeout = slow.as_ref().map(|&(at, _)| Duration::from(at - Instant::now()));
                 match self.0.readline(&mut line, timeout) {
                     Ok(()) => break,
                     Err(Errno::ETIME) => {

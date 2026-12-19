@@ -17,8 +17,8 @@ use crate::fs::{Fs, FsFlag};
 use crate::locking::Guard as _;
 use crate::prt;
 use crate::debug::trace::events;
-use crate::os::{kernel::{ktime_get_ns, uuid_to_fsid}, seq_file::SeqFile};
-use crate::util::{Nsecs, Printbuf, rcu::read_lock};
+use crate::os::{kernel::uuid_to_fsid, seq_file::SeqFile, time::{Instant, Monotonic}};
+use crate::util::{Printbuf, rcu::read_lock};
 use cstruct_macros::vtable;
 
 use super::dentry::Dentry;
@@ -59,7 +59,7 @@ impl SuperOps for Fs {
     }
 
     fn sync_fs(&self, _sb: &SuperBlock, wait: i32) -> Result<(), BchError> {
-        let start = ktime_get_ns();
+        let start = Instant::<Monotonic>::now();
         let disabled = self.opts().journal_flush_disabled.get();
 
         let ret = if disabled {
@@ -74,7 +74,7 @@ impl SuperOps for Fs {
         self.event_inc_trace(events::sync_fs, |out| {
             prt!(out, "journal_flush_disabled: {}\n", disabled as u32);
             prt!(out, "blocking: {}\n", wait);
-            prt!(out, "duration: {}\n", Nsecs(ktime_get_ns() - start));
+            prt!(out, "duration: {}\n", start.elapsed());
         });
         ret
     }
