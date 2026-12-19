@@ -84,7 +84,7 @@ mod tests {
 
         thread::spawn(move || {
             let cli = Cli::parse_from(["wait-devices", &owned]);
-            let _ = tx.send(cmd_wait_devices(cli));
+            let _ = tx.send(bcachefs_kernel::os::sched::run_in_kthread(c"test", || cmd_wait_devices(cli)));
         });
 
         match rx.recv_timeout(Duration::from_secs(5)) {

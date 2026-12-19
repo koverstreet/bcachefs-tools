@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
 use crate::locking::{Locked, Mutex};
 
 use super::kthread::kthread_create_name;
-use super::sched::{kthread_should_stop, linux_thread_init, schedule_timeout, wake_up_process};
+use super::sched::{kthread_should_stop, schedule_timeout, wake_up_process};
 use crate::c;
 use crate::os::kernel::{HZ, PAGE_SIZE};
 use crate::util::alloc::{flags, AllocError, Flags};
@@ -167,7 +167,6 @@ unsafe extern "C" fn shrinker_thread(_arg: *mut c_void) -> c_int {
 
 pub fn linux_shrinkers_init() {
     unsafe { c::rcu_init() };
-    linux_thread_init();
 
     let task = unsafe { kthread_create_name(shrinker_thread, null_mut(), c"shrinkers".as_ptr()) }
         .unwrap_or_else(|e| panic!("error creating the shrinkers thread: {e}"));

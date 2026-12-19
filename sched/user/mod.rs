@@ -137,7 +137,12 @@ static COROUTINE_PIDS: AtomicI32 = AtomicI32::new(1 << 22);
 pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void)
     -> Option<NonNull<task_struct>>
 {
-    let stack = DefaultStack::new(STACK_SIZE).ok()?;
+    kthread_create_stack(name, thread_fn, data, STACK_SIZE)
+}
+
+fn kthread_create_stack(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
+                        stack_size: usize) -> Option<NonNull<task_struct>> {
+    let stack = DefaultStack::new(stack_size).ok()?;
 
     let mut t = task_struct {
         executor: executor::pick(),
@@ -159,21 +164,69 @@ pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) 
 
 struct Exited(AtomicU32);
 
+const EXITED: u32 = 1;
+const THREAD_WAITING: u32 = 2;
+
 impl Exited {
     const fn new() -> Self {
         Exited(AtomicU32::new(0))
     }
 
     fn set(&self) {
-        self.0.store(1, Release);
+        if self.0.swap(EXITED, Release) & THREAD_WAITING != 0 {
+            let _ = futex::wake(&self.0, futex::Flags::PRIVATE, i32::MAX as u32);
+        }
         crate::futex_wake(&raw const self.0, usize::MAX);
     }
 
     fn wait(&self) {
-        while self.0.load(Acquire) == 0 {
-            let Ok(()) = crate::futex_wait(&self.0, 0, crate::Sleep::UNINTERRUPTIBLE);
+        loop {
+            let v = self.0.load(Acquire);
+            if v & EXITED != 0 {
+                return;
+            }
+            let Ok(()) = crate::futex_wait(&self.0, v, crate::Sleep::UNINTERRUPTIBLE);
         }
     }
+
+    fn thread_wait(&self) {
+        let mut v = self.0.fetch_or(THREAD_WAITING, Acquire) | THREAD_WAITING;
+        while v & EXITED == 0 {
+            let _ = futex::wait(&self.0, futex::Flags::PRIVATE, v, None);
+            v = self.0.load(Acquire);
+        }
+    }
+}
+
+const THREAD_STACK_SIZE: usize = 8 << 20;
+
+/// @f, on a kthread of its own, from an OS thread that isn't an executor:
+/// waits for it, on the futex syscall - with no task_struct of its own.
+pub fn run_in_kthread<F: FnOnce() -> R + Send, R: Send>(name: &CStr, f: F) -> R {
+    assert!(!executor::on_executor(), "run_in_kthread() on an executor would block it");
+
+    struct Run<F, R> {
+        f:   Option<F>,
+        ret: Option<R>,
+    }
+
+    unsafe extern "C" fn run<F: FnOnce() -> R, R>(data: *mut c_void) -> c_int {
+        let r = unsafe { &mut *data.cast::<Run<F, R>>() };
+        r.ret = Some(r.f.take().expect("run_in_kthread()'s closure, run once")());
+        0
+    }
+
+    let mut r = Run { f: Some(f), ret: None };
+    let t = kthread_create_stack(name, run::<F, R>, (&raw mut r).cast(), THREAD_STACK_SIZE)
+        .expect("error creating a kthread")
+        .as_ptr();
+    unsafe {
+        get_task_struct(t);
+        wake_up_process(t);
+        (*t).exited.thread_wait();
+        put_task_struct(t);
+    }
+    r.ret.expect("run_in_kthread()'s closure, returned")
 }
 
 pub fn kthread_should_stop() -> bool {

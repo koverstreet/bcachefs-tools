@@ -2,10 +2,11 @@
 
 //! The scheduler is bcachefs-sched's; here is what of it is the shim's: a
 //! thread's registration with RCU and percpu, once however often it's asked -
-//! a thread entering fs code asks first - and ThreadRef, and PreemptOff. A
-//! thread that registered with RCU is unregistered when it exits, if it didn't
-//! say so first: a thread gone from liburcu's registry with its reader still
-//! in it is what the next grace period reads.
+//! a thread entering fs code asks first, and run_in_kthread() gives the
+//! executors - and ThreadRef, and PreemptOff. A thread that registered with
+//! RCU is unregistered when it exits, if it didn't say so first: a thread
+//! gone from liburcu's registry with its reader still in it is what the next
+//! grace period reads.
 
 use crate::c;
 use core::cell::RefCell;
@@ -93,6 +94,11 @@ pub fn linux_thread_init() {
             *up = Some(Up);
         }
     });
+}
+
+pub fn run_in_kthread<R: Send>(name: &core::ffi::CStr, f: impl FnOnce() -> R + Send) -> R {
+    set_cpu_online(linux_thread_init);
+    bcachefs_sched::user::run_in_kthread(name, f)
 }
 
 pub fn linux_thread_exit() {

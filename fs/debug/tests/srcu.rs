@@ -314,10 +314,7 @@ mod tests {
     use super::*;
 
     fn run(name: &str, f: fn() -> TestRet) {
-        crate::os::sched::linux_thread_init();
-        let ret = f();
-        crate::os::sched::linux_thread_exit();
-        ret.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        crate::os::sched::run_in_kthread(c"test", f).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 
     #[test]

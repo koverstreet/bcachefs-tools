@@ -1016,13 +1016,8 @@ pub(super) fn test_cuckoo_bench(_fs: &Fs, _nr: u64) -> TestRet {
 mod tests {
     use super::*;
 
-    // libtest runs each on a thread of its own, which libbcachefs code needs
-    // made one it can run on
     fn run(name: &str, f: fn() -> TestRet) {
-        crate::os::sched::linux_thread_init();
-        let ret = f();
-        crate::os::sched::linux_thread_exit();
-        ret.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        crate::os::sched::run_in_kthread(c"test", f).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 
     #[test]

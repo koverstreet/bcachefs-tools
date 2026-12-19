@@ -16,6 +16,7 @@
 //!   completion that isn't a no-op asserts, one that's lost hangs
 
 use bcachefs_kernel::os::kernel::HZ;
+use bcachefs_kernel::os::sched::run_in_kthread;
 use bcachefs_kernel::os::workqueue::Queue;
 use bcachefs_kernel::util::futex::EventCount;
 use bcachefs_kernel::util::sleep::SleepError;
@@ -27,8 +28,9 @@ use std::time::{Duration, Instant};
 
 /// @f as a task on the system queue, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(f: F) {
-    bcachefs_kernel::os::sched::linux_thread_init();
-    task::spawn((), |_| (Queue::system_dfl(), &TASKS), async move |_: &()| f.await).unwrap();
+    run_in_kthread(c"test", || {
+        task::spawn((), |_| (Queue::system_dfl(), &TASKS), async move |_: &()| f.await).unwrap()
+    });
 }
 
 /// @ev waited on for @timeout jiffies by a task: what it returned, and how
@@ -69,7 +71,7 @@ fn a_wake_ends_the_wait_before_its_timeout() {
     let rx = timed_wait(&EV, timeout);
     // queued, most likely; if not, the snapshot it takes sees this wake
     std::thread::sleep(Duration::from_millis(50));
-    EV.wake();
+    run_in_kthread(c"test", || EV.wake());
 
     let (ret, took) = rx.recv_timeout(Duration::from_secs(10))
         .expect("a woken timed wait didn't end: it sat out its Timer");
@@ -88,7 +90,7 @@ fn a_wake_racing_the_timer() {
     let (tx, rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         while let Err(mpsc::TryRecvError::Empty) = rx.try_recv() {
-            EV.wake();
+            run_in_kthread(c"test", || EV.wake());
             std::thread::sleep(jiffy);
         }
     });

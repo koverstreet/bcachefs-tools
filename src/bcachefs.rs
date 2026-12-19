@@ -557,16 +557,19 @@ fn main() -> ExitCode {
         (args[1].as_str(), args[1..].to_vec())
     };
 
-    bcachefs_kernel::os::shrinker::linux_shrinkers_init();
+    let name = std::ffi::CString::new(cmd_name).unwrap_or_default();
+    bcachefs_kernel::os::sched::run_in_kthread(&name, || {
+        bcachefs_kernel::os::shrinker::linux_shrinkers_init();
 
-    check_kernel_warnings();
+        check_kernel_warnings();
 
-    match commands::dispatch(cmd_name, argv) {
-        Some(code) => code,
-        None => {
-            println!("Unknown command {cmd_name}");
-            bcachefs_usage();
-            ExitCode::from(1)
+        match commands::dispatch(cmd_name, argv) {
+            Some(code) => code,
+            None => {
+                println!("Unknown command {cmd_name}");
+                bcachefs_usage();
+                ExitCode::from(1)
+            }
         }
-    }
+    })
 }

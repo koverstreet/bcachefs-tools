@@ -96,6 +96,10 @@ fn executors() -> &'static [Executor] {
     })
 }
 
+pub(super) fn on_executor() -> bool {
+    !THIS.get().is_null()
+}
+
 pub(super) fn pick() -> *const Executor {
     let this = THIS.get();
     if !this.is_null() {

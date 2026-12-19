@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Timers, as the kernel's: what's pending, by when, in a list under one
-//! lock, each run when it's due by a thread of their own - which records the
+//! lock, each run when it's due by a kthread of their own - which records the
 //! one it's running, for a delete to wait out. Nothing in C has one: the
 //! struct is Rust's.
 
 use crate::locking::{Locked, SpinLock};
+use crate::os::kthread::KthreadRef;
 use crate::os::kernel::{jiffies, time_after_eq};
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomPinned;
@@ -58,8 +59,6 @@ static ADDED: EventCount = EventCount::new();
 static RAN: EventCount = EventCount::new();
 
 fn timer_thread() {
-    super::sched::linux_thread_init();
-
     loop {
         let seen = ADDED.snapshot();
         let mut st = LOCK.lock();
@@ -112,10 +111,9 @@ impl TimerList {
         let was = self.remove(&mut st);
         st.pending.push(Pending { at: expires, timer: NonNull::from(self) });
         if !st.thread {
-            std::thread::Builder::new()
-                .name("timers".into())
-                .spawn(timer_thread)
-                .expect("error creating the timer thread");
+            unsafe { KthreadRef::create(format_args!("timers"), timer_thread) }
+                .expect("error creating the timer thread")
+                .wake();
             st.thread = true;
         }
         drop(st);
