@@ -199,7 +199,7 @@ macro_rules! allocs {
                 #[cfg(CONFIG_BCACHEFS_DEBUG)]
                 if allocates {
                     super::unfailable::note(gfp, layout.size(), $may_vmalloc);
-                    if super::unfailable::inject(gfp) {
+                    if super::unfailable::inject(gfp, layout.size(), $may_vmalloc) {
                         return Err(AllocError);
                     }
                 }
@@ -495,7 +495,7 @@ pub fn bio_pages_alloc(size: usize, gfp: Flags) -> *mut c_void {
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
         super::unfailable::note(gfp, size, false);
-        if super::unfailable::inject(gfp) {
+        if super::unfailable::inject(gfp, size, false) {
             return core::ptr::null_mut();
         }
     }

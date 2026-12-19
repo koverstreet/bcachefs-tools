@@ -92,7 +92,7 @@ impl<T> KmemCache<T> {
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         {
             super::unfailable::note(gfp, t.size(), false);
-            if super::unfailable::inject(gfp) {
+            if super::unfailable::inject(gfp, t.size(), false) {
                 return Err(AllocError);
             }
         }
