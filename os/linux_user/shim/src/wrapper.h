@@ -11,3 +11,5 @@
 #include <zstd_errors.h>
 
 #include <errno.h>
+
+#include <linux/blkzoned.h>

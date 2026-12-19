@@ -149,6 +149,44 @@ pub fn is_rotational(fd: BorrowedFd<'_>) -> bool {
         unsafe { rustix::ioctl::ioctl(fd, BlkRotational::new()) }.is_ok_and(|r| r != 0)
 }
 
+type BlkGetZoneSz = rustix::ioctl::Getter<{ linux_raw_sys::ioctl::BLKGETZONESZ as rustix::ioctl::Opcode }, u32>;
+
+pub fn zone_sectors_fd(fd: BorrowedFd<'_>) -> Option<u64> {
+    if !rustix::fs::fstat(fd).is_ok_and(|st| is_blk(&st)) {
+        return None;
+    }
+    unsafe { rustix::ioctl::ioctl(fd, BlkGetZoneSz::new()) }.ok().filter(|&n| n != 0).map(u64::from)
+}
+
+pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
+    zone_sectors_fd(bdev.fd())
+}
+
+/// @fd's zones from the one @sector is in, onto @batch, as many as it has
+/// room for.
+pub fn report_zones_fd(fd: BorrowedFd<'_>, sector: u64, batch: &mut crate::util::alloc::Vec<c::blk_zone>)
+    -> Result<(), Errno>
+{
+    let nr = batch.capacity() - batch.len();
+    // a u64 buffer, so the report in it is aligned
+    let mut buf = vec![0u64; (size_of::<c::blk_zone_report>() + nr * size_of::<c::blk_zone>()) / 8];
+    let report = buf.as_mut_ptr().cast::<c::blk_zone_report>();
+
+    unsafe { report.write(c::blk_zone_report { sector, nr_zones: nr as u32, ..Default::default() }) };
+    if unsafe { libc::ioctl(fd.as_raw_fd(), linux_raw_sys::ioctl::BLKREPORTZONE as _, report) } < 0 {
+        let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(c::EIO as i32);
+        return Err(Errno::new(e).unwrap_or(Errno::EIO));
+    }
+    batch.extend_from_slice(unsafe { (*report).zones.as_slice((*report).nr_zones as usize) })
+        .map_err(|_| Errno::ENOMEM)
+}
+
+pub fn report_zones(bdev: &BlockDevice, sector: u64, batch: &mut crate::util::alloc::Vec<c::blk_zone>)
+    -> Result<(), Errno>
+{
+    report_zones_fd(bdev.fd(), sector, batch)
+}
+
 /// The device's size, in 512 byte sectors: a file's, or the block device's.
 pub fn capacity(bdev: &BlockDevice) -> u64 {
     size(bdev.fd()).expect("the size of an open block device") >> 9

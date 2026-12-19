@@ -217,6 +217,7 @@ use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
 use crate::alloc::capacity::recalc_capacity;
 use crate::alloc::check::{dev_freespace_init, fs_freespace_init};
 use crate::alloc::buckets::BucketBitmap;
+use crate::alloc::zones::{zones_attach, ZoneRuns};
 use crate::alloc::discard::{do_discards_fast, do_invalidates_work};
 use crate::alloc::disk_groups::{dev_group_set, disk_path_to_text_sb};
 use crate::alloc::disk_groups_format::DiskLabel;
@@ -388,6 +389,8 @@ pub struct Dev {
     #[pin]
     #[init(BucketBitmap::init())]
     pub buckets_nouse: BucketBitmap,
+    /* beside buckets_nouse: the allocator reads both for every bucket */
+    pub zoned: Volatile<bool>,
 
     #[pin]
     #[init(BucketBitmap::init())]
@@ -395,6 +398,8 @@ pub struct Dev {
     #[pin]
     #[init(BucketBitmap::init())]
     pub bucket_backpointer_empty: BucketBitmap,
+
+    pub zones: LockedBy<(), ZoneRuns, crate::at!(Fs.state_lock)>,
 
     pub usage: PerCpu<DevUsageFull>,
 
@@ -993,6 +998,11 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
 
     assert!(ca.io_ref_read.is_zero(), "attaching device {ca} with read refs");
     assert!(ca.io_ref_write.is_zero(), "attaching device {ca} with write refs");
+
+    {
+        let _noio = MemallocFlags::noio();
+        zones_attach(state, ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
+    }
 
     buckets::load(&ca, sb.sb())?;
     ca.journal_init(state)?;

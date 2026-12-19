@@ -47,6 +47,7 @@ const KERNEL_HEADERS: &[&str] = &[
     "linux/percpu-refcount.h",		// percpu_ref_get(), _put(): a DevRef's ca->ref, static inlines
     "linux/console.h",			// console_trylock(): util/log.rs holds the console across a message
     "linux/bio.h",			// bio_set_dev(), os/bio's - a static inline
+    "linux/blkdev.h",			// bdev_is_zoned(), bdev_zone_sectors(): os/linux_kernel/blkdev.rs's zones
     "linux/task_io_accounting_ops.h",	// task_io_account_write(): vfs/direct_write.rs's
     "linux/kthread.h",			// kthread_use_mm(): an async DIO write's continuation
     "linux/swap.h",			// mm_account_reclaimed_pages(): btree/cache.rs's node buffers
@@ -101,6 +102,7 @@ const UNBLOCKLISTED: &[&str] = &[
     "linux/fs_context.h",
     "linux/console.h",
     "linux/bio.h",
+    "linux/blkdev.h",
     "linux/task_io_accounting_ops.h",
     "linux/kthread.h",
     "linux/swap.h",
@@ -171,6 +173,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "fault_in_readable", "filemap_write_and_wait_range", "filemap_flush",
     "totalram_pages", "si_mem_available", "set_freezable", "freezing", "try_to_freeze",
     "bio_set_dev",
+    // os/linux_kernel/blkdev.rs's zones: static inlines
+    "bdev_is_zoned", "bdev_zone_sectors",
     // os/linux_kernel/bio.rs: a bvec of memory, which a Bio pushes - static
     // inlines, and an export
     "virt_to_folio", "folio_address", "vmalloc_to_page",
@@ -258,6 +262,8 @@ const ALLOWLIST_TYPE: &[&str] = &["xattr_handler", "kstatfs", "export_operations
                                   // the kernel crate's fs_context and fs_parameter are opaque
                                   "fs_context", "fs_parameter", "fs_context_operations",
                                   "readahead_control", "folio_batch",
+                                  // a reported zone's type and condition: alloc/zones.rs's
+                                  "blk_zone_type", "blk_zone_cond",
                                   // tracepoint.rs's statics
                                   "trace_event_call", "trace_event_class", "trace_event_fields",
                                   "trace_event_functions", "trace_entry", "trace_event_buffer"];
@@ -272,6 +278,8 @@ const BLOCKLIST_TYPE: &[&str] = &["inode", "file", "dir_context", "user_namespac
                                      "blk_holder_ops", "bio_set", "xarray", "writeback_control",
                                      "folio", "page", "mm_struct", "key", "key_type", "srcu_struct",
                                      "workqueue_struct", "work_struct", "delayed_work",
+                                     // blkdev.h's, which os/linux_kernel/blkdev.rs's zones unblocklist
+                                     "blk_plug",
                                      // declared by numa.h's and mm.h's externs from 7.3
                                      "attribute_group",
                                      // trace_iterator's and trace_event_file's: declared in a

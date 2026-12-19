@@ -9,6 +9,7 @@ use crate::posix::dev::dev_t;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
+use crate::util::alloc::Vec;
 use core::ffi::{c_void, CStr};
 use core::ptr::NonNull;
 
@@ -143,6 +144,31 @@ pub fn issue_discard(bdev: &BlockDevice, sector: u64, nr_sectors: u64, gfp: crat
     ret_to_result_void(unsafe {
         c::blkdev_issue_discard(core::ptr::from_ref(bdev).cast_mut(), sector as _, nr_sectors as _, gfp.raw())
     })
+}
+
+pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
+    let bdev = core::ptr::from_ref(bdev).cast_mut();
+    unsafe { c::bdev_is_zoned(bdev).then(|| c::bdev_zone_sectors(bdev)) }
+}
+
+/// The zones from the one @sector is in, onto @batch, as many as it has room
+/// for.
+#[cfg(CONFIG_BLK_DEV_ZONED)]
+pub fn report_zones(bdev: &BlockDevice, sector: u64, batch: &mut Vec<c::blk_zone>) -> Result<(), Errno> {
+    unsafe extern "C" fn each(z: *mut c::blk_zone, _idx: u32, data: *mut c_void) -> i32 {
+        let (z, batch) = unsafe { (*z, &mut *data.cast::<Vec<c::blk_zone>>()) };
+        batch.push_within_capacity(z).map_or(Errno::ENOSPC.to_errno(), |()| 0)
+    }
+
+    let nr = (batch.capacity() - batch.len()) as u32;
+    ret_to_result_void(unsafe {
+        c::blkdev_report_zones(core::ptr::from_ref(bdev).cast_mut(), sector, nr, Some(each), core::ptr::from_mut(batch).cast())
+    })
+}
+
+#[cfg(not(CONFIG_BLK_DEV_ZONED))]
+pub fn report_zones(_bdev: &BlockDevice, _sector: u64, _batch: &mut Vec<c::blk_zone>) -> Result<(), Errno> {
+    Err(Errno::EOPNOTSUPP)
 }
 
 /// Whether @bdev is a spinning disk: bdev_rot().

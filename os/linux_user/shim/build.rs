@@ -69,6 +69,11 @@ fn main() {
         // than these bindings would be no value of a Rust enum. Its parameter
         // names and strategies the same, though only passed to it.
         .constified_enum("ZSTD_ErrorCode|ZSTD_cParameter|ZSTD_ResetDirective|ZSTD_strategy")
+        // A zone's type and condition, as the kernel's bindings have them:
+        // u8 fields of blk_zone, which a newer kernel may report new values in
+        .constified_enum("blk_zone_type|blk_zone_cond")
+        // BLKREPORTZONE's: os/linux_user/blkdev.rs
+        .allowlist_type("blk_zone|blk_zone_report|blk_zone_type|blk_zone_cond")
         // The compression libraries, what os/linux_user/compress.rs calls
         .allowlist_function("LZ4_compress_destSize|LZ4_compress_HC|LZ4_decompress_safe_partial")
         .allowlist_function("deflateInit2_|deflate|deflateEnd|inflateInit2_|inflate|inflateEnd")

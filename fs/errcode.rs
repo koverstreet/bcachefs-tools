@@ -851,6 +851,8 @@ xmacro! {
         (ENOMEM, ENOMEM_symlink_buf, 858),
         (ENOMEM, ENOMEM_page_address_check, 859),
         (EINVAL, EINVAL_page_address_mismatch, 860),
+        (EINVAL, dev_zones_invalid, 861),
+        (ENOMEM, ENOMEM_dev_zones, 862),
     }
 }
 
