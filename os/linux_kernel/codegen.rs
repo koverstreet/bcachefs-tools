@@ -47,6 +47,7 @@ const KERNEL_HEADERS: &[&str] = &[
     "linux/percpu-refcount.h",		// percpu_ref_get(), _put(): a DevRef's ca->ref, static inlines
     "linux/console.h",			// console_trylock(): util/log.rs holds the console across a message
     "linux/bio.h",			// bio_set_dev(), os/bio's - a static inline
+    "linux/blkdev.h",			// bdev_is_zoned(), bdev_zone_sectors(): os/linux_kernel/blkdev.rs's zones
     "linux/task_io_accounting_ops.h",	// task_io_account_write(): vfs/direct_write.rs's
     "linux/kthread.h",			// kthread_use_mm(): an async DIO write's continuation
     "linux/swap.h",			// mm_account_reclaimed_pages(): btree/cache.rs's node buffers
@@ -101,6 +102,7 @@ const UNBLOCKLISTED: &[&str] = &[
     "linux/fs_context.h",
     "linux/console.h",
     "linux/bio.h",
+    "linux/blkdev.h",
     "linux/task_io_accounting_ops.h",
     "linux/kthread.h",
     "linux/swap.h",
@@ -172,6 +174,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "fault_in_readable", "filemap_write_and_wait_range", "filemap_flush",
     "totalram_pages", "si_mem_available", "set_freezable", "freezing", "try_to_freeze",
     "bio_set_dev",
+    // os/linux_kernel/blkdev.rs's zones: static inlines
+    "bdev_is_zoned", "bdev_zone_sectors",
     // os/linux_kernel/bio.rs: a bvec of memory, which a Bio pushes - static
     // inlines, and an export
     "virt_to_folio", "folio_address", "vmalloc_to_page",

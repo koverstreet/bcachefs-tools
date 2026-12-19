@@ -982,6 +982,7 @@ impl Dev {
     /// failure.
     pub fn buckets_resize(&self, state: &StateLockWrite<'_>, nbuckets: u64) -> Result<(), BchError> {
         let fs = self.fs();
+        let old_nbuckets = self.mi.nbuckets();
         let gens = state.writer_of(&self.bucket_gens);
         if gens.read_head(&read_lock()).is_some() && !self.buckets_nouse.bits(&read_lock()).is_empty() {
             return fs.throw(Errcode::no_resize_with_buckets_nouse);
@@ -991,13 +992,20 @@ impl Dev {
             first_bucket:         self.mi.first_bucket(),
             nbuckets_minus_first: (nbuckets - u64::from(self.mi.first_bucket())) as usize,
         };
-        gens.rebuild_head(nbuckets as usize, head, |old, gens| {
+        let bitmaps = gens.rebuild_head(nbuckets as usize, head, |old, gens| {
             for (new, old) in gens.iter_mut().zip(old.map_or(&[][..], |(_, old)| old)) {
                 *new.get_mut() = old.load(Ordering::Relaxed);
             }
             self.bucket_backpointer_mismatch.resize(self, nbuckets).or_else(|_| self.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
             self.bucket_backpointer_empty.resize(self, nbuckets).or_else(|_| self.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))
-        }).or_else(|_| fs.throw(Errcode::ENOMEM_bucket_gens))?
+        }).or_else(|_| fs.throw(Errcode::ENOMEM_bucket_gens))?;
+        bitmaps?;
+
+
+        if self.is_zoned() {
+            self.zones_resize(old_nbuckets, nbuckets)?;
+        }
+        Ok(())
     }
 
     pub fn buckets_alloc(self: Pin<&mut Self>) -> Result<(), BchError> {

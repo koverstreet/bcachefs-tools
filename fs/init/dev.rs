@@ -217,6 +217,7 @@ use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
 use crate::alloc::capacity::recalc_capacity;
 use crate::alloc::check::{dev_freespace_init, fs_freespace_init};
 use crate::alloc::buckets::BucketBitmap;
+use crate::alloc::zones::zones_attach;
 use crate::alloc::discard::{do_discards_fast, do_invalidates_work};
 use crate::alloc::disk_groups::{dev_group_set, disk_path_to_text_sb};
 use crate::alloc::disk_groups_format::DiskLabel;
@@ -393,6 +394,14 @@ pub struct Dev {
     #[pin]
     #[init(BucketBitmap::init())]
     pub bucket_backpointer_empty: BucketBitmap,
+
+    /* its zones, if it has a sequential one (alloc/zones.rs) */
+    #[pin]
+    #[init(BucketBitmap::init())]
+    pub zone_seq: BucketBitmap,
+    #[pin]
+    #[init(BucketBitmap::init())]
+    pub zone_empty: BucketBitmap,
 
     pub usage: PerCpu<DevUsageFull>,
 
@@ -995,6 +1004,12 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
 
     assert!(ca.io_ref_read.is_zero(), "attaching device {ca} with read refs");
     assert!(ca.io_ref_write.is_zero(), "attaching device {ca} with write refs");
+
+    // read under state_lock, as the block layer is: no filesystem IO waits on it
+    {
+        let _noio = MemallocFlags::noio();
+        zones_attach(ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
+    }
 
     buckets::load(&ca, sb.sb())?;
     ca.journal_init(state)?;

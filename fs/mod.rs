@@ -155,6 +155,7 @@ pub mod alloc {
     pub mod replicas_format;
     pub mod sector_alloc;
     pub mod write_point;
+    pub mod zones;
 }
 pub mod bcachefs_ioctl;
 pub mod btree;

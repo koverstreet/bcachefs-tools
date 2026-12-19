@@ -4,6 +4,7 @@
 //! block device's, or a file's - and its bios are read, written, flushed and
 //! discarded by io_uring, or by syscall where there's none.
 
+use crate::alloc::zones::{Zone, ZoneCond, ZoneType};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::os::{kobject::Kobject, bio::Bio};
@@ -146,6 +147,87 @@ pub fn size(fd: BorrowedFd<'_>) -> rustix::io::Result<u64> {
 pub fn is_rotational(fd: BorrowedFd<'_>) -> bool {
     rustix::fs::fstat(fd).is_ok_and(|st| is_blk(&st)) &&
         unsafe { rustix::ioctl::ioctl(fd, BlkRotational::new()) }.is_ok_and(|r| r != 0)
+}
+
+/* BLKGETZONESZ: _IOR(0x12, 132, __u32) */
+type BlkGetZoneSz = rustix::ioctl::Getter<{ rustix::ioctl::opcode::read::<u32>(0x12, 132) }, u32>;
+/* BLKREPORTZONE: _IOWR(0x12, 130, struct blk_zone_report) */
+const BLKREPORTZONE: libc::c_ulong = rustix::ioctl::opcode::read_write::<BlkZoneReport>(0x12, 130) as libc::c_ulong;
+
+/// The BLKREPORTZONE buffer: this header, then the zones.
+#[repr(C)]
+struct BlkZoneReport {
+    sector:   u64,
+    nr_zones: u32,
+    flags:    u32,
+}
+
+#[repr(C)]
+struct BlkZone {
+    start:    u64,
+    len:      u64,
+    wp:       u64,
+    ty:       u8,
+    cond:     u8,
+    non_seq:  u8,
+    reset:    u8,
+    resv:     [u8; 4],
+    capacity: u64,
+    reserved: [u8; 24],
+}
+
+/// @fd's zone size in sectors, if it's a zoned device: BLKGETZONESZ.
+pub fn zone_sectors_fd(fd: BorrowedFd<'_>) -> Option<u64> {
+    if !rustix::fs::fstat(fd).is_ok_and(|st| is_blk(&st)) {
+        return None;
+    }
+    unsafe { rustix::ioctl::ioctl(fd, BlkGetZoneSz::new()) }.ok().filter(|&n| n != 0).map(u64::from)
+}
+
+pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
+    zone_sectors_fd(bdev.fd())
+}
+
+/// Each of @fd's zones, in order, to @f: BLKREPORTZONE. It stops at @f's
+/// first error, which it returns; Errno if the report itself fails.
+pub fn report_zones_fd<E>(fd: BorrowedFd<'_>, mut f: impl FnMut(Zone) -> Result<(), E>)
+    -> Result<Result<(), E>, Errno>
+{
+    const NR: usize = 4096;
+
+    // a u64 buffer, so the report in it is aligned
+    let mut buf = vec![0u64; (size_of::<BlkZoneReport>() + NR * size_of::<BlkZone>()) / 8];
+    let report = buf.as_mut_ptr().cast::<BlkZoneReport>();
+    let total = size(fd)? >> 9;
+    let mut sector = 0;
+
+    while sector < total {
+        unsafe { report.write(BlkZoneReport { sector, nr_zones: NR as u32, flags: 0 }) };
+        if unsafe { libc::ioctl(fd.as_raw_fd(), BLKREPORTZONE, report) } < 0 {
+            let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(c::EIO as i32);
+            return Err(Errno::new(e).unwrap_or(Errno::EIO));
+        }
+
+        let n = unsafe { (*report).nr_zones } as usize;
+        if n == 0 {
+            break;
+        }
+
+        let zones = unsafe { core::slice::from_raw_parts(report.add(1).cast::<BlkZone>(), n) };
+        for z in zones {
+            let zone = Zone { start: z.start, len: z.len, capacity: z.capacity, ty: ZoneType(z.ty.into()),
+                              cond: ZoneCond(z.cond.into()) };
+            if let Err(e) = f(zone) {
+                return Ok(Err(e));
+            }
+        }
+        sector = zones[n - 1].start + zones[n - 1].len;
+    }
+    Ok(Ok(()))
+}
+
+pub fn report_zones<E>(bdev: &BlockDevice, f: impl FnMut(Zone) -> Result<(), E>) -> Result<Result<(), E>, Errno> {
+    report_zones_fd(bdev.fd(), f)
 }
 
 /// The device's size, in 512 byte sectors: a file's, or the block device's.

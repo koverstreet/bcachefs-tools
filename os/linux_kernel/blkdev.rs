@@ -3,10 +3,11 @@
 //! The block layer: a device opened by path, what it is, and bios submitted
 //! to it.
 
+use crate::alloc::zones::{Zone, ZoneCond, ZoneType};
 use crate::c;
 use crate::os::kernel::dev_from_kernel;
 use crate::posix::dev::dev_t;
-use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
+use crate::util::errno::{Errno, errptr_to_result, ret_to_result, ret_to_result_void};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
 use core::ffi::{c_void, CStr};
@@ -143,6 +144,61 @@ pub fn issue_discard(bdev: &BlockDevice, sector: u64, nr_sectors: u64, gfp: crat
     ret_to_result_void(unsafe {
         c::blkdev_issue_discard(core::ptr::from_ref(bdev).cast_mut(), sector as _, nr_sectors as _, gfp.raw())
     })
+}
+
+/// Its zone size, in sectors, if it's a zoned device.
+#[cfg(CONFIG_BLK_DEV_ZONED)]
+pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
+    let bdev = core::ptr::from_ref(bdev).cast_mut();
+    // SAFETY: an open block device
+    unsafe { c::bdev_is_zoned(bdev).then(|| c::bdev_zone_sectors(bdev)) }
+}
+
+/// A kernel without zoned block devices has none.
+#[cfg(not(CONFIG_BLK_DEV_ZONED))]
+pub fn zone_sectors(_bdev: &BlockDevice) -> Option<u64> {
+    None
+}
+
+/// Each zone of @bdev, in order, to @f: blkdev_report_zones(). It stops at
+/// @f's first error, which it returns; Errno if the report itself fails.
+#[cfg(CONFIG_BLK_DEV_ZONED)]
+pub fn report_zones<E, F: FnMut(Zone) -> Result<(), E>>(bdev: &BlockDevice, f: F) -> Result<Result<(), E>, Errno> {
+    struct Each<F, E> {
+        f:   F,
+        err: Option<E>,
+    }
+
+    unsafe extern "C" fn each<F: FnMut(Zone) -> Result<(), E>, E>(z: *mut c::blk_zone, _idx: u32,
+                                                                  data: *mut c_void) -> i32 {
+        let (z, each) = unsafe { (&*z, &mut *data.cast::<Each<F, E>>()) };
+        let zone = Zone { start: z.start, len: z.len, capacity: z.capacity, ty: ZoneType(z.type_.into()),
+                          cond: ZoneCond(z.cond.into()) };
+        match (each.f)(zone) {
+            Ok(())  => 0,
+            Err(e)  => {
+                each.err = Some(e);
+                Errno::ECANCELED.to_errno()
+            }
+        }
+    }
+
+    let zone_sectors = zone_sectors(bdev).ok_or(Errno::EINVAL)?;
+    let nr_zones = capacity(bdev).div_ceil(zone_sectors);
+    let mut each_ = Each { f, err: None };
+    let ret = unsafe {
+        c::blkdev_report_zones(core::ptr::from_ref(bdev).cast_mut(), 0, nr_zones as u32, Some(each::<F, E>),
+                               (&raw mut each_).cast())
+    };
+    match each_.err {
+        Some(e) => Ok(Err(e)),
+        None    => ret_to_result(ret).map(|_| Ok(())),
+    }
+}
+
+#[cfg(not(CONFIG_BLK_DEV_ZONED))]
+pub fn report_zones<E>(_bdev: &BlockDevice, _f: impl FnMut(Zone) -> Result<(), E>) -> Result<Result<(), E>, Errno> {
+    Err(Errno::EOPNOTSUPP)
 }
 
 /// Whether @bdev is a spinning disk: bdev_rot().
