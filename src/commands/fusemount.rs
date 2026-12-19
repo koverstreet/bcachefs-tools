@@ -1115,12 +1115,14 @@ impl Filesystem for BcachefsFs {
         let new_i_size = std::cmp::max(inode.v.size(), offset + size as u64);
         or_reply!(reply, inode.write_buf(start, buf, new_i_size));
 
-        or_reply!(reply, inode.update_lock().write_inode(ATTR_MTIME | ATTR_CTIME, |_, bi| {
-            let now = fs.current_time();
-            bi.bi_mtime = now;
-            bi.bi_ctime = now;
-            Ok(())
-        }));
+        let now = fs.current_time();
+        if bi.bi_mtime != now || bi.bi_ctime != now {
+            or_reply!(reply, inode.update_lock().write_inode(ATTR_MTIME | ATTR_CTIME, |_, bi| {
+                bi.bi_mtime = now;
+                bi.bi_ctime = now;
+                Ok(())
+            }));
+        }
         if inode.ei_inode.bi_flags.get().flags().contains(InodeFlags::sync) {
             or_reply!(reply, inode.flush_journal(&mut 0));
         }
