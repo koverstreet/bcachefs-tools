@@ -68,7 +68,7 @@ use crate::posix::quota_format::{QuotaType, QuotaTypes};
 use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::BchError;
 use crate::fs::Fs;
-use crate::posix::{inode, inode_cache::Cached, quota};
+use crate::posix::{inode, inode_cache::{Cached, Evicted}, quota};
 use crate::posix::inode_opts::{self, InodeOpt, InodeOptChange};
 use crate::opts::IoOpts;
 use crate::locking::{ExclusiveGuard, Locked, Mutex, SpinLock, TwoStateLock, TwoState, TwoStateGuard};
@@ -90,7 +90,8 @@ use {crate::data_structures::fast_list::{Listed, Slot},
      crate::util::place::Placed,
      crate::vfs::{inode::VfsInodeInfo, pagecache::FolioSectorState, super_block::SuperBlock}};
 use crate::util::alloc::{flags, AllocError, Flags};
-use crate::util::refcount::{RefGuard, TryRefcount};
+use crate::util::refcount::{RefGuard, RefSlot, TryRefcount};
+use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 #[cfg(not(kernel))]
 use crate::fs::FsRef;
 
@@ -166,6 +167,8 @@ pub struct InodeInfo<V = ThisVfs> {
 
     /* fsync's: the latest journal seq of an update to it (inode_cache.rs) */
     pub ei_journal_seq: AtomicU64,
+    /* what it leaves in the cache in its place, evicted unflushed (inode_cache.rs) */
+    pub ei_evicted: RefSlot<MaybeRcuAlloc<Evicted>>,
 
     /*
      * copy of inode in btree: written after a commit, the inode's btree
