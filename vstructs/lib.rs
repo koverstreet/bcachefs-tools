@@ -1453,6 +1453,12 @@ pub fn plain_bytes_mut<T: Plain + ?Sized>(v: &mut T) -> &mut [u8] {
 pub trait ListEnd<E: ?Sized> {
     /// @e, and what follows it, aren't entries: the list ends at it.
     fn ends(e: &E) -> bool;
+
+    /// @rest is padding, after the last entry: the list ends there too.
+    #[inline(always)]
+    fn padding(_rest: &[u8]) -> bool {
+        false
+    }
 }
 
 /// A list that ends at its last byte, its entries all of it.
@@ -2095,7 +2101,7 @@ macro_rules! entries_walk {
             fn next(&mut self) -> Option<Self::Item> {
                 let rest = core::mem::take(&mut self.rest);
                 let len = rest.len();
-                if len == 0 {
+                if len == 0 || End::padding(rest) {
                     return None;
                 }
                 match S::$step(&self.m, rest) {

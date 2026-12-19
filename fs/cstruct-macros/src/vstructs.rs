@@ -861,11 +861,19 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
             #[allow(non_camel_case_types)]
             pub struct #end_ty;
 
-            // C's for_each: the entries up to the first whose field is zeroes
+            // C's for_each: the entries up to the first whose field is zeroes -
+            // or the List's padding, too short to be one: its entries are
+            // counted in bytes, not u64s, and C reads only the field, zeroes,
+            // there
             impl<S: #vs::State> #vs::ListEnd<#e<S>> for #end_ty {
                 #[inline]
                 fn ends(e: &#e<S>) -> bool {
                     #vs::plain_bytes(&{ e.#field }).iter().all(|&b| b == 0)
+                }
+
+                #[inline(always)]
+                fn padding(rest: &[u8]) -> bool {
+                    rest.len() < <#e<S> as #vs::SelfSized>::MIN_BYTES
                 }
             }
         });
