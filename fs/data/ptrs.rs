@@ -220,6 +220,7 @@ pub struct ExtentEntriesMut<'a, 'f, S: EntryState>(WalkMut<'a, 'f, S>);
 impl<'a, S: EntryState> Iterator for ExtentEntriesMut<'a, '_, S> {
     type Item = (EntryPos, ExtentEntryMut<'a>);
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
             WalkMut::List(w)   => {
