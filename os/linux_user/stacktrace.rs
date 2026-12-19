@@ -1,46 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A task's stack, for userspace: unwound by the backtrace crate - another
-//! thread's, in that thread, from a signal handler - and an address's
-//! symbol, from the binary's debug info.
+//! A task's stack, for userspace: unwound by the backtrace crate - the
+//! running kthread's only: another's is suspended on its own stack, which
+//! isn't unwound yet - and an address's symbol, from the binary's debug info.
 
 use crate::c;
 use core::cell::Cell;
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 use crate::util::ffi::c_ulong;
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Mutex, Once};
+use std::sync::Mutex;
 
 #[path = "../stacktrace.rs"]
 mod common;
 pub use common::*;
-
-/*
- * The unwind has to run in the target thread's own context, which means
- * a signal handler. We use SIGRTMIN: real-time, designed for app use,
- * less likely to collide with anything else than SIGUSR{1,2}.
- *
- * Concurrency: a single in-flight slot, serialized by BT_LOCK. Debug
- * paths only — there's never enough contention to make this hot.
- */
-
-struct Request {
-    store:  *mut c_ulong,
-    size:   usize,
-    skipnr: u32,
-    target: i32,
-    nr:     AtomicUsize,
-    done:   AtomicBool,
-}
-
-static BT_LOCK: Mutex<()> = Mutex::new(());
-static BT_IN_FLIGHT: AtomicPtr<Request> = AtomicPtr::new(ptr::null_mut());
-static BT_HANDLER: Once = Once::new();
-
-fn gettid() -> i32 {
-    rustix::thread::gettid().as_raw_nonzero().get()
-}
 
 /// This thread's stack into the @size at @store: from the frame after
 /// @own's - the function @own is the address of - and @skipnr more.
@@ -67,28 +39,6 @@ fn unwind(store: *mut c_ulong, size: usize, skipnr: u32, own: usize) -> usize {
     nr
 }
 
-extern "C" fn bt_signal_handler(_sig: c_int) {
-    let r = BT_IN_FLIGHT.load(Acquire);
-    let Some(r) = (unsafe { r.as_ref() }) else { return };
-    if gettid() != r.target {
-        return;
-    }
-
-    let nr = unwind(r.store, r.size, r.skipnr, bt_signal_handler as *const () as usize);
-    r.nr.store(nr, Relaxed);
-    r.done.store(true, Release);
-}
-
-fn bt_install_handler() {
-    unsafe {
-        let mut sa: libc::sigaction = core::mem::zeroed();
-        sa.sa_sigaction = bt_signal_handler as *const () as usize;
-        sa.sa_flags     = libc::SA_RESTART;
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(libc::SIGRTMIN(), &sa, ptr::null_mut());
-    }
-}
-
 /// stack_trace_save_tsk(): @task's stack, @skipnr frames in, into the @size
 /// at @store - how many there were.
 ///
@@ -96,36 +46,10 @@ fn bt_install_handler() {
 /// @task is live, and @store has room for @size.
 #[inline(never)]
 pub unsafe fn save_tsk(task: *mut c::task_struct, store: *mut c_ulong, size: usize, skipnr: u32) -> usize {
-    let pid = if task.is_null() { 0 } else { unsafe { super::sched::task_pid(task) } };
-    if pid == 0 || size == 0 {
+    if task.is_null() || task != super::sched::current() || size == 0 {
         return 0;
     }
-
-    /* Our own: no signal needed, just walk our own stack. */
-    if task == super::sched::current() {
-        return unwind(store, size, skipnr, save_tsk as *const () as usize);
-    }
-
-    /* A coroutine's thread is its executor's, running some other task */
-    if unsafe { super::sched::task_is_coroutine(task) } {
-        return 0;
-    }
-
-    BT_HANDLER.call_once(bt_install_handler);
-
-    let _lock = BT_LOCK.lock().expect("backtrace lock poisoned");
-
-    let r = Request { store, size, skipnr, target: pid, nr: AtomicUsize::new(0), done: AtomicBool::new(false) };
-    BT_IN_FLIGHT.store(ptr::from_ref(&r).cast_mut(), Release);
-
-    if unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), pid, libc::SIGRTMIN()) } == 0 {
-        while !r.done.load(Acquire) {
-            std::thread::yield_now();
-        }
-    }
-
-    BT_IN_FLIGHT.store(ptr::null_mut(), Release);
-    r.nr.load(Relaxed)
+    unwind(store, size, skipnr, save_tsk as *const () as usize)
 }
 
 /*

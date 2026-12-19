@@ -12,7 +12,7 @@
 //! stopped - the first wake starts them - to run their function, then
 //! exit, which kthread_stop() waits for.
 
-use super::sched::{get_task_struct, kthread_create, kthread_stop, linux_thread_init, set_cpu_online, task_struct,
+use super::sched::{get_task_struct, kthread_create, kthread_stop, cpu_online, set_cpu_online, task_struct,
                    wake_up_process, ThreadRef};
 use crate::util::alloc::AllocError;
 use crate::util::errno::Errno;
@@ -94,7 +94,7 @@ pub(crate) unsafe fn kthread_create_name(thread_fn: unsafe extern "C" fn(*mut c_
                                          thread_data: *mut c_void,
                                          name: *const c_char) -> Result<NonNull<task_struct>, Errno> {
     let name = unsafe { CStr::from_ptr(name) };
-    set_cpu_online(linux_thread_init);
+    set_cpu_online(cpu_online);
     Ok(kthread_create(name, thread_fn, thread_data).ok_or(AllocError)?)
 }
 

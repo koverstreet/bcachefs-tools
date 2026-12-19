@@ -167,7 +167,13 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
 #[cfg(test)]
 mod test {
     use crate::{futex_wait, futex_wake, Sleep, SleepError};
+    use crate::user::{run_in_kthread, set_cpu_online};
     use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}};
+
+    fn in_kthread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+        set_cpu_online(|| {});
+        run_in_kthread(c"test", f)
+    }
 
     /// Drepper's mutex, on a byte: a lost wake hangs it, a lost exclusion
     /// loses a count.
@@ -178,7 +184,7 @@ mod test {
         static LOCK: AtomicU8 = AtomicU8::new(0);
         static COUNT: AtomicU64 = AtomicU64::new(0);
 
-        let threads: Vec<_> = (0..THREADS).map(|_| std::thread::spawn(|| {
+        let threads: Vec<_> = (0..THREADS).map(|_| std::thread::spawn(|| in_kthread(|| {
             for _ in 0..ITERS {
                 if LOCK.compare_exchange(0, 1, Acquire, Relaxed).is_err() {
                     while LOCK.swap(2, Acquire) != 0 {
@@ -190,7 +196,7 @@ mod test {
                     futex_wake(&LOCK, 1);
                 }
             }
-        })).collect();
+        }))).collect();
         threads.into_iter().for_each(|t| t.join().unwrap());
 
         assert_eq!(COUNT.load(Relaxed), THREADS * ITERS);
@@ -198,8 +204,10 @@ mod test {
 
     #[test]
     fn timeout() {
-        let w = AtomicU32::new(0);
-        assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(10)), Err(SleepError::Timeout));
-        assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(10)), Ok(()));
+        in_kthread(|| {
+            let w = AtomicU32::new(0);
+            assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(10)), Err(SleepError::Timeout));
+            assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(10)), Ok(()));
+        });
     }
 }

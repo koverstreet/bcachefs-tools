@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Userspace's: the scheduler. A task is a thread's - the main thread's,
-//! fuse's workers', an executor's own - sleeping on its state, a futex word;
-//! or a kthread's, a coroutine on an executor, executor.rs, whose sleep
-//! suspends it there. A kthread is created stopped - the first wake starts
-//! it - and exits when its function returns; its pid, for messages, is above
-//! PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
-//! thread's io_uring, ring.rs.
-//!
-//! A thread's wake is a futex wake of its state - except from the thread
-//! itself, an endio reaped in its own sleep: it isn't asleep, and its sleep
-//! reads the state again before it sleeps.
+//! Userspace's: the scheduler. A task is a kthread, a coroutine on an
+//! executor, executor.rs, whose sleep suspends it there; and nothing else. An
+//! OS thread is no task, and runs nothing of its own: an executor runs
+//! kthreads, and any other hands its work to one, run_in_kthread(), and waits
+//! for it on the futex syscall. A kthread is created stopped - the first wake
+//! starts it - and exits when its function returns; its pid, for messages, is
+//! above PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
+//! executor's io_uring, ring.rs.
 //!
 //! Nothing preempts here, but a sleep inside what may not sleep - a spinlock
 //! held, an RCU read section, a CPU pinned - lets another task on the CPU
@@ -26,9 +23,8 @@ pub(crate) use waitqueue::{wait, wake};
 pub use executor::set_cpu_online;
 pub use rcu::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_head,
               rcu_read_lock, rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu};
-pub use ring::{ring_accept, ring_drain, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
+pub use ring::{ring_accept, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
 use executor::{Coro, Executor, STACK_SIZE};
-use ring::ring_sleep;
 
 use core::alloc::Layout;
 use core::cell::{Cell, UnsafeCell};
@@ -40,7 +36,6 @@ use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use std::time::Duration;
 
 /// The kernel's: a word.
 #[allow(non_camel_case_types)]
@@ -78,10 +73,9 @@ pub fn jiffies() -> usize {
 #[allow(non_camel_case_types)]
 pub struct task_struct {
     usage:             AtomicU32,
-    /// The futex word a thread's sleep waits on
     state:             AtomicU32,
 
-    executor:          *const Executor,
+    executor:          &'static Executor,
     on_rq:             AtomicBool,
     rq_next:           AtomicPtr<task_struct>,
     coro:              UnsafeCell<Option<Coro>>,
@@ -95,25 +89,6 @@ pub struct task_struct {
     rcu:               rcu_head,
 }
 
-impl task_struct {
-    fn new(state: u32) -> Self {
-        task_struct {
-            usage:         AtomicU32::new(1),
-            state:         AtomicU32::new(state),
-            executor:      ptr::null(),
-            on_rq:         AtomicBool::new(false),
-            rq_next:       AtomicPtr::new(null_mut()),
-            coro:          UnsafeCell::new(None),
-            yielder:       Cell::new(ptr::null()),
-            exited:        Exited::new(),
-            should_stop:   AtomicBool::new(false),
-            comm:          [0; TASK_COMM_LEN],
-            pid:           0,
-            rcu:           Default::default(),
-        }
-    }
-}
-
 thread_local! {
     static CURRENT: Cell<*mut task_struct> = const { Cell::new(null_mut()) };
 }
@@ -122,21 +97,10 @@ fn state<'a>(p: *mut task_struct) -> &'a AtomicU32 {
     unsafe { &(*p).state }
 }
 
-fn gettid() -> i32 {
-    rustix::thread::gettid().as_raw_nonzero().get()
-}
-
 fn task_alloc(t: task_struct) -> Option<NonNull<task_struct>> {
     let p = NonNull::new(unsafe { std::alloc::alloc(Layout::new::<task_struct>()) })?.cast::<task_struct>();
     unsafe { p.write(t) };
     Some(p)
-}
-
-/// A task for the thread that calls this - not one of kthread_create()'s,
-/// which makes its own: the main thread's, a test harness's, fuse's workers.
-fn task_new() -> *mut task_struct {
-    let t = task_struct { pid: gettid(), ..task_struct::new(TASK_RUNNING) };
-    task_alloc(t).expect("error allocating a task_struct").as_ptr()
 }
 
 static COROUTINE_PIDS: AtomicI32 = AtomicI32::new(1 << 22);
@@ -147,15 +111,24 @@ pub fn kthread_create(name: &CStr, thread_fn: unsafe extern "C" fn(*mut c_void) 
     kthread_create_on(executor::pick(), name, thread_fn, data, STACK_SIZE)
 }
 
-pub(super) fn kthread_create_on(executor: *const Executor, name: &CStr,
+pub(super) fn kthread_create_on(executor: &'static Executor, name: &CStr,
                                 thread_fn: unsafe extern "C" fn(*mut c_void) -> c_int, data: *mut c_void,
                                 stack_size: usize) -> Option<NonNull<task_struct>> {
     let stack = DefaultStack::new(stack_size).ok()?;
 
     let mut t = task_struct {
+        usage:       AtomicU32::new(1),
+        state:       AtomicU32::new(TASK_UNINTERRUPTIBLE),
         executor,
-        pid:      COROUTINE_PIDS.fetch_add(1, Relaxed),
-        ..task_struct::new(TASK_UNINTERRUPTIBLE)
+        on_rq:       AtomicBool::new(false),
+        rq_next:     AtomicPtr::new(null_mut()),
+        coro:        UnsafeCell::new(None),
+        yielder:     Cell::new(ptr::null()),
+        exited:      Exited::new(),
+        should_stop: AtomicBool::new(false),
+        comm:        [0; TASK_COMM_LEN],
+        pid:         COROUTINE_PIDS.fetch_add(1, Relaxed),
+        rcu:         Default::default(),
     };
     for (d, &s) in t.comm[..TASK_COMM_LEN - 1].iter_mut().zip(name.to_bytes()) {
         *d = s as c_char;
@@ -253,21 +226,14 @@ pub unsafe fn kthread_stop(p: *mut task_struct) {
     }
 }
 
-/// This thread's task_struct, made the first time it's asked for, if
-/// kthread_create() didn't make it.
-pub fn get_current() -> *mut task_struct {
-    CURRENT.with(|cur| {
-        if cur.get().is_null() {
-            cur.set(task_new());
-        }
-        cur.get()
-    })
-}
-
-/// This thread's task: current.
+/// The kthread running: null on an OS thread - an executor's own included.
 #[inline(always)]
 pub fn current() -> *mut task_struct {
-    get_current()
+    CURRENT.get()
+}
+
+fn current_kthread() -> &'static task_struct {
+    unsafe { current().as_ref() }.expect("a task's sleep or wake off a kthread")
 }
 
 pub fn need_resched() -> bool {
@@ -283,13 +249,13 @@ pub fn cond_resched() {
 /// This task's state, @state, ordered before what it then checks: as
 /// set_current_state()'s smp_store_mb().
 pub fn set_current_state(state: u32) {
-    self::state(current()).store(state, Relaxed);
+    current_kthread().state.store(state, Relaxed);
     fence(SeqCst);
 }
 
 /// This task running again: __set_current_state(TASK_RUNNING).
 pub fn set_current_state_running() {
-    self::state(current()).store(TASK_RUNNING, Relaxed);
+    current_kthread().state.store(TASK_RUNNING, Relaxed);
 }
 
 #[cfg(debug_assertions)]
@@ -318,12 +284,6 @@ fn preempt_count() -> u32 {
 pub fn might_sleep() {
     #[cfg(debug_assertions)]
     assert_eq!(PREEMPT_COUNT.get(), 0, "sleeping in atomic context: a spinlock held, in an RCU read section, or a CPU pinned");
-}
-
-/// # Safety
-/// @task is a task, live.
-pub unsafe fn task_is_coroutine(task: *mut task_struct) -> bool {
-    unsafe { !(*task).executor.is_null() }
 }
 
 /// # Safety
@@ -393,16 +353,11 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
      */
     fence(SeqCst);
 
-    let s = state(p);
-    if s.swap(TASK_RUNNING, SeqCst) == TASK_RUNNING {
+    if state(p).swap(TASK_RUNNING, SeqCst) == TASK_RUNNING {
         return 0;
     }
-    match unsafe { (*p).executor.as_ref() } {
-        Some(e) => if unsafe { !(*p).on_rq.swap(true, SeqCst) } {
-            unsafe { e.enqueue(p) };
-        },
-        None if ptr::eq(p, CURRENT.get()) => {}
-        None => { let _ = futex::wake(s, futex::Flags::PRIVATE, i32::MAX as u32); }
+    if unsafe { !(*p).on_rq.swap(true, SeqCst) } {
+        unsafe { (*p).executor.enqueue(p) };
     }
     1
 }
@@ -410,22 +365,8 @@ pub unsafe fn wake_up_process(p: *mut task_struct) -> i32 {
 pub fn schedule() {
     might_sleep();
 
-    let t = get_current();
-    if let Some(y) = unsafe { (*t).yielder.get().as_ref() } {
-        y.suspend(());
-        return;
-    }
-
-    let s = state(t);
-    loop {
-        let v = s.load(Acquire);
-        if v == TASK_RUNNING {
-            break;
-        }
-        if !ring_sleep(s, v, None) {
-            let _ = executor::sleep(|| futex::wait(s, futex::Flags::PRIVATE, v, None));
-        }
-    }
+    let y = current_kthread().yielder.get();
+    unsafe { (*y).suspend(()) };
 }
 
 pub fn schedule_timeout(timeout: c_long) -> c_long {
@@ -449,40 +390,14 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
      */
     if timeout < 0 {
         eprintln!("schedule_timeout: wrong timeout value {timeout:x}");
-        state(get_current()).store(TASK_RUNNING, Relaxed);
+        current_kthread().state.store(TASK_RUNNING, Relaxed);
         return 0;
     }
 
     let expire = jiffies().wrapping_add(timeout as c_ulong);
 
-    let t = get_current();
-    if let Some(e) = unsafe { (*t).executor.as_ref() } {
-        e.sleep_until(t, expire);
-        return (expire.wrapping_sub(jiffies()) as c_long).max(0);
-    }
-
-    let s = state(t);
-
-    /* schedule(), till @expire: run out, it's woken as the kernel's timer would wake it */
-    loop {
-        let v = s.load(Acquire);
-        if v == TASK_RUNNING {
-            break;
-        }
-
-        let left = expire.wrapping_sub(jiffies()) as isize;
-        if left <= 0 {
-            s.store(TASK_RUNNING, Relaxed);
-            break;
-        }
-
-        let left = Duration::from_nanos((left as u64).saturating_mul(NSEC_PER_JIFFY));
-        if !ring_sleep(s, v, Some(left)) {
-            let to = futex::Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-            let _ = executor::sleep(|| futex::wait(s, futex::Flags::PRIVATE, v, Some(&to)));
-        }
-    }
-
+    let t = current_kthread();
+    t.executor.sleep_until(current(), expire);
     (expire.wrapping_sub(jiffies()) as c_long).max(0)
 }
 

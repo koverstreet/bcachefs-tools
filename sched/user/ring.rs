@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Each thread's io_uring, its IO's queue: what it submits there completes
-//! in its schedule(), which sleeps on the ring - a FUTEX_WAIT on its task
-//! state queued there, STATE_WAIT, which wake_up_process()'s futex wake ends
-//! - as the kernel's IO completes in interrupts. So an endio runs where
-//! nothing holds a spinlock, as it would there; or in ring_submit() if the
-//! ring's completions are full, as a bio can complete inside the kernel's
-//! submit_bio(). A thread with no ring sleeps on its task state alone, and a
-//! thread drains its ring before it exits. A thread-local's destructor at
-//! exit can run after the ring's - percpu's slot, on a contended lock - and
-//! sleeps as a thread with no ring. A task's syscalls that would wait go there
-//! too - ring_poll(), ring_accept(), ring_recv(), ring_send(): one op, whose
-//! completion wakes it - where the syscall would block its executor, and every
-//! task on it.
+//! Each executor's io_uring, its CPU's IO queue: what a kthread on it submits
+//! completes in the executor's loop, which sleeps on the ring - a FUTEX_WAIT
+//! on the executor's state queued there, STATE_WAIT, which a wake from
+//! another thread ends - as the kernel's IO completes in interrupts. So an
+//! endio runs where nothing holds a spinlock, as it would there; or in
+//! ring_submit() if the ring's completions are full, as a bio can complete
+//! inside the kernel's submit_bio(). A kthread's syscalls that would wait go
+//! there too - ring_poll(), ring_accept(), ring_recv(), ring_send(): one op,
+//! whose completion wakes it - where the syscall would block its executor, and
+//! every kthread on it.
 //!
 //! An entry's user_data is a RingIo, embedded in what the IO is for, saying
 //! what its completion calls - outside the ring's borrow, as that may submit
@@ -221,7 +218,7 @@ pub fn ring_send(fd: BorrowedFd<'_>, buf: &[u8]) -> Result<usize, Errno> {
 }
 
 pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bool {
-    let had = with_ring(|r| {
+    with_ring(|r| {
         if !r.state_wait_queued {
             let wait = opcode::FutexWait::new(s.as_ptr(), v.into(), FUTEX_BITSET_MATCH_ANY,
                                               FUTEX2_SIZE_U32 | FUTEX2_PRIVATE)
@@ -230,19 +227,7 @@ pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bo
             unsafe { r.uring.submission().push(&wait) }.expect("room on a ring submitted empty");
             r.state_wait_queued = true;
         }
-        super::executor::sleep(|| enter(r, 1, timeout));
-    }).is_some();
-    if had {
-        reap();
-    }
-    had
-}
-
-pub fn ring_drain() {
-    while with_ring(|r| r.in_flight != 0) == Some(true) {
-        with_ring(|r| enter(r, 1, None));
-        reap();
-    }
-    let _ = RING.try_with(|r| r.take());
+        enter(r, 1, timeout);
+    }).is_some()
 }
 

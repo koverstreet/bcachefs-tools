@@ -93,21 +93,21 @@ static RAN:     AtomicU64 = AtomicU64::new(0);
 static CBS_RAN: AtomicU32 = AtomicU32::new(0);
 
 static KICKS:   AtomicU32 = AtomicU32::new(0);
-static DRIVER:  AtomicPtr<task_struct> = AtomicPtr::new(null_mut());
+static DRIVER_TASK: AtomicPtr<task_struct> = AtomicPtr::new(null_mut());
 
 fn seq_done(s: u64, target: u64) -> bool {
     s.wrapping_sub(target) as i64 >= 0
 }
 
 fn in_driver() -> bool {
-    ptr::eq(super::current(), DRIVER.load(Relaxed))
+    ptr::eq(super::current(), DRIVER_TASK.load(Relaxed))
 }
 
 pub(super) fn start_driver(e: &'static Executor) {
     let t = super::kthread_create_on(e, c"rcu_gp", driver, null_mut(), STACK_SIZE)
         .expect("creating the RCU grace period kthread")
         .as_ptr();
-    DRIVER.store(t, Relaxed);
+    DRIVER_TASK.store(t, Relaxed);
     unsafe { super::wake_up_process(t) };
 }
 

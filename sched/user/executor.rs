@@ -7,12 +7,13 @@
 //! An executor's thread first runs set_cpu_online()'s function - the
 //! kernel's CPU bring-up: what the os keeps per CPU, its percpu memory -
 //! before any coroutine; and, as at boot, the CPUs come up one at a time,
-//! before there's any kthread: nothing it takes is contended. It's a thread
-//! task, its idle task: with no coroutine to run it sleeps in schedule(), on
-//! its ring - reaping its CPU's IO - till a wake_up_process() of it. A wake
-//! queues a coroutine - on @incoming from another thread, on the run queue
-//! from its own CPU - then wakes the idle task: an endio reaped in the idle
-//! sleep is a wake from its own CPU.
+//! before there's any kthread: nothing it takes is contended, and it sleeps
+//! on nothing. Then it runs nothing of its own, and it's no task: it runs the
+//! next coroutine queued, or reaps its CPU's IO and fires its timers - its
+//! interrupts, with no current - or sleeps on its ring till there's one to
+//! run: on @state, IDLE, which a wake from another thread swaps back and
+//! futex-wakes. A wake queues a coroutine - on @incoming from another thread,
+//! on the run queue from its own CPU - then wakes the executor.
 //!
 //! A coroutine is built by kthread_create(), on whatever thread, unstarted -
 //! nothing on its stack yet, so nothing that couldn't be sent - on the
@@ -34,18 +35,18 @@
 //! overflowed 32K in one.
 
 use super::rcu::RcuCpu;
-use super::ring::reap;
-use super::{c_long, get_current, jiffies, put_task_struct, schedule, schedule_timeout, set_current, set_current_state,
-            set_current_state_running, task_struct, wake_up_process, HZ, TASK_IDLE, TASK_RUNNING};
+use super::ring::{reap, ring_sleep};
+use super::{jiffies, put_task_struct, schedule, set_current, task_struct, wake_up_process, HZ, TASK_RUNNING};
 use core::cell::{Cell, RefCell};
 use core::ptr::{self, null_mut};
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult};
-use rustix::thread::{sched_getaffinity, sched_setaffinity, CpuSet};
+use rustix::thread::{futex, sched_getaffinity, sched_setaffinity, CpuSet};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 pub(super) type Coro = Coroutine<(), (), (), DefaultStack>;
 
@@ -53,8 +54,11 @@ pub(super) const STACK_SIZE: usize = if cfg!(debug_assertions) { 256 << 10 } els
 
 const SLICE: usize = HZ / 250;
 
+const RUNNING: u32 = 0;
+const IDLE: u32 = 1;
+
 pub struct Executor {
-    idle:     AtomicPtr<task_struct>,
+    state:    AtomicU32,
     incoming: AtomicPtr<task_struct>,
     rcu:      RcuCpu,
 }
@@ -84,7 +88,7 @@ fn executors() -> &'static [Executor] {
         let cpus: Vec<usize> = (0..CpuSet::MAX_CPU).filter(|&cpu| set.is_set(cpu)).collect();
 
         let all: &'static [Executor] = Box::leak(cpus.iter().map(|_| Executor {
-            idle:     AtomicPtr::new(null_mut()),
+            state:    AtomicU32::new(RUNNING),
             incoming: AtomicPtr::new(null_mut()),
             rcu:      RcuCpu::new(),
         }).collect());
@@ -110,18 +114,8 @@ pub(super) fn rcu_cpus() -> impl Iterator<Item = &'static RcuCpu> {
     EXECUTORS.get().into_iter().flat_map(|all| all.iter()).map(|e| &e.rcu)
 }
 
-/// @f, a sleep of this thread's: if it's an executor's, its idle task's, an
-/// extended quiescent state.
-pub(super) fn sleep<R>(f: impl FnOnce() -> R) -> R {
-    match unsafe { THIS.get().as_ref() } {
-        Some(e) => e.rcu.idle(f),
-        None    => f(),
-    }
-}
-
-pub(super) fn pick() -> *const Executor {
-    let this = THIS.get();
-    if !this.is_null() {
+pub(super) fn pick() -> &'static Executor {
+    if let Some(this) = unsafe { THIS.get().as_ref() } {
         return this;
     }
     let all = executors();
@@ -149,9 +143,8 @@ impl Executor {
             }
         }
 
-        let idle = self.idle.load(SeqCst);
-        if !idle.is_null() {
-            unsafe { wake_up_process(idle) };
+        if self.state.swap(RUNNING, SeqCst) == IDLE && !ptr::eq(THIS.get(), self) {
+            let _ = futex::wake(&self.state, futex::Flags::PRIVATE, 1);
         }
     }
 
@@ -193,7 +186,7 @@ impl Executor {
             panic!("kthread {comm:?} left its CPU with preemption off: {}", super::preempt_count());
         }
 
-        set_current(self.idle.load(Relaxed));
+        set_current(null_mut());
 
         match ret {
             Err(_) => {
@@ -245,7 +238,6 @@ fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Send
 
     CPU_ONLINE.get().expect("an executor started before set_cpu_online()")();
     THIS.set(e);
-    e.idle.store(get_current(), SeqCst);
     let _ = online.send(());
 
     loop {
@@ -258,14 +250,19 @@ fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Send
             continue;
         }
 
-        set_current_state(TASK_IDLE);
+        e.state.store(IDLE, SeqCst);
         if e.queued() {
-            set_current_state_running();
+            e.state.store(RUNNING, Relaxed);
             continue;
         }
-        match e.next_timer() {
-            None     => schedule(),
-            Some(at) => { schedule_timeout((at.wrapping_sub(jiffies()) as c_long).max(0)); }
-        }
+        let timeout = e.next_timer()
+            .map(|at| Duration::from_millis((at.wrapping_sub(jiffies()) as isize).max(0) as u64 * 1000 / HZ as u64));
+        e.rcu.idle(|| {
+            if !ring_sleep(&e.state, IDLE, timeout) {
+                let to = timeout.map(|t| futex::Timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ });
+                let _ = futex::wait(&e.state, futex::Flags::PRIVATE, IDLE, to.as_ref());
+            }
+        });
+        e.state.store(RUNNING, Relaxed);
     }
 }
