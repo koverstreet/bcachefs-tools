@@ -47,7 +47,7 @@ fn blocks_centroid(fs: &Fs, v: &Stripe<Validated>, blocks: &[Slot]) -> u64 {
 
 /// One at a time: the centroid moves as they're placed.
 #[allow(clippy::too_many_arguments)]
-fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripe: &mut DevStripeState,
+fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, stripe: &mut DevStripeState,
                 v: &mut Stripe<Validated>, blocks: &mut [Slot], block_devs: &BlockDevsMut,
                 data_type: DataType, slots: core::ops::Range<usize>, have: &mut usize)
     -> Result<(), BchError>
@@ -73,7 +73,7 @@ fn alloc_blocks(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripe: &mut D
     Ok(())
 }
 
-fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut DevStripes,
+fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, stripes: &mut DevStripes,
                  s: &mut InternalGuard<'_>) -> Result<(), BchError> {
     let fs = t.fs();
     let (s, block_devs) = s.parts();
@@ -117,7 +117,7 @@ fn alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, stripes: &mut
 /// Not inlined: new_stripe_alloc_buckets()'s frame is under every bucket
 /// allocation.
 #[inline(never)]
-fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, s: &mut InternalGuard<'_>,
+fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, s: &mut InternalGuard<'_>,
                        had: &StripeBlockMask) -> Result<(), BchError> {
     const MAX: usize = BKEY_PTRS_MAX as usize;
     let fs = t.fs();
@@ -202,7 +202,7 @@ fn reallocate_outliers(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, s: &mut
 
 /// Copygc is asking, or no space is coming on the devices that failed - those
 /// in @req's trace, whose wait alloc_wait_advanced() wakes.
-fn will_not_allocate(fs: &Fs, req: &AllocRequest) -> bool {
+fn will_not_allocate(fs: &Fs, req: &AllocRequest<'_, '_>) -> bool {
     if req.watermark == Watermark::copygc {
         return true;
     }
@@ -252,7 +252,7 @@ fn shrink_to_gotten(s: &mut Internal, nr_blocks: usize, nr_parity: usize) {
 /// a stripe that got enough shrinks to what it got - else
 /// stripe_insufficient_devices, and the write falls back to replication.
 /// The request's left as it was.
-pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest,
+pub(crate) fn new_stripe_alloc_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>,
                                        dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>,
                                        may_shrink: bool)
     -> Result<(), BchError>
@@ -330,7 +330,7 @@ struct ReqSaved {
 }
 
 impl ReqSaved {
-    fn save(&mut self, req: &mut AllocRequest) {
+    fn save(&mut self, req: &mut AllocRequest<'_, '_>) {
         self.flags          = req.flags;
         self.data_type      = req.data_type;
         self.ptrs           = req.ptrs.take();
@@ -341,7 +341,7 @@ impl ReqSaved {
         self.failure_domains_required = req.bits.failure_domains_required();
     }
 
-    fn restore(&mut self, req: &mut AllocRequest) {
+    fn restore(&mut self, req: &mut AllocRequest<'_, '_>) {
         req.flags          = self.flags;
         req.data_type      = self.data_type;
         req.ptrs           = self.ptrs.take();
@@ -420,7 +420,7 @@ pub(crate) fn stripe_idx_alloc(t: &TransAttempt<'_, '_>, s: &mut Internal) -> Re
 /// A full stripe of new buckets if they can be had without waiting; else
 /// packed into an old stripe and the rest waited for. Packed first where
 /// devices are low on space.
-fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, dev_stripe: &EcDevStripeState,
+fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>, dev_stripe: &EcDevStripeState,
                           s: &mut InternalGuard<'_>) -> Result<(), BchError> {
     if s.reuse.is_none() && should_reuse_stripe(t.fs(), s) {
         try_stripe_reuse(t, s)?;
@@ -443,7 +443,7 @@ fn alloc_or_reuse_buckets(t: &TransAttempt<'_, '_>, req: &mut AllocRequest, dev_
     new_stripe_alloc_buckets(t, req, dev_stripe, s, true)
 }
 
-pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut AllocRequest,
+pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_, '_>, req: &mut AllocRequest<'_, '_>,
                                     dev_stripe: &EcDevStripeState, s: &mut InternalGuard<'_>)
     -> Result<(), BchError>
 {

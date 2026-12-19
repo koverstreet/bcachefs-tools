@@ -451,7 +451,7 @@ fn maybe_reconstruct_inum(
 fn move_dirent_to_inode_snapshots(
     t:  &TransAttempt<'_, '_>,
     k:  BkeySC<'_>,
-    st: &CheckDirents,
+    st: &CheckDirents<'_>,
 ) -> Result<(), BchError> {
     for i in st.target.inodes() {
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
@@ -492,7 +492,7 @@ fn check_dirent_to_inode<'t>(
     iter: &BtreeIter<'t>,
     k:    BkeySC<'_>,
     inum: u64,
-    st:   &mut CheckDirents,
+    st:   &mut CheckDirents<'_>,
 ) -> Result<bool, BchError> {
     let fs = t.fs();
     let d_snapshot = k.k.p.snapshot;

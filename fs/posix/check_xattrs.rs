@@ -40,7 +40,7 @@ struct CheckXattrs<'f> {
 /// The inode flag a POSIX ACL xattr needs.
 fn check_acl_flag(
     t:   &TransAttempt<'_, '_>,
-    st:  &mut CheckXattrs,
+    st:  &mut CheckXattrs<'_>,
     k:   BkeySC<'_>,
     acl: AclType,
 ) -> Result<(), BchError> {

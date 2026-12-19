@@ -630,7 +630,7 @@ impl<B: Buf> fmt::Debug for IntoIter<B>
 where
     B::Elem: fmt::Debug,
 {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
             .entries(&self.v[self.index..])
             .finish()
@@ -771,7 +771,7 @@ impl<B: Buf> AsMut<[B::Elem]> for Vector<B> {
 }
 
 impl<B: Buf> fmt::Debug for Vector<B> where B::Elem: fmt::Debug {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { (**self).fmt(f) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { (**self).fmt(f) }
 }
 
 impl<B: Buf> PartialOrd for Vector<B> where B::Elem: PartialOrd {

@@ -51,11 +51,11 @@ impl HashTable for Xattrs {
 
     const BTREE: Btree = Btree::xattrs;
 
-    fn hash_key(info: &HashInfo, key: &XattrKey<'_>) -> u64 {
+    fn hash_key(info: &HashInfo<'_>, key: &XattrKey<'_>) -> u64 {
         hash(info, key.ty, key.name.as_bytes())
     }
 
-    fn hash_bkey(info: &HashInfo, k: BkeySC<'_, Xattr<Validated>>) -> u64 {
+    fn hash_bkey(info: &HashInfo<'_>, k: BkeySC<'_, Xattr<Validated>>) -> u64 {
         let (ty, name) = k.v().key();
         hash(info, ty, name)
     }
@@ -70,7 +70,7 @@ impl HashTable for Xattrs {
 }
 
 /// An xattr's hash under @info: its type, then its name.
-fn hash(info: &HashInfo, ty: XattrType, name: &[u8]) -> u64 {
+fn hash(info: &HashInfo<'_>, ty: XattrType, name: &[u8]) -> u64 {
     str_hash::hash_parts(info, &[&[ty.0 as u8], name], false)
 }
 
@@ -280,7 +280,7 @@ fn copy_out(buffer: Option<&mut [u8]>, v: &[u8]) -> Result<usize, BchError> {
 pub fn set_key(
     t:         &TransAttempt<'_, '_>,
     inum:      SubvolInum,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
     value:     &[u8],
     ty:        XattrType,

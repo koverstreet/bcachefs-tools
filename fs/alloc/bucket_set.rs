@@ -77,7 +77,7 @@ impl Fs {
     /// their iterators, lists and traces aren't needed in the frame a fresh
     /// bucket's allocation runs under.
     #[inline(never)]
-    fn bucket_alloc_set_writepoint(&self, req: &mut AllocRequest, wp: &mut WritePointLocked) -> bool {
+    fn bucket_alloc_set_writepoint(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked) -> bool {
         loop {
             let Some(i) = wp.ptrs.iter().map(|i| i.get(self)).position(|ob| req.want_bucket(&ob)) else { return false };
             if req.add_new_bucket(wp.ptrs.remove(i).into_ob(self)) {
@@ -88,7 +88,7 @@ impl Fs {
 
     /// The partial list's @i'th, freelist_lock held, added to @req - into
     /// @restricted, if placement's restricted, for its trace.
-    fn partial_bucket_alloc(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest, i: usize,
+    fn partial_bucket_alloc(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest<'_, '_>, i: usize,
                             restricted: &mut Restricted) -> bool {
         let ob = self.open_buckets_partial_take(g, i);
         if req.devs_required().is_some() {
@@ -102,7 +102,7 @@ impl Fs {
     }
 
     /// @restricted traced, freelist_lock dropped.
-    fn partial_restricted_trace(&self, req: &AllocRequest, restricted: &Restricted) {
+    fn partial_restricted_trace(&self, req: &AllocRequest<'_, '_>, restricted: &Restricted) {
         for &(dev, have) in restricted {
             self.placement_restricted_count(req, dev, have);
         }
@@ -113,7 +113,7 @@ impl Fs {
     /// and first fit would undo bucket_alloc_set()'s spreading of fresh
     /// buckets - until it's done, or none will do.
     #[inline(never)]
-    fn bucket_alloc_set_partial(&self, req: &mut AllocRequest) -> bool {
+    fn bucket_alloc_set_partial(&self, req: &mut AllocRequest<'_, '_>) -> bool {
         let a = &self.allocator;
         if a.freelist_lock.open_buckets_partial_nr.get() == 0 {
             return false;
@@ -125,7 +125,7 @@ impl Fs {
         done
     }
 
-    fn bucket_alloc_set_partial_locked(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest,
+    fn bucket_alloc_set_partial_locked(&self, g: &mut FreelistGuard<'_>, req: &mut AllocRequest<'_, '_>,
                                        restricted: &mut Restricted) -> bool {
         let a = &self.allocator;
         while a.freelist_lock.open_buckets_partial_nr.get() != 0 {
@@ -164,7 +164,7 @@ impl TransAttempt<'_, '_> {
     /// it got before an error. Running out of devices, the last one's error,
     /// or insufficient_devices, traced. A restart, a blocked allocation or no
     /// open buckets end it at once: no other device will do better.
-    pub fn bucket_alloc_set(&self, req: &mut AllocRequest, stripe: &mut DevStripeState)
+    pub fn bucket_alloc_set(&self, req: &mut AllocRequest<'_, '_>, stripe: &mut DevStripeState)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -212,7 +212,7 @@ impl TransAttempt<'_, '_> {
 
     /// For an erasure coded write: a block of the stripe @req's stripe head
     /// is making, if it has one for us - placed by @wp's round robin.
-    fn bucket_alloc_from_stripe(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
+    fn bucket_alloc_from_stripe(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -228,7 +228,7 @@ impl TransAttempt<'_, '_> {
 
     /// A write's buckets: @wp's own, the partial list's, then fresh ones -
     /// a stripe's, if it's erasure coded.
-    pub(crate) fn write_point_buckets(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
+    pub(crate) fn write_point_buckets(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -246,7 +246,7 @@ impl TransAttempt<'_, '_> {
     /// for its cached copy, and not getting one isn't an error. Only a
     /// restart is.
     #[inline(never)]
-    pub(crate) fn bucket_alloc_cached(&self, req: &mut AllocRequest, wp: &mut WritePointLocked)
+    pub(crate) fn bucket_alloc_cached(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked)
         -> Result<(), BchError>
     {
         let fs = self.fs();

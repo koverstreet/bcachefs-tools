@@ -53,9 +53,9 @@ pub trait HashTable {
 
     const BTREE: Btree;
 
-    fn hash_key(info: &HashInfo, key: &Self::Key<'_>) -> u64;
+    fn hash_key(info: &HashInfo<'_>, key: &Self::Key<'_>) -> u64;
 
-    fn hash_bkey(info: &HashInfo, k: TableKey<'_, Self>) -> u64;
+    fn hash_bkey(info: &HashInfo<'_>, k: TableKey<'_, Self>) -> u64;
 
     fn matches(k: TableKey<'_, Self>, key: &Self::Key<'_>) -> bool;
 
@@ -82,7 +82,7 @@ enum StrHash {
 }
 
 impl StrHash {
-    fn new(info: &HashInfo) -> Self {
+    fn new(info: &HashInfo<'_>) -> Self {
         use crate::format::StrHashKind as T;
 
         let k0 = info.siphash_key.k0.get().to_le_bytes();
@@ -118,7 +118,7 @@ impl StrHash {
 
 /// @parts, one after another, hashed under @info. With @maybe_31bit, the hash
 /// is cut to fit a directory with 31 bit offsets.
-pub fn hash_parts(info: &HashInfo, parts: &[&[u8]], maybe_31bit: bool) -> u64 {
+pub fn hash_parts(info: &HashInfo<'_>, parts: &[&[u8]], maybe_31bit: bool) -> u64 {
     let mut h = StrHash::new(info);
     for p in parts {
         h.update(p);
@@ -144,7 +144,7 @@ fn visible_key<T: HashTable>(inum: SubvolInum, k: BkeySC<'_>) -> Option<TableKey
 pub fn lookup_in_snapshot<'i, 'a, T: HashTable>(
     t:         &'i TransAttempt<'a, '_>,
     iter:      &'i mut BtreeIter<'a>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
     key:       &T::Key<'_>,
     flags:     BtreeIterFlags,
@@ -170,7 +170,7 @@ pub fn lookup_in_snapshot<'i, 'a, T: HashTable>(
 pub fn lookup<'i, 'a, T: HashTable>(
     t:         &'i TransAttempt<'a, '_>,
     iter:      &'i mut BtreeIter<'a>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
     key:       &T::Key<'_>,
     flags:     BtreeIterFlags,
@@ -185,7 +185,7 @@ pub fn lookup<'i, 'a, T: HashTable>(
 pub fn hole<'a, T: HashTable>(
     t:         &TransAttempt<'a, '_>,
     iter:      &mut BtreeIter<'a>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
     key:       &T::Key<'_>,
 ) -> Result<(), BchError> {
@@ -205,7 +205,7 @@ pub fn hole<'a, T: HashTable>(
 /// later key in the same probe sequence would be cut off without one.
 pub fn needs_whiteout<'t, T: HashTable>(
     t:         &TransAttempt<'_, 't>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     start:     &BtreeIter<'t>,
 ) -> Result<bool, BchError> {
     let mut iter = start.copy();
@@ -241,7 +241,7 @@ pub enum SetFlag {
 fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
     t:            &'i TransAttempt<'a, 't>,
     iter:         &'i mut BtreeIter<'a>,
-    hash_info:    &HashInfo,
+    hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
     insert:       &mut TransBkey<'_, 't, TableVal<T>>,
@@ -295,7 +295,7 @@ fn slot_in_snapshot<'i, 'a, 't, T: HashTable>(
 /// its name is taken.
 pub fn set_in_snapshot<'a, 't, T: HashTable>(
     t:            &TransAttempt<'a, 't>,
-    hash_info:    &HashInfo,
+    hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
     mut insert:   TransBkey<'a, 't, TableVal<T>>,
@@ -315,7 +315,7 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
 /// name is taken.
 pub fn set<'a, 't, T: HashTable>(
     t:            &TransAttempt<'a, 't>,
-    hash_info:    &HashInfo,
+    hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     mut insert:   TransBkey<'a, 't, TableVal<T>>,
     set_flags:    SetFlags,
@@ -330,7 +330,7 @@ pub fn set<'a, 't, T: HashTable>(
 /// Leaves a whiteout if a later key in the same probe sequence needs one.
 pub fn delete_at<'t, T: HashTable>(
     t:         &TransAttempt<'_, 't>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     iter:      &mut BtreeIter<'t>,
     flags:     UpdateTriggerFlags,
 ) -> Result<(), BchError> {
@@ -353,7 +353,7 @@ pub fn deletion<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos, whiteout: bool)
 /// In subvolume and inode @inum. ENOENT_str_hash_lookup if it isn't there.
 pub fn delete<T: HashTable>(
     t:         &TransAttempt<'_, '_>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     inum:      SubvolInum,
     key:       &T::Key<'_>,
 ) -> Result<(), BchError> {
@@ -436,7 +436,7 @@ pub fn hash_info_init<'f>(
 pub fn check_key<T: HashTable>(
     t:                   &TransAttempt<'_, '_>,
     s:                   Option<&mut SnapshotsSeen>,
-    hash_info:           &mut HashInfo,
+    hash_info:           &mut HashInfo<'_>,
     k:                   BkeySC<'_>,
     updated_before_k_pos: &mut bool,
 ) -> Result<(), BchError> {
@@ -462,7 +462,7 @@ pub fn check_key<T: HashTable>(
 
 /// The cheap test, before walking anything: @k, if it's @T's and not at the
 /// offset it hashes to, or for a dirent, not casefolded as its directory is.
-fn needs_check<'k, T: HashTable>(hash_info: &HashInfo, k: BkeySC<'k>)
+fn needs_check<'k, T: HashTable>(hash_info: &HashInfo<'_>, k: BkeySC<'k>)
     -> Option<TableKey<'k, T>>
 {
     let k = k.arm::<T::Val>()?;

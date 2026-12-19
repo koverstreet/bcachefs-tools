@@ -173,7 +173,7 @@ impl Fs {
     /// @req may allocate from that share one with a chosen block, excluded -
     /// as each block's chosen, which changes what the next must avoid. The
     /// failure domains chosen, returned.
-    pub(crate) fn domain_exclude(&self, req: &mut AllocRequest, rcu: &ReadGuard) -> ChosenDomains {
+    pub(crate) fn domain_exclude(&self, req: &mut AllocRequest<'_, '_>, rcu: &ReadGuard) -> ChosenDomains {
         let chosen = ChosenDomains::new(self, &req.devs_chosen, rcu);
         if req.bits.failure_domains_required() {
             let may = req.devs_may_alloc;
@@ -186,7 +186,7 @@ impl Fs {
 
     /// @req's devs_sorted: its devs_may_alloc, in the order to allocate from
     /// them, @stripe's hands breaking ties.
-    pub fn dev_alloc_list(&self, stripe: &mut DevStripeState, req: &mut AllocRequest) {
+    pub fn dev_alloc_list(&self, stripe: &mut DevStripeState, req: &mut AllocRequest<'_, '_>) {
         let rcu = read_lock();
         let chosen = self.domain_exclude(req, &rcu);
         let required = req.devs_required();
@@ -202,7 +202,7 @@ impl Fs {
     /// decision: @req may use one of them, and has more devices to choose
     /// from than copies left to place. Not for erasure coding, whose
     /// nr_replicas is a block count.
-    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest) -> Option<&VolatilePeek<RequiredDevs>> {
+    pub(crate) fn dev_alloc_required(&self, req: &AllocRequest<'_, '_>) -> Option<&VolatilePeek<RequiredDevs>> {
         let n = u32::from(req.nr_replicas);
 
         if req.bits.ec() || !(2..=REPLICAS_MAX).contains(&n) {
@@ -218,7 +218,7 @@ impl Fs {
     /// An allocation of @req's made on @dev while placement was restricted,
     /// @have its copies before it: counted, and traced - which builds its
     /// message in a printbuf, so not under a spinlock.
-    pub(crate) fn placement_restricted_count(&self, req: &AllocRequest, dev: u32, have: u32) {
+    pub(crate) fn placement_restricted_count(&self, req: &AllocRequest<'_, '_>, dev: u32, have: u32) {
         let Some(required) = req.devs_required() else { return };
 
         self.event_inc_trace(events::bucket_alloc_placement_restricted, |out| {

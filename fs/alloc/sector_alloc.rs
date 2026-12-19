@@ -71,7 +71,7 @@ impl AllocRequest<'_, '_> {
 impl Fs {
     /// Buckets @req got beyond its copies, back to its write point, while
     /// the copies it keeps still make up its durability.
-    fn deallocate_extra_replicas(&self, req: &mut AllocRequest, wp: &mut WritePointLocked) {
+    fn deallocate_extra_replicas(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked) {
         let mut extra = req.nr_effective - u32::from(req.nr_replicas);
 
         wp.ptrs.extend(req.ptrs.extract_if(.., |i| {

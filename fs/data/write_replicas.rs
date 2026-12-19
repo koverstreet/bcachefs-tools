@@ -77,21 +77,21 @@ pub(crate) enum Refs<R: IoRefIdx> {
 }
 
 impl<'s> InFlight<'s> {
-    pub fn new(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, ty: DataType, opf: u32, ioprio: u16)
+    pub(crate) fn new(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, ty: DataType, opf: u32, ioprio: u16)
         -> Self
     {
         Self::with(fs, done, |ca| &ca.write_clones, ty, opf, ioprio)
     }
 
     /// Its clones from the set @clones picks: a journal write's.
-    pub fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
+    pub(crate) fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
                 ty: DataType, opf: u32, ioprio: u16) -> Self {
         InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: AtomicDevsMask::ZERO }
     }
 
     /// @range - @k's data - written to each device of @k's pointers, with
     /// @refs.
-    pub fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
+    pub(crate) fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -139,13 +139,13 @@ impl<'s> InFlight<'s> {
     }
 
     /// Every replica done, resumed @at: what they came to.
-    pub fn wait<'w>(&'w self, at: Resume<'w>) -> Resumed<'w, GatherWait<'w, ReplicaErrs, u32>> {
+    pub(crate) fn wait<'w>(&'w self, at: Resume<'w>) -> Resumed<'w, GatherWait<'w, ReplicaErrs, u32>> {
         self.done.wait(at)
     }
 
     /// Its unflushed devices marked on @of's inode, for its fsync: once its
     /// replicas are done.
-    pub fn mark_unflushed(&self, of: WriteFor<'_>) {
+    pub(crate) fn mark_unflushed(&self, of: WriteFor<'_>) {
         if let WriteFor::Inode(devs_need_flush) = of {
             for dev in self.unflushed.load_values().iter_ones() {
                 devs_need_flush.set_aliased(dev, true);

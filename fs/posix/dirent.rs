@@ -98,11 +98,11 @@ impl HashTable for Dirents {
 
     const BTREE: Btree = Btree::dirents;
 
-    fn hash_key(info: &HashInfo, key: &OsStr) -> u64 {
+    fn hash_key(info: &HashInfo<'_>, key: &OsStr) -> u64 {
         hash(info, key)
     }
 
-    fn hash_bkey(info: &HashInfo, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> u64 {
+    fn hash_bkey(info: &HashInfo<'_>, k: BkeySC<'_, dirent_format::Dirent<Validated>>) -> u64 {
         hash(info, Dirent::from(k).lookup_name())
     }
 
@@ -125,7 +125,7 @@ impl HashTable for Dirents {
 
 /// @name's hash under @info, its offset in its directory. Offsets 0 and 1 are
 /// kept for . and .., which aren't stored.
-pub fn hash(info: &HashInfo, name: &OsStr) -> u64 {
+pub fn hash(info: &HashInfo<'_>, name: &OsStr) -> u64 {
     str_hash::hash_parts(info, &[name.as_bytes()], true).max(2)
 }
 
@@ -145,7 +145,7 @@ pub fn alloc_max<'a, 't>(t: &TransAttempt<'a, 't>, pos: Bpos)
 pub fn init_name<S: KeyState + InPlace>(
     fs:        &Fs,
     mut k:     BkeyS<'_, dirent_format::Dirent<S>>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
 ) -> Result<(), BchError> {
@@ -227,7 +227,7 @@ fn casefold_name<S: KeyState + InPlace>(
 /// directory is for the caller to fill in.
 pub fn create_key<'a, 't>(
     t:         &TransAttempt<'a, 't>,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     dir:       u64,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
@@ -314,7 +314,7 @@ pub fn casefold<'a>(
 /// casefolded, if the directory is.
 pub fn maybe_casefold<'a>(
     t:    &TransAttempt<'a, '_>,
-    info: &HashInfo,
+    info: &HashInfo<'_>,
     name: &'a OsStr,
 ) -> Result<&'a OsStr, BchError> {
     match info.cf_encoding {
@@ -361,7 +361,7 @@ pub fn lookup_snapshot<'a>(
     iter:      &mut BtreeIter<'a>,
     dir:       SubvolInum,
     snapshot:  u32,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
     flags:     BtreeIterFlags,
 ) -> Result<SubvolInum, BchError> {
@@ -377,7 +377,7 @@ pub fn lookup_key<'i, 'a>(
     t:         &'i TransAttempt<'a, '_>,
     iter:      &'i mut BtreeIter<'a>,
     dir:       SubvolInum,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
     flags:     BtreeIterFlags,
 ) -> Result<BkeySC<'i, dirent_format::Dirent<Validated>>, BchError> {
@@ -390,7 +390,7 @@ pub fn lookup_trans<'a>(
     t:         &TransAttempt<'a, '_>,
     iter:      &mut BtreeIter<'a>,
     dir:       SubvolInum,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
     flags:     BtreeIterFlags,
 ) -> Result<SubvolInum, BchError> {
@@ -401,7 +401,7 @@ pub fn lookup_trans<'a>(
 pub fn lookup(
     fs:        &Fs,
     dir:       SubvolInum,
-    hash_info: &HashInfo,
+    hash_info: &HashInfo<'_>,
     name:      &OsStr,
 ) -> Result<SubvolInum, BchError> {
     let trans = crate::btree_trans!(fs);
@@ -491,7 +491,7 @@ fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_, '_>, d: Dirent<'_>, tar
 pub fn readdir(
     fs:        &Fs,
     dir:       SubvolInum,
-    hash_info: &mut HashInfo,
+    hash_info: &mut HashInfo<'_>,
     ctx:       &mut impl DirEmit,
 ) -> Result<(), BchError> {
     let trans = crate::btree_trans!(fs);
@@ -570,9 +570,9 @@ pub struct Renamed {
 pub fn rename(
     t:        &TransAttempt<'_, '_>,
     src_dir:  SubvolInum,
-    src_hash: &HashInfo,
+    src_hash: &HashInfo<'_>,
     dst_dir:  SubvolInum,
-    dst_hash: &HashInfo,
+    dst_hash: &HashInfo<'_>,
     src_name: &OsStr,
     dst_name: &OsStr,
     mode:     RenameMode,
@@ -611,7 +611,7 @@ pub fn rename(
         r.src_offset = dst_pos.offset;
     }
 
-    let cf = |hash: &HashInfo, lookup| hash.cf_encoding.is_some().then_some(lookup);
+    let cf = |hash: &HashInfo<'_>, lookup| hash.cf_encoding.is_some().then_some(lookup);
 
     // Untyped, as new_src may be a deletion or a whiteout:
     let mut new_dst: TransBkey<'_, '_> = {

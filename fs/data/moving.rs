@@ -299,7 +299,7 @@ impl MovingShared {
 
     /// A READ or WRITE, @rw, of @sectors, in flight in this context until the
     /// MovingIo's dropped.
-    pub fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
+    pub(crate) fn io_start(&self, rw: usize, sectors: u32) -> MovingIo {
         let mut io = MovingIo { ctxt: self.get(), counted: None };
         io.start(rw, sectors);
         io

@@ -97,7 +97,7 @@ impl<T> CapacityError<T> {
 const CAPERROR: &'static str = "insufficient capacity";
 
 impl<T> fmt::Display for CapacityError<T> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", CAPERROR)
     }
 }
@@ -110,7 +110,7 @@ impl From<core::convert::Infallible> for CapacityError {
 }
 
 impl<T> fmt::Debug for CapacityError<T> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", "CapacityError", CAPERROR)
     }
 }

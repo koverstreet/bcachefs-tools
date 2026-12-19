@@ -472,7 +472,7 @@ fn set_name<'p>(k: &mut SetKey, fs: &Fs, val: &'p str) -> Result<(), SetError<'p
     k.k.u64s = u8::MAX;
 
     // Only cf_encoding is read, and None means not casefolded:
-    let hash_info = ::pin_init::zeroed::<HashInfo>();
+    let hash_info = ::pin_init::zeroed::<HashInfo<'_>>();
     let k = (&mut **k).arm::<Dirent>().expect("a dirent");
     super::dirent::init_name(fs, k.into(), &hash_info, OsStr::from_bytes(val.as_bytes()), None)
         .map_err(|_| SetError::BadName { val })

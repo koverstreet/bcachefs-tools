@@ -41,7 +41,7 @@ impl KeysLiveMut {
 /// What changes its length or capacity takes the KeysLive its lock
 /// publishes them in, and sets it.
 #[derive(Default)]
-pub struct WbKeys(List<BtreeWriteBufferedKey, Validated, Exact, Vec<u64>>);
+pub(super) struct WbKeys(List<BtreeWriteBufferedKey, Validated, Exact, Vec<u64>>);
 
 impl WbKeys {
     /// Its length, in u64s.

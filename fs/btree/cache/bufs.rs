@@ -27,7 +27,7 @@ pub fn bounce_bufs() -> BounceBufs {
 }
 
 /// The bounce pool: node sized, kvmalloc()'d as a bounce buffer is.
-pub type BouncePool = Mempool<Bounce<'static>, BounceBufs>;
+pub(super) type BouncePool = Mempool<Bounce<'static>, BounceBufs>;
 
 /// A node's buffer, and a bounce buffer, which trade places: IO is done to
 /// both.

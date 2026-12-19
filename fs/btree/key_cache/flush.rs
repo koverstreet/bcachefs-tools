@@ -303,7 +303,7 @@ impl Fs {
 
 /// @i is the transaction's, its path a cached one traversed to its entry, and
 /// write locked.
-pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, i: &BtreeInsertEntry) {
+pub(crate) fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, i: &BtreeInsertEntry) {
     let fs = t.fs();
     let bc = &fs.btree.key_cache;
     let mut ck = paths[i.path].locked_key_cached_mut().expect("a cached update's entry, write locked");
@@ -363,7 +363,7 @@ pub fn btree_insert_key_cached(t: &TransAttempt<'_, '_>, paths: &mut Paths<'_>, 
 
 /// Path @idx's entry dropped: the path holds it write locked.
 #[inline(never)]
-pub fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx) {
+pub(crate) fn btree_key_cache_drop(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx) {
     let fs = trans.fs();
     let bc = &fs.btree.key_cache;
     let (dropped, held) = paths[idx].take_level(Level::LEAF).expect("a key cache drop of an entry not locked");

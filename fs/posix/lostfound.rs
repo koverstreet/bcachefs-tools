@@ -43,7 +43,7 @@ const CREATE: (str_hash::SetFlags, UpdateTriggerFlags) =
 /// error, not None: we'd fail to create one over it.
 fn lostfound_dirent(
     t:         &TransAttempt<'_, '_>,
-    root_hash: &HashInfo,
+    root_hash: &HashInfo<'_>,
     root:      SubvolInum,
     snapshot:  u32,
 ) -> Result<Option<u64>, BchError> {
@@ -198,7 +198,7 @@ fn create_or_restore_lostfound(
     snapshot:   u32,
     root_inum:  SubvolInum,
     root_inode: &mut InodeUnpacked,
-    root_hash:  &HashInfo,
+    root_hash:  &HashInfo<'_>,
 ) -> Result<InodeUnpacked, BchError> {
     let fs = t.fs();
 

@@ -972,7 +972,7 @@ impl Probe {
 
 /// Whether @f writes to a Printbuf - not through a Formatter's PadAdapter
 /// (`{:#?}`), which drops empty writes.
-pub fn is_printbuf(f: &mut fmt::Formatter<'_>) -> bool {
+pub(super) fn is_printbuf(f: &mut fmt::Formatter<'_>) -> bool {
     f.write_str(Probe::IsPrintbuf.as_str()).is_err()
 }
 

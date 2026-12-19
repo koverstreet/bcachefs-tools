@@ -754,7 +754,7 @@ impl Fs {
     /// Bucket @bucket of @ca, of generation @generation, opened: None if it's
     /// open already. Err with the pool down to @req's watermark's reserve -
     /// blocked, on open_buckets_events.
-    pub(crate) fn try_alloc_bucket_locked(&self, ca: &Dev, req: &mut AllocRequest, bucket: u64,
+    pub(crate) fn try_alloc_bucket_locked(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, bucket: u64,
                                           generation: u8) -> Result<Option<OpenBucket>, BchError>
     {
         let a = &self.allocator;
@@ -980,7 +980,7 @@ impl<'a, 't> TransAttempt<'a, 't> {
     /// After @req's allocation failed with @err: asleep until there's reason
     /// to retry - if it blocked - then Ok, for the caller to retry, unless
     /// the filesystem's gone emergency read-only, which won't allocate again.
-    pub fn wait_on_allocator(&self, req: &mut AllocRequest, err: BchError) -> Result<(), BchError> {
+    pub fn wait_on_allocator(&self, req: &mut AllocRequest<'_, '_>, err: BchError) -> Result<(), BchError> {
         if let AllocWait::Sync(Some((on, seen))) = req.wait {
             req.wait = AllocWait::Sync(None);
             self.sleep_on_allocator(req, err, on, seen);
@@ -1086,7 +1086,7 @@ impl Fs {
     /// retry: a wake of everything, a trace that couldn't be kept, a device
     /// it failed on gone - or woken with buckets now free, or no more space
     /// coming. Woken with neither, copygc's kicked, and it waits again.
-    fn alloc_wait_advanced(&self, req: &AllocRequest) -> bool {
+    fn alloc_wait_advanced(&self, req: &AllocRequest<'_, '_>) -> bool {
         if self.allocator.wake_all_counter.load(Relaxed) as u32 != req.wake_all_counter_snapshot ||
            req.bits.trace_alloc_failed() {
             return true;
@@ -1114,7 +1114,7 @@ impl Fs {
 
     /// Whether @req could allocate from @ca: a device in its target, if it may
     /// only use those, read-write, online, and taking its data type.
-    fn dev_may_alloc(&self, ca: &Dev, req: &AllocRequest) -> bool {
+    fn dev_may_alloc(&self, ca: &Dev, req: &AllocRequest<'_, '_>) -> bool {
         if req.flags.contains(WriteFlags::only_specified_devs) && req.target != TargetEncoded::NONE &&
            !self.dev_in_target(ca.dev_idx.into(), req.target.into(), &read_lock()) {
             return false;
@@ -1123,7 +1123,7 @@ impl Fs {
     }
 
     #[cold]
-    fn alloc_request_to_text(&self, out: &mut Printbuf, req: &AllocRequest) {
+    fn alloc_request_to_text(&self, out: &mut Printbuf, req: &AllocRequest<'_, '_>) {
         let b = req.bits;
         write!(out, "nr_replicas:\t{}\n", req.nr_replicas);
         write!(out, "target:\t");
@@ -1176,7 +1176,7 @@ impl Fs {
     /// journal, if it's throttled.
     #[cold]
     #[inline(never)]
-    fn print_allocator_stuck(&self, req: &AllocRequest, err: BchError) {
+    fn print_allocator_stuck(&self, req: &AllocRequest<'_, '_>, err: BchError) {
         let mut buf = Printbuf::new();
         let out = &mut buf;
 
@@ -1237,7 +1237,7 @@ impl TransAttempt<'_, '_> {
     /// or for any wait but the freelist's, woken at all. Past
     /// allocator_stuck_timeout it's counted, and dumped - once in two minutes,
     /// by whichever waiter claims the dump. Its locks dropped first.
-    fn sleep_on_allocator(&self, req: &mut AllocRequest, err: BchError, on: Blocked, seen: u32) {
+    fn sleep_on_allocator(&self, req: &mut AllocRequest<'_, '_>, err: BchError, on: Blocked, seen: u32) {
         let fs = self.fs();
         let ev = on.events(fs);
 
@@ -1245,7 +1245,7 @@ impl TransAttempt<'_, '_> {
         // for it, and it waits again - unless going emergency read-only, when
         // a draining device may never have buckets free, and waiting could
         // block read_only_work forever
-        let retry = |req: &mut AllocRequest| match on {
+        let retry = |req: &mut AllocRequest<'_, '_>| match on {
             Blocked::Freelist => (fs.flags.get(FsFlag::emergency_ro) || fs.alloc_wait_advanced(req)).then_some(()),
             _                 => (ev.snapshot() != seen).then_some(()),
         };
@@ -1267,7 +1267,7 @@ impl TransAttempt<'_, '_> {
 impl Fs {
     /// @req's allocation, blocked with @err for allocator_stuck_timeout:
     /// counted, and dumped - once in two minutes.
-    pub fn allocator_stuck(&self, req: &AllocRequest, err: BchError) {
+    pub fn allocator_stuck(&self, req: &AllocRequest<'_, '_>, err: BchError) {
         // every one, though the dump below is one in two minutes
         self.event_inc_trace(events::allocator_stuck, |out| {
             write!(out, "err {err}\n");

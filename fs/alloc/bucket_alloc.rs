@@ -84,7 +84,7 @@ impl Fs {
     }
 
     /// Whether @bucket may be taken: not open, not nocow locked.
-    fn may_alloc_bucket(&self, req: &mut AllocRequest, bucket: Bpos) -> bool {
+    fn may_alloc_bucket(&self, req: &mut AllocRequest<'_, '_>, bucket: Bpos) -> bool {
         if self.bucket_is_open(bucket.inode as u32, bucket.offset) {
             req.counters.skipped_open += 1;
             false
@@ -98,7 +98,7 @@ impl Fs {
 
     /// Whether a bucket emptied at journal seq @journal_seq_empty may be
     /// taken: the emptying is on disk.
-    fn may_alloc_bucket_journal_seq(&self, req: &mut AllocRequest, journal_seq_empty: u64) -> bool {
+    fn may_alloc_bucket_journal_seq(&self, req: &mut AllocRequest<'_, '_>, journal_seq_empty: u64) -> bool {
         if journal_seq_empty <= self.journal.lock.flushed_seq_ondisk.get() {
             return true;
         }
@@ -110,7 +110,7 @@ impl Fs {
     }
 
     /// Bucket @b of @ca, at gen @generation, opened - None if it's not to be.
-    fn try_alloc_bucket(&self, ca: &Dev, req: &mut AllocRequest, b: u64, generation: u8)
+    fn try_alloc_bucket(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, b: u64, generation: u8)
         -> Result<Option<OpenBucket>, BchError>
     {
         if unlikely(self.superblock_bucket_unmarked(ca, b)) {
@@ -132,7 +132,7 @@ impl Fs {
     /// however long it waits: N copies of a block on the largest device need
     /// N-1 elsewhere, so the largest mustn't be bigger than the rest - with
     /// one device removed, it can be.
-    fn dev_sizes_mismatched(&self, req: &AllocRequest) -> bool {
+    fn dev_sizes_mismatched(&self, req: &AllocRequest<'_, '_>) -> bool {
         if req.nr_replicas <= 1 {
             return false;
         }
@@ -151,7 +151,7 @@ impl Fs {
     /// deadlock it on itself (not btree nodes, which mustn't commit degraded:
     /// a node on a failing device would take the filesystem read-only) - or
     /// the devices can't hold its copies at all.
-    fn alloc_should_bail(&self, ca: &Dev, req: &AllocRequest) -> bool {
+    fn alloc_should_bail(&self, ca: &Dev, req: &AllocRequest<'_, '_>) -> bool {
         let have_replicas = req.nr_effective != 0 || req.devs_have.is_some_and(|d| !d.is_empty());
 
         have_replicas &&
@@ -163,7 +163,7 @@ impl Fs {
 
     #[cold]
     #[inline(never)]
-    fn bucket_alloc_to_text(&self, out: &mut Printbuf, ca: &Dev, req: &AllocRequest,
+    fn bucket_alloc_to_text(&self, out: &mut Printbuf, ca: &Dev, req: &AllocRequest<'_, '_>,
                             ret: Result<&OpenBucket, BchError>) {
         out.tabstop_push(32);
 
@@ -198,7 +198,7 @@ impl Fs {
 impl TransAttempt<'_, '_> {
     /// The freespace entry @iter is at - @ca's, genbits | bucket - checked
     /// against the bucket's alloc key, and opened.
-    fn try_alloc_bucket_pos(&self, ca: &Dev, req: &mut AllocRequest, iter: &BtreeIter<'_>)
+    fn try_alloc_bucket_pos(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, iter: &BtreeIter<'_>)
         -> Result<Option<OpenBucket>, BchError>
     {
         let fs = self.fs();
@@ -224,7 +224,7 @@ impl TransAttempt<'_, '_> {
     /// cache - but the cached key is what serializes allocating a bucket, so
     /// a candidate's is looked up before it's taken.
     #[inline(never)]
-    fn bucket_alloc_early(&self, ca: &Dev, req: &mut AllocRequest)
+    fn bucket_alloc_early(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>)
         -> Result<Option<OpenBucket>, BchError>
     {
         let first_bucket = u64::from(ca.mi.first_bucket());
@@ -244,7 +244,7 @@ impl TransAttempt<'_, '_> {
 
     /// bucket_alloc_early() from @alloc_cursor, to the end of the device; the
     /// last bucket it looked at left in @alloc_cursor.
-    fn bucket_alloc_early_from(&self, ca: &Dev, req: &mut AllocRequest, alloc_cursor: &mut u64)
+    fn bucket_alloc_early_from(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, alloc_cursor: &mut u64)
         -> Result<Option<OpenBucket>, BchError>
     {
         let fs = self.fs();
@@ -292,7 +292,7 @@ impl TransAttempt<'_, '_> {
     /// @ca's freespace btree forwards or backwards from @start - which
     /// belongs to the forwards scan. Candidates that can't be taken - open,
     /// in the wrong btree bitmap region - move the scan on.
-    fn bucket_alloc_freespace_from(&self, ca: &Dev, req: &mut AllocRequest, genbits: u64,
+    fn bucket_alloc_freespace_from(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, genbits: u64,
                                    start: u64, forwards: bool) -> Result<Option<OpenBucket>, BchError>
     {
         let dev = u64::from(ca.dev_idx);
@@ -364,7 +364,7 @@ impl TransAttempt<'_, '_> {
 
     /// From @ca's cursor: forwards through the genbits classes from there,
     /// then from the start of the device.
-    fn bucket_alloc_freelist(&self, ca: &Dev, req: &mut AllocRequest)
+    fn bucket_alloc_freelist(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>)
         -> Result<Option<OpenBucket>, BchError>
     {
         let first_bucket = u64::from(ca.mi.first_bucket());
@@ -394,7 +394,7 @@ impl TransAttempt<'_, '_> {
     /// nearest of them kept - nearness over the cursor path's order of
     /// classes, and buckets opened only to be put are cheap. The cursor's
     /// left alone: stripes being made don't drag it about, or each other.
-    fn bucket_alloc_target(&self, ca: &Dev, req: &mut AllocRequest)
+    fn bucket_alloc_target(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>)
         -> Result<Option<OpenBucket>, BchError>
     {
         let target = ca.sector_to_bucket(ca.frac_to_offset(req.target_frac))
@@ -425,7 +425,7 @@ impl TransAttempt<'_, '_> {
     /// From the freespace btree - by @req.target_frac if it has one - or the
     /// alloc btree before freespace is initialized; then with the btree
     /// bitmap ignored, and before check_alloc_info, from the alloc btree.
-    fn bucket_alloc_from(&self, ca: &Dev, req: &mut AllocRequest, mut freespace: bool)
+    fn bucket_alloc_from(&self, ca: &Dev, req: &mut AllocRequest<'_, '_>, mut freespace: bool)
         -> Result<Option<OpenBucket>, BchError>
     {
         loop {
@@ -453,7 +453,7 @@ impl TransAttempt<'_, '_> {
     /// @req may not block, bucket_alloc_no_progress if it should bail -
     /// otherwise it waits on freelist_events, and it looks once more:
     /// bucket_alloc_blocked if there's still none.
-    pub fn bucket_alloc(&self, req: &mut AllocRequest, ca: &Dev) -> Result<OpenBucket, BchError> {
+    pub fn bucket_alloc(&self, req: &mut AllocRequest<'_, '_>, ca: &Dev) -> Result<OpenBucket, BchError> {
         let fs = self.fs();
         let freespace = ca.mi.freespace_initialized();
         let mut waiting = false;
