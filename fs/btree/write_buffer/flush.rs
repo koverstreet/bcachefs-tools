@@ -370,6 +370,13 @@ fn flush_sorted_sharded(
                 let queued_time = local_clock();
 
                 sc.spawn(format_args!("btree_write_buffer_flush_shard"), move || {
+                    // The flush's NOIO scope is its own thread's, and a shard
+                    // runs on another: it takes its own. Without it, a node
+                    // fill's allocation here reclaims by writing to swap; with
+                    // swap on bcachefs that write waits on key cache room,
+                    // journal reclaim, and the node locks this shard holds
+                    // while it waits.
+                    let _noio = MemallocFlags::noio();
                     let trans = btree_trans!(fs);
                     let wb = &fs.btree.write_buffer[wb_idx];
 
