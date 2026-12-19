@@ -39,7 +39,8 @@ pub struct Mempool<T: ?Sized, A: AllocGfp = Global> {
     /* bumped by every element freed to the reserve, for alloc_raw() to wait on */
     freed:   EventCount,
     min_nr:  usize,
-    /* its elements' layout: zero, not made */
+    /* its elements' layout: align zero, not made - a made pool's elements can
+     * be zero sized, as a userspace codec's workspace is */
     size:    usize,
     align:   usize,
     #[pin]
@@ -130,7 +131,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
     }
 
     fn is_made(&self) -> bool {
-        self.size != 0
+        self.align != 0
     }
 
     /// The size of its elements: the most it allocates.
