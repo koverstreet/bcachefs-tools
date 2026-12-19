@@ -5,7 +5,7 @@ copy-on-write filesystem for Linux. It provides formatting, mounting,
 fsck, and administrative commands. It's Rust: the commands in `src/`, and
 in `fs/` the filesystem itself, built into both the tools and the kernel
 module. The C that remains is what it links against - the kernel's, and in
-userspace liburcu, libblkid and the compression libraries.
+userspace libblkid and the compression libraries.
 
 The primary maintainer is Kent Overstreet.
 

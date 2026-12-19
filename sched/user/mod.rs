@@ -20,15 +20,16 @@
 mod executor;
 mod waitqueue;
 mod ring;
+mod rcu;
 
 pub(crate) use waitqueue::{wait, wake};
 pub use executor::set_cpu_online;
+pub use rcu::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_head,
+              rcu_read_lock, rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu};
 pub use ring::{ring_accept, ring_drain, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
 use executor::{Coro, Executor, STACK_SIZE};
 use ring::ring_sleep;
 
-use bcachefs_shim::c;
-use bcachefs_shim::ffi::{c_long, c_ulong};
 use core::alloc::Layout;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_int, c_void, CStr};
@@ -40,6 +41,12 @@ use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
 use std::time::Duration;
+
+/// The kernel's: a word.
+#[allow(non_camel_case_types)]
+pub type c_long = isize;
+#[allow(non_camel_case_types)]
+pub type c_ulong = usize;
 
 pub const TASK_RUNNING:         u32 = 0;
 pub const TASK_INTERRUPTIBLE:   u32 = 1;
@@ -85,7 +92,7 @@ pub struct task_struct {
     pub comm:          [c_char; TASK_COMM_LEN],
     pid:               i32,
 
-    rcu:               c::rcu_head,
+    rcu:               rcu_head,
 }
 
 impl task_struct {
@@ -357,7 +364,7 @@ pub unsafe fn put_task_struct(t: *mut task_struct) {
     }
 }
 
-unsafe extern "C" fn task_free_rcu(head: *mut c::rcu_head) {
+unsafe extern "C" fn task_free_rcu(head: *mut rcu_head) {
     let t = unsafe { head.byte_sub(offset_of!(task_struct, rcu)) }.cast::<task_struct>();
     unsafe {
         t.drop_in_place();
@@ -370,7 +377,7 @@ unsafe extern "C" fn task_free_rcu(head: *mut c::rcu_head) {
  * task_struct with no ref under rcu_read_lock() - a Done's completer does.
  */
 unsafe fn __put_task_struct(t: *mut task_struct) {
-    unsafe { c::call_rcu(&raw mut (*t).rcu, Some(task_free_rcu)) };
+    unsafe { call_rcu(&raw mut (*t).rcu, task_free_rcu) };
 }
 
 /* returns true if process was woken up, false if it was already running */
@@ -415,7 +422,7 @@ pub fn schedule() {
             break;
         }
         if !ring_sleep(s, v, None) {
-            let _ = futex::wait(s, futex::Flags::PRIVATE, v, None);
+            let _ = executor::sleep(|| futex::wait(s, futex::Flags::PRIVATE, v, None));
         }
     }
 }
@@ -471,7 +478,7 @@ pub fn schedule_timeout(timeout: c_long) -> c_long {
         let left = Duration::from_nanos((left as u64).saturating_mul(NSEC_PER_JIFFY));
         if !ring_sleep(s, v, Some(left)) {
             let to = futex::Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos() as _ };
-            let _ = futex::wait(s, futex::Flags::PRIVATE, v, Some(&to));
+            let _ = executor::sleep(|| futex::wait(s, futex::Flags::PRIVATE, v, Some(&to)));
         }
     }
 

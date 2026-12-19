@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! RCU, for userspace, for util/rcu.rs: liburcu's memb flavor, which C's is
-//! too, and SRCU domains on it: srcu.rs.
+//! RCU, for userspace, for util/rcu.rs: bcachefs-sched's, and SRCU domains on
+//! it: srcu.rs.
 
 #[path = "../rcu.rs"]
 mod common;
@@ -9,7 +9,8 @@ pub use common::*;
 
 use crate::c;
 use crate::locking::MemallocFlags;
-use super::sched::PreemptOff;
+use super::sched::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_read_lock,
+                   rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu, PreemptOff};
 
 /// An object's head for its free a grace period on: call_rcu()'s, and the
 /// layout its kvfree_rcu() frees by - std's allocator wants it, where the
@@ -46,7 +47,7 @@ pub struct ReadGuard {
 }
 
 pub fn read_lock() -> ReadGuard {
-    unsafe { c::rcu_read_lock() };
+    rcu_read_lock();
 
     ReadGuard {
         _noreclaim: MemallocFlags::noreclaim(),
@@ -56,19 +57,18 @@ pub fn read_lock() -> ReadGuard {
 
 impl Drop for ReadGuard {
     fn drop(&mut self) {
-        unsafe { c::rcu_read_unlock() };
+        rcu_read_unlock();
     }
 }
 
 pub use super::srcu::Srcu;
 
 pub fn synchronize() {
-    unsafe { c::synchronize_rcu() };
+    synchronize_rcu();
 }
 
 /// How many grace periods back a poll's cookies may be pending at once: the
-/// running one's and the next's - liburcu's start_poll_synchronize_rcu()
-/// names one or the other, and a domain's get_state() the same.
+/// running one's and the next's.
 pub const NUM_ACTIVE_POLL_OLDSTATE: usize = 2;
 
 /// A grace period, as the poll API's cookie names one: RCU's grace_period_id,
@@ -76,7 +76,7 @@ pub const NUM_ACTIVE_POLL_OLDSTATE: usize = 2;
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct GpCookie(pub(super) u64);
 
-/// Which RCU: RCU, liburcu's memb flavor, or an SRCU domain's, borrowed.
+/// Which RCU: RCU, or an SRCU domain's, borrowed.
 #[derive(Clone, Copy)]
 pub struct GraceDomain<'a>(Option<&'a Srcu>);
 
@@ -90,11 +90,11 @@ impl<'a> GraceDomain<'a> {
     }
 
     /// The grace period a reader now would have to be past, without starting
-    /// one - RCU's started, liburcu having no get_state.
+    /// one.
     pub fn get_state(self) -> GpCookie {
         match self.0 {
             Some(srcu) => srcu.get_state(),
-            None       => self.start_poll(),
+            None       => GpCookie(get_state_synchronize_rcu()),
         }
     }
 
@@ -102,7 +102,7 @@ impl<'a> GraceDomain<'a> {
     pub fn start_poll(self) -> GpCookie {
         match self.0 {
             Some(srcu) => srcu.start_poll(),
-            None       => GpCookie(unsafe { c::start_poll_synchronize_rcu() }.grace_period_id as u64),
+            None       => GpCookie(start_poll_synchronize_rcu()),
         }
     }
 
@@ -110,9 +110,7 @@ impl<'a> GraceDomain<'a> {
     pub fn poll(self, c: GpCookie) -> bool {
         match self.0 {
             Some(srcu) => srcu.poll(c),
-            None       => unsafe {
-                c::poll_state_synchronize_rcu(c::urcu_gp_poll_state { grace_period_id: c.0 as _ })
-            },
+            None       => poll_state_synchronize_rcu(c.0),
         }
     }
 
@@ -120,7 +118,7 @@ impl<'a> GraceDomain<'a> {
     pub fn barrier(self) {
         match self.0 {
             Some(srcu) => srcu.barrier(),
-            None       => unsafe { c::rcu_barrier() },
+            None       => rcu_barrier(),
         }
     }
 
@@ -131,7 +129,7 @@ impl<'a> GraceDomain<'a> {
     pub(crate) unsafe fn call_raw(self, head: *mut c::rcu_head, func: unsafe extern "C" fn(*mut c::rcu_head)) {
         match self.0 {
             Some(srcu) => unsafe { srcu.call(head, func) },
-            None       => unsafe { c::call_rcu(head, Some(func)) },
+            None       => unsafe { call_rcu(head, func) },
         }
     }
 }

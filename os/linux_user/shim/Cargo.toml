@@ -16,4 +16,3 @@ pin-init = { workspace = true }
 [build-dependencies]
 pkg-config = "0.3"
 bindgen = "0.72.1"
-cc = "1.0"

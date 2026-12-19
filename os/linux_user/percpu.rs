@@ -122,7 +122,7 @@ pub fn raw_smp_processor_id() -> u32 {
  * walk the slots unlocked, as the kernel walks its possible CPUs - an RCU
  * array, copied to add one.
  * Nothing is torn down at exit either - exit() runs destructors while other
- * threads (workqueue workers, the shrinker thread, liburcu's call_rcu thread)
+ * threads (the executors, the shrinker thread, RCU's grace period thread)
  * are still running and may still touch percpu memory, and the process's
  * memory goes away with it anyway.
  *

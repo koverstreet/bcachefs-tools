@@ -5,13 +5,12 @@
 //! slice is up and it calls cond_resched(). Nothing preempts a coroutine.
 //!
 //! An executor's thread first runs set_cpu_online()'s function - the
-//! kernel's CPU bring-up: what the os keeps per CPU, its RCU registration and
-//! its percpu memory - before any coroutine. It's a thread task, its idle
-//! task: with no coroutine to run it sleeps in schedule(), on its ring -
-//! reaping its CPU's IO - till a wake_up_process() of it. A wake queues a
-//! coroutine - on @incoming from another thread, on the run queue from its
-//! own CPU - then wakes the idle task: an endio reaped in the idle sleep is a
-//! wake from its own CPU.
+//! kernel's CPU bring-up: what the os keeps per CPU, its percpu memory -
+//! before any coroutine. It's a thread task, its idle task: with no coroutine
+//! to run it sleeps in schedule(), on its ring - reaping its CPU's IO - till
+//! a wake_up_process() of it. A wake queues a coroutine - on @incoming from
+//! another thread, on the run queue from its own CPU - then wakes the idle
+//! task: an endio reaped in the idle sleep is a wake from its own CPU.
 //!
 //! A coroutine is built by kthread_create(), on whatever thread, unstarted -
 //! nothing on its stack yet, so nothing that couldn't be sent - on the
@@ -32,10 +31,10 @@
 //! release build's, and an interior update's commit, split and allocation
 //! overflowed 32K in one.
 
+use super::rcu::RcuCpu;
 use super::ring::reap;
-use super::{get_current, jiffies, put_task_struct, schedule, schedule_timeout, set_current, set_current_state,
+use super::{c_long, get_current, jiffies, put_task_struct, schedule, schedule_timeout, set_current, set_current_state,
             set_current_state_running, task_struct, wake_up_process, HZ, TASK_IDLE, TASK_RUNNING};
-use bcachefs_shim::ffi::c_long;
 use core::cell::{Cell, RefCell};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
@@ -55,6 +54,7 @@ const SLICE: usize = HZ / 250;
 pub struct Executor {
     idle:     AtomicPtr<task_struct>,
     incoming: AtomicPtr<task_struct>,
+    rcu:      RcuCpu,
 }
 
 struct Local {
@@ -84,6 +84,7 @@ fn executors() -> &'static [Executor] {
         let all: &'static [Executor] = Box::leak(cpus.iter().map(|_| Executor {
             idle:     AtomicPtr::new(null_mut()),
             incoming: AtomicPtr::new(null_mut()),
+            rcu:      RcuCpu::new(),
         }).collect());
 
         for (e, &cpu) in all.iter().zip(&cpus) {
@@ -98,6 +99,19 @@ fn executors() -> &'static [Executor] {
 
 pub(super) fn on_executor() -> bool {
     !THIS.get().is_null()
+}
+
+pub(super) fn rcu_cpus() -> impl Iterator<Item = &'static RcuCpu> {
+    EXECUTORS.get().into_iter().flat_map(|all| all.iter()).map(|e| &e.rcu)
+}
+
+/// @f, a sleep of this thread's: if it's an executor's, its idle task's, an
+/// extended quiescent state.
+pub(super) fn sleep<R>(f: impl FnOnce() -> R) -> R {
+    match unsafe { THIS.get().as_ref() } {
+        Some(e) => e.rcu.idle(f),
+        None    => f(),
+    }
 }
 
 pub(super) fn pick() -> *const Executor {
@@ -229,6 +243,7 @@ fn executor_main(e: &'static Executor, cpu: usize) {
     e.idle.store(get_current(), SeqCst);
 
     loop {
+        e.rcu.quiescent();
         reap();
         e.fire_timers();
 

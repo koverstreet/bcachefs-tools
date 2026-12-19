@@ -10,7 +10,7 @@ pub use super::bio::sys::{bio_vec, bvec_iter};
 pub use super::blkdev::blk_holder_ops;
 pub use super::fs::*;
 pub use super::jump_label::static_key_false;
-pub use super::sched::{get_task_struct, put_task_struct, task_struct, wake_up_process,
+pub use super::sched::{get_task_struct, put_task_struct, rcu_head, task_struct, wake_up_process,
                        TASK_COMM_LEN, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE,
                        TASK_NOLOAD, TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 pub use super::workqueue::{delayed_work, work_struct, workqueue_struct};

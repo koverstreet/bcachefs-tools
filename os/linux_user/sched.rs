@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The scheduler is bcachefs-sched's; here is what of it is the shim's: a
-//! thread's registration with RCU and percpu, once however often it's asked -
-//! a thread entering fs code asks first, and run_in_kthread() gives the
-//! executors - and ThreadRef, and PreemptOff. A thread that registered with
-//! RCU is unregistered when it exits, if it didn't say so first: a thread
-//! gone from liburcu's registry with its reader still in it is what the next
-//! grace period reads.
+//! The scheduler is bcachefs-sched's, RCU with it; here is what of it is the
+//! os's: a thread's bring-up - its task, and its percpu slot - which a thread
+//! entering fs code asks for first, however often, and which run_in_kthread()
+//! gives the executors; and ThreadRef, and PreemptOff.
 
-use crate::c;
-use core::cell::RefCell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
@@ -68,32 +63,9 @@ impl Drop for ThreadRef {
     }
 }
 
-struct Up;
-
-impl Drop for Up {
-    fn drop(&mut self) {
-        unsafe { c::rcu_unregister_thread() };
-    }
-}
-
-thread_local! {
-    static UP: RefCell<Option<Up>> = const { RefCell::new(None) };
-}
-
 pub fn linux_thread_init() {
-    // from another thread-local's drop, at exit, UP may be gone: so is the
-    // thread, near enough, and its registration with it
-    let _ = UP.try_with(|up| {
-        let mut up = up.borrow_mut();
-        if up.is_none() {
-            get_current();
-            unsafe {
-                c::rcu_register_thread();
-                super::percpu::thread_init();
-            }
-            *up = Some(Up);
-        }
-    });
+    get_current();
+    super::percpu::thread_init();
 }
 
 pub fn run_in_kthread<R: Send>(name: &core::ffi::CStr, f: impl FnOnce() -> R + Send) -> R {
@@ -103,6 +75,4 @@ pub fn run_in_kthread<R: Send>(name: &core::ffi::CStr, f: impl FnOnce() -> R + S
 
 pub fn linux_thread_exit() {
     ring_drain();
-    // from another thread-local's drop, UP may be gone already
-    let _ = UP.try_with(|up| up.borrow_mut().take());
 }

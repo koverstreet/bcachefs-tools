@@ -101,12 +101,8 @@ unsafe fn from_raw<T: HasRcuHead>(raw: Raw) -> NonNull<T> {
     unsafe { raw.byte_sub(T::HEAD).cast() }
 }
 
-/// @h's link: the kernel's next, or liburcu's next.next.
 fn link(h: NonNull<rcu_head>) -> *mut Option<NonNull<rcu_head>> {
-    #[cfg(kernel)]
-    return unsafe { (&raw mut (*h.as_ptr()).next).cast() };
-    #[cfg(not(kernel))]
-    return unsafe { (&raw mut (*h.as_ptr()).next.next).cast() };
+    unsafe { (&raw mut (*h.as_ptr()).next).cast() }
 }
 
 /// A list of queued items, through their heads - the list's while they're on

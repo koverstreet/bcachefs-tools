@@ -230,7 +230,7 @@ pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bo
             unsafe { r.uring.submission().push(&wait) }.expect("room on a ring submitted empty");
             r.state_wait_queued = true;
         }
-        enter(r, 1, timeout);
+        super::executor::sleep(|| enter(r, 1, timeout));
     }).is_some();
     if had {
         reap();

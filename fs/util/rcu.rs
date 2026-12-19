@@ -6,9 +6,9 @@
 //! # Reading
 //!
 //! read_lock() is rcu_read_lock() until its ReadGuard drops - the kernel's,
-//! or in userspace liburcu's memb flavor, which C's is too. Srcu::read_lock()
-//! is the same for an SRCU domain. What's read under one is borrowed for
-//! the guard's lifetime, so nothing read outlives the section.
+//! or in userspace bcachefs-sched's. Srcu::read_lock() is the same for an
+//! SRCU domain. What's read under one is borrowed for the guard's lifetime,
+//! so nothing read outlives the section.
 //!
 //! # Freeing
 //!

@@ -197,7 +197,6 @@ name = "bcachefs-sched"
 version = "0.1.0"
 dependencies = [
  "bcachefs-errno",
- "bcachefs-shim",
  "corosensei",
  "io-uring",
  "libc",
@@ -209,7 +208,6 @@ name = "bcachefs-shim"
 version = "0.1.0"
 dependencies = [
  "bindgen 0.72.1",
- "cc",
  "pin-init",
  "pkg-config",
 ]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! SRCU domains, for userspace: the kernel's SRCU-fast, on liburcu's RCU.
+//! SRCU domains, for userspace: the kernel's SRCU-fast, on bcachefs-sched's RCU.
 //!
 //! A domain counts its readers per CPU slot, in two pairs of lock and unlock
 //! counts; a reader takes the pair ctr names, and a grace period flips ctr
@@ -193,7 +193,7 @@ impl Srcu {
                 // SAFETY: queued by call(), whose caller keeps it live until
                 // its callback runs - which may queue it again
                 unsafe {
-                    let next = (*head).next.next.cast::<c::rcu_head>();
+                    let next = (*head).next;
                     ((*head).func.unwrap())(head);
                     head = next;
                 }
@@ -242,14 +242,14 @@ impl Srcu {
     pub(super) unsafe fn call(&self, head: *mut c::rcu_head, func: unsafe extern "C" fn(*mut c::rcu_head)) {
         unsafe {
             (*head).func = Some(func);
-            (*head).next.next = ptr::null_mut();
+            (*head).next = ptr::null_mut();
         }
 
         let mut cbs = self.cbs.lock();
         match cbs.tail.is_null() {
             true  => cbs.head = head,
             // SAFETY: the list's, under cbs
-            false => unsafe { (*cbs.tail).next.next = head.cast() },
+            false => unsafe { (*cbs.tail).next = head },
         }
         cbs.tail = head;
         cbs.queued += 1;

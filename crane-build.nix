@@ -10,7 +10,6 @@
   versionCheckHook,
 
   # run time
-  liburcu,
   lz4,
   systemd,
   udev,
@@ -84,7 +83,6 @@ let
     ];
 
     buildInputs = [
-      liburcu
       lz4
       udev # udev.pc: where the rules go
       util-linuxMinimal # libblkid

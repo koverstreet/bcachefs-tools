@@ -1,5 +1,5 @@
-// Bindgen for what userspace Rust calls in C: liburcu and the compression
-// libraries - wrapper.h's.
+// Bindgen for what userspace Rust calls in C: the compression libraries -
+// wrapper.h's.
 use std::path::PathBuf;
 
 include!("../../../clang_target.rs");
@@ -39,10 +39,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", wrapper.display());
     println!("cargo:rerun-if-changed=../../../clang_target.rs");
 
-    // liburcu, and what os/linux_user/compress.rs calls: linked after this
-    // crate, as a link --as-needed only keeps a library that's needed by what
-    // comes before it
-    let include_paths: Vec<PathBuf> = ["liburcu", "zlib", "liblz4", "libzstd"].iter()
+    // What os/linux_user/compress.rs calls: linked after this crate, as a
+    // link --as-needed only keeps a library that's needed by what comes before
+    // it
+    let include_paths: Vec<PathBuf> = ["zlib", "liblz4", "libzstd"].iter()
         .flat_map(|lib| pkg_config::probe_library(lib).unwrap_or_else(|e| panic!("{e}")).include_paths)
         .collect();
     let target = std::env::var("TARGET").unwrap();
@@ -54,7 +54,6 @@ fn main() {
         .clang_arg(format!("--target={}", clang_target))
         .clang_args(include_paths.iter().map(|p| format!("-I{}", p.display())))
         .clang_arg(format!("-I{}", root.display()))
-        .clang_arg("-fkeep-inline-functions")
         .derive_debug(true)
         .derive_default(true)
         .parse_callbacks(Box::new(MaybeZeroable))
@@ -70,8 +69,6 @@ fn main() {
         // than these bindings would be no value of a Rust enum. Its parameter
         // names and strategies the same, though only passed to it.
         .constified_enum("ZSTD_ErrorCode|ZSTD_cParameter|ZSTD_ResetDirective|ZSTD_strategy")
-        // wrapper.h's functions named by macros: liburcu's flavour's
-        .allowlist_function("RUST_FN_HELPER_.*")
         // The compression libraries, what os/linux_user/compress.rs calls
         .allowlist_function("LZ4_compress_destSize|LZ4_compress_HC|LZ4_decompress_safe_partial")
         .allowlist_function("deflateInit2_|deflate|deflateEnd|inflateInit2_|inflate|inflateEnd")
@@ -82,41 +79,10 @@ fn main() {
         .allowlist_type("z_stream|ZSTD_ErrorCode|ZSTD_cParameter|ZSTD_ResetDirective")
         .allowlist_var("ZLIB_VERSION|MAX_WBITS|Z_OK|Z_STREAM_END|Z_FINISH|Z_DEFLATED")
         .allowlist_var("Z_DEFAULT_STRATEGY|Z_DEFAULT_COMPRESSION|Z_BEST_SPEED|Z_BEST_COMPRESSION")
-        .generate_inline_functions(true)
-        .wrap_static_fns(true)
-        .wrap_static_fns_path(out_dir.join("extern.c"))
         .rust_edition(bindgen::RustEdition::Edition2024)
         .generate()
         .expect("BindGen Generation Failure: [bcachefs-shim]");
 
-    // wrapper.h's functions, by the names of the macros they're of
-    std::fs::write(out_dir.join("bindings.rs"),
-                   bindings.to_string()
-                       .replace("pub fn RUST_FN_HELPER_", "pub fn "))
+    std::fs::write(out_dir.join("bindings.rs"), bindings.to_string())
         .expect("Writing to output file failed for: `bindings.rs`");
-
-    // Compile the static-inline wrappers bindgen generated, matching the clang
-    // args the headers were parsed with.
-    let mut wrappers = cc::Build::new();
-    wrappers
-        .file(out_dir.join("extern.c"))
-        .include(&root)
-        .flag("-fkeep-inline-functions")
-        // Machine code beside any GCC IR $CFLAGS asks for (makepkg's
-        // -flto=auto): rust-lld, rustc's default linker, can't read the IR,
-        // and finds no RUST_FN_HELPER_* in an IR-only object. Not -fno-lto:
-        // cc puts $CFLAGS last, and its -flto wins.
-        .flag_if_supported("-ffat-lto-objects")
-        .warnings(false);
-    wrappers.includes(&include_paths);
-    wrappers.compile("bcachefs_shim_static_wrappers");
-
-    // dh-cargo Built-Using (Debian): point at the workspace root (== the dpkg
-    // build's $PWD) so dh-cargo-built-using sees this lib as built from our own
-    // in-tree source and skips it, rather than aborting on a build path no
-    // Debian package owns. `root` is the workspace root.
-    println!(
-        "dh-cargo:deb-built-using=bcachefs_shim_static_wrappers=0={}",
-        root.display()
-    );
 }

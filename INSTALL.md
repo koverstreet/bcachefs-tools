@@ -6,7 +6,6 @@ Build dependencies:
  * libblkid
  * libclang
  * liblz4
- * liburcu
  * libzstd
  * pkg-config
  * zlib1g
@@ -22,13 +21,11 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-mod
 
 Debian Trixie or later: install the userspace build dependencies with the
 following command. On Ubuntu and other Debian derivatives, use releases or
-backports with equivalent dependencies. Bookworm's stock liburcu 0.13.2 lacks
-the RCU polling API used by the bundled headers, so its packages alone are not
-sufficient to build current master.
+backports with equivalent dependencies.
 
 ``` shell
 apt install -y pkg-config libblkid-dev \
-    liblz4-dev liburcu-dev libzstd-dev \
+    liblz4-dev libzstd-dev \
     zlib1g-dev udev git build-essential \
     libclang-dev debhelper systemd-dev
 ```
@@ -51,14 +48,14 @@ distribution kernel is supported.
 Fedora: install build dependencies either with `dnf builddep bcachefs-tools` or with:
 ```shell
 dnf install -y @c-development \
-    libblkid-devel libzstd-devel zlib-devel userspace-rcu-devel \
+    libblkid-devel libzstd-devel zlib-devel \
     lz4-devel \
     findutils systemd-devel clang-devel llvm-devel rust cargo
 ```
 
 openSUSE: install build dependencies with:
 ```shell
-zypper in -y libblkid-devel liburcu-devel \
+zypper in -y libblkid-devel \
     libzstd-devel zlib-devel liblz4-devel \
     findutils udev systemd-devel llvm-devel
 ```
@@ -66,7 +63,7 @@ zypper in -y libblkid-devel liburcu-devel \
 Arch: install bcachefs-tools-git from the AUR.
 Or to build from source, install build dependencies with
 ```shell
-pacman -S base-devel liburcu zstd llvm clang rust rust-src
+pacman -S base-devel zstd llvm clang rust rust-src
 ```
 
 Then, just `make && make install`
