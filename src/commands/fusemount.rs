@@ -47,13 +47,12 @@
 // xattr_permission(), and a filesystem's own write path - each op checking
 // with eperm_if(); sync makes a write durable before we reply.
 //
-// Serving: fuser's event loops, one per cloned /dev/fuse fd. With io_uring
-// each is a kthread - a coroutine on an executor - waiting for a request in
-// ring_poll() on its fd, O_NONBLOCK: a read() that blocked would stall every
-// task on its executor. EPOLLEXCLUSIVE, so a request wakes one loop. They end
-// with the session, not by kthread_should_stop(): stop() is their join.
-// Without rings they're threads of our own, blocking in read(), each brought
-// up once as it starts - so no request has to.
+// Serving: fuser's event loops, one per cloned /dev/fuse fd. Each is a
+// kthread - a coroutine on an executor - waiting for a request in ring_poll()
+// on its fd, O_NONBLOCK: a read() that blocked would stall every task on its
+// executor. So there's no FUSE without io_uring. EPOLLEXCLUSIVE, so a request
+// wakes one loop. They end with the session, not by kthread_should_stop():
+// stop() is their join.
 //
 // Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon finds out
 // when /dev/fuse goes dead - so umount returns while we're still shutting
@@ -99,7 +98,7 @@ use bcachefs_kernel::posix::inode_info::{InodeInfo, InodeRef, Vfs};
 
 use bcachefs_kernel::os::bio::{io_buf, IoBuf};
 use bcachefs_kernel::os::kthread::KthreadRef;
-use bcachefs_kernel::os::sched::{linux_thread_init, ring_poll, ring_supported};
+use bcachefs_kernel::os::sched::{ring_poll, ring_supported};
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use bcachefs_kernel::os::kernel::ktime_get_coarse_real_ts64;
 use bcachefs_kernel::util::alloc::Flags;
@@ -1596,29 +1595,20 @@ fn receive(fd: BorrowedFd<'_>, buf: &mut [u8]) -> std::io::Result<usize> {
     }
 }
 
-fn serve(se: fuser::Session<BcachefsFs>, on_executors: bool) -> std::io::Result<()> {
+fn serve(se: fuser::Session<BcachefsFs>) -> std::io::Result<()> {
     let loops = se.into_event_loops()?;
     let loops: Vec<Loop<'_>> = loops.loops.iter().map(|el| Loop { el, ret: OnceLock::new() }).collect();
 
-    if on_executors {
-        for l in &loops {
-            let flags = rustix::fs::fcntl_getfl(l.el.fd())?;
-            rustix::fs::fcntl_setfl(l.el.fd(), flags | rustix::fs::OFlags::NONBLOCK)?;
-        }
-        let threads = loops.iter().enumerate()
-            .map(|(i, l)| unsafe { KthreadRef::create(format_args!("fuse/{i}"), move || l.run()) })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| std::io::Error::from_raw_os_error(e.get().into()))?;
-        threads.iter().for_each(KthreadRef::wake);
-        threads.into_iter().for_each(KthreadRef::stop);
-    } else {
-        std::thread::scope(|s| loops.iter().enumerate().try_for_each(|(i, l)| {
-            std::thread::Builder::new().name(format!("fuse/{i}")).spawn_scoped(s, move || {
-                linux_thread_init();
-                l.run();
-            }).map(drop)
-        }))?;
+    for l in &loops {
+        let flags = rustix::fs::fcntl_getfl(l.el.fd())?;
+        rustix::fs::fcntl_setfl(l.el.fd(), flags | rustix::fs::OFlags::NONBLOCK)?;
     }
+    let threads = loops.iter().enumerate()
+        .map(|(i, l)| unsafe { KthreadRef::create(format_args!("fuse/{i}"), move || l.run()) })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| std::io::Error::from_raw_os_error(e.get().into()))?;
+    threads.iter().for_each(KthreadRef::wake);
+    threads.into_iter().for_each(KthreadRef::stop);
 
     loops.into_iter().filter_map(|l| l.ret.into_inner()).find(Result::is_err).unwrap_or(Ok(()))
 }
@@ -1640,17 +1630,16 @@ fn fuse_serve(
     // setattr, so write()'s partial-block read-modify-write and
     // fuse_truncate() never race on one inode. (So do direct writes, as long
     // as we don't ask for FOPEN_PARALLEL_DIRECT_WRITES.)
-    let on_executors = ring_supported();
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut config = config.clone();
-    config.n_threads = Some(if on_executors { cpus * LOOPS_PER_CPU } else { cpus.min(16) });
+    config.n_threads = Some(cpus * LOOPS_PER_CPU);
     config.clone_fd = true;
     let config = &config;
 
     let notifier = bcachefs_fs.notifier.clone();
     let serve = |se: fuser::Session<BcachefsFs>| {
         let _ = notifier.set(se.notifier());
-        serve(se, on_executors)
+        serve(se)
     };
 
     let Some(fd) = fd else {
@@ -1816,6 +1805,10 @@ fn open_fs(device: &String, mut bch_opts: OptsGiven, ms_flags: MountFlags)
 }
 
 pub fn cmd_fusemount(cli: Cli) -> anyhow::Result<()> {
+    if !ring_supported() {
+        anyhow::bail!("FUSE mounts need io_uring with IORING_OP_FUTEX_WAIT: Linux 6.7 or later");
+    }
+
     let (bch_opts, mount_options, ms_flags) =
         parse_fuse_mount_options(&cli.device, cli.options.as_deref())?;
 
