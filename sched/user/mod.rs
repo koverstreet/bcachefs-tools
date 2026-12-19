@@ -23,7 +23,7 @@ mod ring;
 
 pub(crate) use waitqueue::{wait, wake};
 pub use executor::set_cpu_online;
-pub use ring::{ring_drain, ring_poll, ring_submit, ring_supported, RingIo};
+pub use ring::{ring_accept, ring_drain, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
 use executor::{Coro, Executor, STACK_SIZE};
 use ring::ring_sleep;
 

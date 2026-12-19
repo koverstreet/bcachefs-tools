@@ -9,9 +9,10 @@
 //! submit_bio(). A thread with no ring sleeps on its task state alone, and a
 //! thread drains its ring before it exits. A thread-local's destructor at
 //! exit can run after the ring's - percpu's slot, on a contended lock - and
-//! sleeps as a thread with no ring. A task waits on an fd there too:
-//! ring_poll(), a POLL_ADD whose completion wakes it - where a read() of the
-//! fd would block its executor, and every task on it.
+//! sleeps as a thread with no ring. A task's syscalls that would wait go there
+//! too - ring_poll(), ring_accept(), ring_recv(), ring_send(): one op, whose
+//! completion wakes it - where the syscall would block its executor, and every
+//! task on it.
 //!
 //! An entry's user_data is a RingIo, embedded in what the IO is for, saying
 //! what its completion calls - outside the ring's borrow, as that may submit
@@ -24,12 +25,12 @@
 use super::{current, schedule, set_current_state, set_current_state_running, task_struct, wake_up_process,
             TASK_UNINTERRUPTIBLE};
 use core::cell::{Cell, RefCell};
-use core::ptr::NonNull;
+use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::AtomicU32;
 use io_uring::{opcode, squeue, types, IoUring, Probe};
 use rustix::event::epoll::EventFlags;
 use rustix::io::Errno;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -159,28 +160,27 @@ pub unsafe fn ring_submit(sqes: &[squeue::Entry]) {
 }
 
 #[repr(C)]
-struct PollWait {
+struct OpWait {
     io:   RingIo,
     task: *mut task_struct,
     res:  Cell<Option<i32>>,
 }
 
-unsafe fn poll_done(io: NonNull<RingIo>, res: i32) {
-    let w = unsafe { io.cast::<PollWait>().as_ref() };
+unsafe fn op_done(io: NonNull<RingIo>, res: i32) {
+    let w = unsafe { io.cast::<OpWait>().as_ref() };
     w.res.set(Some(res));
     unsafe { wake_up_process(w.task) };
 }
 
-pub fn ring_poll(fd: BorrowedFd<'_>, events: EventFlags) -> Result<EventFlags, Errno> {
+/// # Safety
+/// As @op's opcode's: what it points to lives till this returns.
+unsafe fn ring_op(op: squeue::Entry) -> Result<u32, Errno> {
     if !ring_supported() {
         return Err(Errno::OPNOTSUPP);
     }
 
-    let w = PollWait { io: RingIo::new(poll_done), task: current(), res: Cell::new(None) };
-    let poll = opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events.bits())
-        .build()
-        .user_data((&raw const w.io).addr() as u64);
-    unsafe { ring_submit(&[poll]) };
+    let w = OpWait { io: RingIo::new(op_done), task: current(), res: Cell::new(None) };
+    unsafe { ring_submit(&[op.user_data((&raw const w.io).addr() as u64)]) };
 
     loop {
         set_current_state(TASK_UNINTERRUPTIBLE);
@@ -188,11 +188,36 @@ pub fn ring_poll(fd: BorrowedFd<'_>, events: EventFlags) -> Result<EventFlags, E
             set_current_state_running();
             return match res {
                 ..0 => Err(Errno::from_raw_os_error(-res)),
-                _   => Ok(EventFlags::from_bits_retain(res as u32)),
+                _   => Ok(res as u32),
             };
         }
         schedule();
     }
+}
+
+pub fn ring_poll(fd: BorrowedFd<'_>, events: EventFlags) -> Result<EventFlags, Errno> {
+    let poll = opcode::PollAdd::new(types::Fd(fd.as_raw_fd()), events.bits()).build();
+    unsafe { ring_op(poll) }.map(EventFlags::from_bits_retain)
+}
+
+pub fn ring_accept(fd: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
+    let accept = opcode::Accept::new(types::Fd(fd.as_raw_fd()), null_mut(), null_mut())
+        .flags(libc::SOCK_CLOEXEC)
+        .build();
+    unsafe { ring_op(accept) }.map(|fd| unsafe { OwnedFd::from_raw_fd(fd as i32) })
+}
+
+pub fn ring_recv(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<usize, Errno> {
+    let recv = opcode::Recv::new(types::Fd(fd.as_raw_fd()), buf.as_mut_ptr(), buf.len().try_into().unwrap_or(u32::MAX))
+        .build();
+    unsafe { ring_op(recv) }.map(|n| n as usize)
+}
+
+pub fn ring_send(fd: BorrowedFd<'_>, buf: &[u8]) -> Result<usize, Errno> {
+    let send = opcode::Send::new(types::Fd(fd.as_raw_fd()), buf.as_ptr(), buf.len().try_into().unwrap_or(u32::MAX))
+        .flags(libc::MSG_NOSIGNAL)
+        .build();
+    unsafe { ring_op(send) }.map(|n| n as usize)
 }
 
 pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bool {
