@@ -285,7 +285,6 @@ fn transaction_stats_to_text(out: &mut Printbuf, fs: &Fs, idx: usize) {
     let locked = s.lock.lock();
 
     prt!(out, "Max mem used: {}\n", s.lock.max_mem.get());
-    #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
     crate::btree::trans::kmalloc_trace_to_text(&mut out.indent(2), &locked.trans_kmalloc_trace);
 
     let t = &fs.btree.trans;

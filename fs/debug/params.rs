@@ -55,6 +55,10 @@ debug_params! { cfg(all());
     (writeback_throttle_disabled,
      "Disables throttling writeback - on open buckets, the journal "
      "watermark and writeback IO in flight"),
+    (trans_kmalloc_trace,
+     "Record each btree transaction memory allocation's size and stack, "
+     "for the warning when a transaction outgrows its memory and for "
+     "btree_transaction_stats in debugfs"),
 }
 
 /* Parameters that should only be compiled in debug mode: */

@@ -45,3 +45,19 @@ pub fn save_thread(stack: &mut Vec<usize>, thread: &ThreadRef) -> Result<(), All
 pub fn save_current(stack: &mut Vec<usize>, skipnr: u32) -> Result<(), AllocError> {
     save(stack, LiveThread::current(), skipnr)
 }
+
+/// save_current(), into @store - as much as fits, without allocating: how
+/// many frames it holds.
+#[inline(always)]
+pub fn save_current_into(store: &mut [usize], skipnr: u32) -> usize {
+    #[cfg(CONFIG_STACKTRACE)]
+    {
+        let task = LiveThread::current().id().task().as_ptr();
+        unsafe { super::save_tsk(task, store.as_mut_ptr(), store.len(), skipnr) }
+    }
+    #[cfg(not(CONFIG_STACKTRACE))]
+    {
+        let _ = (store, skipnr);
+        0
+    }
+}

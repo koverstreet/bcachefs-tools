@@ -71,7 +71,3 @@ config BCACHEFS_PATH_TRACEPOINTS
 	Enable extra tracepoints for debugging btree_path operations; we don't
 	normally want these enabled because they happen at very high rates.
 
-config BCACHEFS_TRANS_KMALLOC_TRACE
-	bool "Trace btree transactions' memory allocations"
-	depends on BCACHEFS_FS
-

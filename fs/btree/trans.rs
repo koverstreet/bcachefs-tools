@@ -36,7 +36,7 @@ use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, LiveT
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::types::bits_to_longs;
-use crate::util::alloc::{charges_itself, init_at, Alloc, AllocError, Allocator, Global, Vec};
+use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
@@ -60,8 +60,8 @@ pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS: isize = NSEC_PER_MSEC as isize;
 
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct TransKmallocTrace {
-    pub ip: usize,
     pub bytes: usize,
+    pub stack: [usize; 12],
 }
 
 /// The transaction's memory: a vector of u64s, bump-allocated from - what it
@@ -142,8 +142,6 @@ pub struct BtreeTrans<'f> {
 
     /* bump allocator, invalidated on transaction restart */
     pub mem: Cell<TransMem>,
-    #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
-    pub trans_kmalloc_trace: Cell<Vec<TransKmallocTrace>>,
 
     pub nr_sorted: Cell<PathIdx>,
     pub nr_paths: Cell<PathIdx>,
@@ -225,6 +223,14 @@ pub struct BtreeTrans<'f> {
     pub _paths: Opaque<[BtreePath; BTREE_ITER_INITIAL as usize]>,
     pub _sorted: Opaque<[PathIdx; BTREE_ITER_INITIAL as usize + 4]>,
     pub _updates: Opaque<[BtreeInsertEntry; BTREE_ITER_INITIAL as usize]>,
+
+    /*
+     * Kept from one get to the next, and freed as it's retired: the
+     * allocations of the attempt begun at kmalloc_trace_begin_time, which
+     * begin doesn't have to clear.
+     */
+    pub trans_kmalloc_trace: Cell<Vec<TransKmallocTrace>>,
+    pub kmalloc_trace_begin_time: Cell<u64>,
 }
 
 /// A transaction's waiter, placed in it: what waits on a node's lock.
@@ -256,7 +262,6 @@ pub struct BtreeTransBuf {
 /// memory's allocations, and its paths, as text.
 #[derive(MaybeZeroable)]
 pub struct TransStatsLocked {
-    #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
     pub trans_kmalloc_trace: Vec<TransKmallocTrace>,
     pub max_paths_text: Printbuf,
 }
@@ -847,7 +852,11 @@ unsafe impl Send for PooledTrans {}
 
 impl PooledTrans {
     fn free(self) {
-        unsafe { (*self.0.as_ptr()).c.btree.trans.pool.free_raw(self.0.cast()) };
+        unsafe {
+            let t = self.0.as_ref();
+            drop(t.trans_kmalloc_trace.take());
+            t.c.btree.trans.pool.free_raw(self.0.cast());
+        }
     }
 }
 
@@ -888,8 +897,6 @@ impl Drop for TransGuard<'_> {
 
         #[cfg(CONFIG_BCACHEFS_DEBUG)]
         drop(t.last_restarted_trace.take());
-        #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
-        drop(t.trans_kmalloc_trace.take());
         drop(t.hooks.take());
 
         trans_paths_exit(t);
@@ -947,6 +954,9 @@ unsafe impl Allocator for TransAlloc<'_, '_> {
             return Err(AllocError);
         }
         let u64s = layout.size().div_ceil(size_of::<u64>());
+        if crate::debug::params::trans_kmalloc_trace() {
+            self.0.kmalloc_trace_add(u64s);
+        }
         let p = self.0.mem_with(|m| m.alloc(u64s)).ok_or(AllocError)?;
         Ok(NonNull::slice_from_raw_parts(p.cast(), u64s * size_of::<u64>()))
     }
@@ -1018,19 +1028,44 @@ impl BtreeTrans<'_> {
     }
 }
 
-#[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
 #[cold]
 pub(crate) fn kmalloc_trace_to_text(out: &mut Printbuf, trace: &[TransKmallocTrace]) {
-    out.tabstops_reset();
-    out.tabstop_push(60);
-
-    for i in trace {
-        prt_symbol(out, i.ip);
-        prt!(out, "\t{}\n", i.bytes);
+    for e in trace {
+        prt!(out, "{}\n", e.bytes);
+        let mut frames = out.indent(2);
+        for &ip in e.stack.iter().take_while(|&&ip| ip != 0) {
+            prt_symbol(&mut frames, ip);
+            prt!(&mut frames, "\n");
+        }
     }
 }
 
 impl BtreeTrans<'_> {
+    #[cold]
+    #[inline(never)]
+    fn kmalloc_trace_add(&self, u64s: usize) {
+        let mut e = TransKmallocTrace { bytes: u64s * size_of::<u64>(), ..Default::default() };
+        crate::os::stacktrace::save_current_into(&mut e.stack, 1);
+
+        let begin = self.last_begin_time.get();
+        let mut trace = self.trans_kmalloc_trace.take();
+        if self.kmalloc_trace_begin_time.replace(begin) != begin {
+            trace.clear();
+        }
+        let _ = trace.push_gfp(e, flags::NOWAIT | flags::NOWARN);
+        self.trans_kmalloc_trace.set(trace);
+    }
+
+    /// @f on this attempt's traced allocations - none, if it's had none
+    /// traced.
+    fn with_kmalloc_trace<R>(&self, f: impl FnOnce(&[TransKmallocTrace]) -> R) -> R {
+        let trace = self.trans_kmalloc_trace.take();
+        let this_attempt = self.kmalloc_trace_begin_time.get() == self.last_begin_time.get();
+        let ret = f(if this_attempt { &trace } else { &[] });
+        self.trans_kmalloc_trace.set(trace);
+        ret
+    }
+
     /// @alloc in a NORECLAIM scope, and if it fails, again with the transaction
     /// unlocked - and left unlocked: allocate_dropping_locks_norelock().
     pub(crate) fn allocate_dropping_locks_norelock<T>(&self, paths: &mut Paths<'_>, mut alloc: impl FnMut() -> Option<T>)
@@ -1067,14 +1102,14 @@ impl BtreeTrans<'_> {
         let new_bytes = new_top.next_power_of_two();
 
         if crate::warn_on_once!(new_bytes > BTREE_TRANS_MEM_MAX) {
-            #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
-            {
-                let mut msg = c.log().msg();
-                prt!(&mut *msg, "bump allocator exceeded BTREE_TRANS_MEM_MAX ({})\n", BTREE_TRANS_MEM_MAX);
+            let mut msg = c.log().msg();
+            prt!(&mut *msg, "{}: bump allocator exceeded BTREE_TRANS_MEM_MAX ({})\n",
+                 self.fn_name(), BTREE_TRANS_MEM_MAX);
 
-                let trace = self.trans_kmalloc_trace.take();
-                kmalloc_trace_to_text(&mut msg, &trace);
-                self.trans_kmalloc_trace.set(trace);
+            if crate::debug::params::trans_kmalloc_trace() {
+                self.with_kmalloc_trace(|trace| kmalloc_trace_to_text(&mut msg, trace));
+            } else {
+                prt!(&mut *msg, "for its allocations: echo 1 > /sys/module/bcachefs/parameters/trans_kmalloc_trace\n");
             }
         }
 
@@ -1085,16 +1120,13 @@ impl BtreeTrans<'_> {
         let s = &c.btree.trans.stats[self.fn_idx.get() as usize];
         if new_bytes > s.lock.max_mem.get() {
             let mut s = s.lock.lock();
-            #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
-            {
-                let trace = self.trans_kmalloc_trace.take();
+            self.with_kmalloc_trace(|trace| {
                 let v = &mut s.trans_kmalloc_trace;
                 v.clear();
                 let _ = v.reserve(trace.len());
                 let nr = v.capacity().min(trace.len());
                 let _ = v.extend_from_slice(&trace[..nr]);
-                self.trans_kmalloc_trace.set(trace);
-            }
+            });
             s.published().max_mem.set(new_bytes);
         }
 
@@ -1214,13 +1246,6 @@ impl BtreeTrans<'_> {
             self.restart_count_this_trans.set(self.restart_count_this_trans.get() + 1);
         } else {
             self.restart_count_this_trans.set(0);
-        }
-
-        #[cfg(CONFIG_BCACHEFS_TRANS_KMALLOC_TRACE)]
-        {
-            let mut trace = self.trans_kmalloc_trace.take();
-            trace.clear();
-            self.trans_kmalloc_trace.set(trace);
         }
 
         /* restart is hot - skip the resched check: the begin that makes the
