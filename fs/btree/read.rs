@@ -60,7 +60,8 @@ use crate::init::passes::RecoveryPass;
 use crate::init::recovery::btree_lost_data;
 use crate::locking::{six::{SixHold, SixLockType::SIX_LOCK_write}, MemallocFlags};
 use crate::os::bio::{Bio, BioOwner, BioSubmit, BvecMempool};
-use crate::os::kernel::{local_clock, mem_alloc_profiling_enabled, PAGE_SIZE, READ};
+use crate::os::kernel::{mem_alloc_profiling_enabled, PAGE_SIZE, READ};
+use crate::os::time::{Instant, Local};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::os::kernel::{random_u64, random_u64_below};
 use crate::os::module::{Quiesced, ThisModule};
@@ -187,7 +188,7 @@ struct NodeRead<'r> {
     ca:         Option<DevIoRef<DevReadRefKind>>,
     pick:       ExtentPtrDecoded,
     failed:     IoFailures,
-    start_time: u64,
+    start_time: Instant<Local>,
     /* dropped last: that's the wake, after which the filesystem may go */
     node:       ReadInFlightNode,
 }
@@ -225,7 +226,7 @@ impl NodeRead<'_> {
     async fn read(&mut self, err: &mut Printbuf) -> Result<(), BchError> {
         let waiter = waiter::Async::current().await;
         loop {
-            self.start_time = local_clock();
+            self.start_time = Instant::now();
             let ret = match self.attempt(waiter).await {
                 Ok(()) => {
                     let ca = self.ca.as_ref().expect("a read that completed, from a device it had a ref on");
@@ -912,7 +913,7 @@ async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: &'h BackRef<Fs>, node
         ca,
         pick,
         failed: Default::default(),
-        start_time: 0,
+        start_time: Instant::now(),
         node,
     };
 

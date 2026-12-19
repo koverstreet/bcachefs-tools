@@ -37,7 +37,7 @@ use crate::journal::pins::JournalEntryPin;
 use crate::locking::six::SixLockType::{SIX_LOCK_intent, SIX_LOCK_write};
 use crate::locking::six::{SixHold, SixLockInitFlags};
 use crate::locking::LockedBy;
-use crate::os::kernel::local_clock;
+use crate::os::time::Instant;
 use crate::os::module::Quiesced;
 use crate::os::shrinker::{Shrink, Shrinker};
 use crate::os::slab::KmemCache;
@@ -570,7 +570,7 @@ impl FsBtreeKeyCache {
         let start = self.shrink_iter.load(Relaxed);
         let mut pos = start;
 
-        let start_time = local_clock();
+        let start_time = Instant::now();
         let srcu = fs.btree.trans.barrier.read_lock();
         let mut wrapped = false;
 

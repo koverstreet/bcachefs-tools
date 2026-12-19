@@ -51,7 +51,7 @@ use bcachefs_shim as kernel;
 use core::ptr::NonNull;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release}};
-use crate::os::kernel::NSEC_PER_SEC;
+use crate::os::time::{Duration, Instant, Local};
 use crate::data_structures::cuckoo::{Cuckoo, CuckooHasher, CuckooItem, CuckooMultimap, Entry,
     Faults, Registration};
 use crate::debug::tests::TestRet;
@@ -59,7 +59,7 @@ use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
-use crate::os::kernel::{cond_resched, local_clock, num_online_cpus, random_u64, random_u64_below};
+use crate::os::kernel::{cond_resched, num_online_cpus, random_u64, random_u64_below};
 use crate::prt;
 use crate::util::alloc::Vec;
 use crate::util::par::{self, Backend};
@@ -395,7 +395,8 @@ impl Rendezvous {
 /// With every writer stopped: the table checked, its count against theirs,
 /// and now and then cleared, bracketing every key. Whether to stop.
 fn writers_met<I: TestItem, S: CuckooHasher, const W: usize>(
-    t: &Cuckoo<I, S, W>, items: &[AtomicU64; WRITERS], keys: &[KeyState], fails: &Failures, end: u64,
+    t: &Cuckoo<I, S, W>, items: &[AtomicU64; WRITERS], keys: &[KeyState], fails: &Failures,
+    end: Instant<Local>,
 ) -> bool {
     let nr: u64 = items.iter().map(|n| n.load(Relaxed)).sum();
     match t.check() {
@@ -414,7 +415,7 @@ fn writers_met<I: TestItem, S: CuckooHasher, const W: usize>(
             st.seq.fetch_add(1, Release);
         });
     }
-    fails.get() != 0 || local_clock() >= end
+    fails.get() != 0 || Instant::now() >= end
 }
 
 /// One round: a fresh table with @faults, WRITERS writers and the rest of the
@@ -444,8 +445,8 @@ fn round<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str, 
 
     let writers_left = AtomicU32::new(WRITERS as u32);
     let (checked, raced, ops) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let start = local_clock();
-    let end = start + secs * NSEC_PER_SEC;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(secs);
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         for i in 0..readers {
@@ -511,7 +512,7 @@ fn round<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str, 
         }
         Ok(())
     });
-    let ms = (local_clock() - start) / 1_000_000;
+    let ms = start.elapsed().as_millis();
 
     if let Some(f) = fails.lock().take() {
         panic!("cuckoo torture, {table}, round {name}: {} failures, the first a {} of {:#x} at seq {}: \
@@ -552,7 +553,8 @@ const SHARED: usize = 1024;
 /// insert_new() of it got in, and none in twice - then every key out again,
 /// by clear() or one by one. Whether to stop.
 fn shared_met<I: TestItem, S: CuckooHasher, const W: usize>(
-    t: &Cuckoo<I, S, W>, keys: &[u64], wins: &[AtomicU32], fails: &Failures, pass: u64, end: u64,
+    t: &Cuckoo<I, S, W>, keys: &[u64], wins: &[AtomicU32], fails: &Failures, pass: u64,
+    end: Instant<Local>,
 ) -> bool {
     let mut present = 0;
     for (i, &k) in keys.iter().enumerate() {
@@ -576,7 +578,7 @@ fn shared_met<I: TestItem, S: CuckooHasher, const W: usize>(
     } else {
         keys.iter().for_each(|k| { t.remove(k); });
     }
-    fails.get() != 0 || local_clock() >= end
+    fails.get() != 0 || Instant::now() >= end
 }
 
 /// A shared round: every writer insert_new()s every one of SHARED keys, all
@@ -605,8 +607,8 @@ fn shared<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str,
     let readers = num_online_cpus().saturating_sub(WRITERS as u32).clamp(2, 30);
     let writers_left = AtomicU32::new(WRITERS as u32);
     let (passes, checked) = (AtomicU64::new(0), AtomicU64::new(0));
-    let start = local_clock();
-    let end = start + secs * NSEC_PER_SEC;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(secs);
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         // Within a pass - between two meets - a key found is found as the same
@@ -677,7 +679,7 @@ fn shared<I: TestItem, S: CuckooHasher, const W: usize>(table: &str, name: &str,
         }
         Ok(())
     });
-    let ms = (local_clock() - start) / 1_000_000;
+    let ms = start.elapsed().as_millis();
 
     if let Some(f) = fails.lock().take() {
         panic!("cuckoo torture, {table}, shared round {name}: {} failures, the first a {} of {:#x} in pass {}: \
@@ -724,7 +726,7 @@ fn multimap(secs: u64) -> TestRet {
     pin_init::stack_pin_init!(let fails: Failures = new_lock!(None, pin_init::Zeroable::zeroed()));
     let fails: &Failures = &fails;
     let ops = &AtomicU64::new(0);
-    let end = local_clock() + secs * NSEC_PER_SEC;
+    let end = Instant::<Local>::now() + Duration::from_secs(secs);
 
     let ret = par::scope::<BchError, _>(Backend::Kthreads, &TASKS, |s| {
         for w in 0..WRITERS as u32 {
@@ -733,7 +735,7 @@ fn multimap(secs: u64) -> TestRet {
                 let mut rng = random_u64() | 1;
                 let mut nr = 0u64;
 
-                while local_clock() < end && fails.get() == 0 {
+                while Instant::now() < end && fails.get() == 0 {
                     let r = xorshift(&mut rng);
                     let k = r % MULTIMAP_KEYS;
                     let n = &mut have[k as usize];
@@ -804,9 +806,9 @@ fn pick(keys: &[u64], rng: &mut u64) -> u64 {
 fn bench_lookups<S: CuckooHasher, const W: usize>(t: &Cuckoo<u64, S, W>, keys: &[u64], nr: u64, rng: &mut u64)
     -> (u64, u64)
 {
-    let start = local_clock();
+    let start = Instant::<Local>::now();
     let found = (0..nr).filter(|_| t.get(&pick(keys, rng)).is_some()).count() as u64;
-    (local_clock() - start, core::hint::black_box(found))
+    (start.elapsed().as_nanos(), core::hint::black_box(found))
 }
 
 /// @threads readers looking up @keys at random - and, with @churn, a writer
@@ -819,9 +821,9 @@ fn bench_threads<S: CuckooHasher, const W: usize>(
 ) -> Result<(u64, u64), BchError> {
     let (lookups, writes) = (AtomicU64::new(0), AtomicU64::new(0));
     // Time for every thread to have started
-    let start = local_clock() + 100 * 1_000_000;
-    let end = start + ms * 1_000_000;
-    let wait_start = || while local_clock() < start {
+    let start = Instant::<Local>::now() + Duration::from_millis(100);
+    let end = start + Duration::from_millis(ms);
+    let wait_start = || while Instant::now() < start {
         core::hint::spin_loop();
     };
 
@@ -832,7 +834,7 @@ fn bench_threads<S: CuckooHasher, const W: usize>(
                 let mut rng = random_u64() | 1;
                 let (mut n, mut found) = (0u64, 0u64);
                 wait_start();
-                while local_clock() < end {
+                while Instant::now() < end {
                     for _ in 0..256 {
                         found += t.get(&pick(keys, &mut rng)).is_some() as u64;
                     }
@@ -849,7 +851,7 @@ fn bench_threads<S: CuckooHasher, const W: usize>(
                 let mut rng = random_u64() | 1;
                 let mut n = 0u64;
                 wait_start();
-                while local_clock() < end {
+                while Instant::now() < end {
                     let k = pick(members, &mut rng);
                     t.remove(&k);
                     t.insert(k)?;
@@ -882,11 +884,11 @@ fn bench<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
         let t = Cuckoo::<u64, S, W>::default();
         let t = &t;
 
-        let start = local_clock();
+        let start = Instant::<Local>::now();
         for &k in keys.iter() {
             t.insert(k)?;
         }
-        let insert_ns = (local_clock() - start) / n as u64;
+        let insert_ns = start.elapsed().as_nanos() / n as u64;
 
         let (hit_ns, found) = bench_lookups(t, &keys, lookups, &mut rng);
         assert_eq!(found, lookups, "cuckoo bench: a member not found");
@@ -909,11 +911,11 @@ fn bench<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
         prt!(&mut msg, "; {readers} readers + churning writer: hits {hits} M/s, misses {misses} M/s, writer {} ops/s",
              HumanReadable(w));
 
-        let start = local_clock();
+        let start = Instant::<Local>::now();
         for &k in keys.iter() {
             t.remove(&k);
         }
-        prt!(&mut msg, "; remove {} ns\n", (local_clock() - start) / n as u64);
+        prt!(&mut msg, "; remove {} ns\n", start.elapsed().as_nanos() / n as u64);
         kernel::pr_info!("{}", msg.as_str());
     }
     Ok(())

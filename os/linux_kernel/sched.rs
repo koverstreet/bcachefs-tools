@@ -53,13 +53,6 @@ pub fn io_schedule_timeout(timeout: crate::util::ffi::c_long) -> crate::util::ff
     unsafe { c::io_schedule_timeout(timeout as _) as _ }
 }
 
-/// sched_clock(), in nanoseconds.
-#[cfg(CONFIG_SMP)]
-#[inline(always)]
-pub fn sched_clock() -> u64 {
-    unsafe { c::sched_clock() }
-}
-
 /* TIF_NEED_RESCHED in current's thread_info, the head of its task_struct */
 #[inline(always)]
 pub fn need_resched() -> bool {

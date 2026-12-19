@@ -144,11 +144,6 @@ pub fn sort_nonatomic<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> core::cmp::
     })
 }
 
-/// time_after(), of u64 times - local_clock()'s: time_after64().
-pub fn time_after64(a: u64, b: u64) -> bool {
-    (b.wrapping_sub(a) as i64) < 0
-}
-
 /// A byte position as the kernel takes it: a loff_t, past whose top - LLONG_MAX
 /// - there's nothing, so u64::MAX is "to the end".
 pub fn loff(pos: u64) -> c::loff_t {

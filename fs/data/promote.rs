@@ -30,7 +30,7 @@ use crate::data::update_task::{self, AwaitingRead, Body, UpdateBody};
 use crate::debug::trace::events;
 use crate::fs::{Fs, WriteRef};
 use crate::prt;
-use crate::os::{kernel::{current_id, local_clock, num_online_cpus}, workqueue::Queue};
+use crate::os::{kernel::{current_id, num_online_cpus}, time::{Instant, Local}, workqueue::Queue};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::in_place;
 use crate::data::reflink_format::ReflinkV;
@@ -90,7 +90,7 @@ impl Drop for InFlight {
 
 /// The body, started when the read's done: the write.
 #[in_place(PromoteFut)]
-pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: u64) {
+pub(crate) async fn run<'h>(mut u: Body<'h>, read: ReadDone, start_time: Instant<Local>) {
     let w = u.side.fs_ref();
     let fs: &Fs = &w;
 
@@ -134,7 +134,7 @@ fn should_promote(fs: &Fs, k: BkeySC<'_>, opts: &IoOpts) -> Result<(), BchError>
 /// A promote's body, once its read's done: run(), of what it read, from when
 /// it began.
 pub(crate) struct PromoteBody {
-    start_time: u64,
+    start_time: Instant<Local>,
 }
 
 impl UpdateBody<InFlight, ReadDone> for PromoteBody {
@@ -185,7 +185,7 @@ fn promote_new<'r>(t: &TransAttempt<'_>, fs: &'r Fs, btree: Btree, k: BkeySC<'_>
     }
 
     let in_flight = InFlight::tryget(fs)?;
-    let start_time = local_clock();
+    let start_time = Instant::now();
 
     let task = update_task::spawn_held(t, in_flight, Errcode::nopromote_enomem)?;
     // On error - such as nocow_lock_blocked, ENOSPC_disk_reservation - the

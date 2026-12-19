@@ -26,7 +26,7 @@ use crate::fs::Fs;
 use crate::locking::six::{six_trylock_ip, SixHold, SixLock, SixLockType};
 use crate::locking::{Alone, Guard, Locked, LockedBy, Publish};
 #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-use crate::os::kernel::local_clock;
+use crate::os::time::{Instant, Local};
 use crate::prt;
 use crate::types::bits_to_longs;
 use crate::util::alloc::{kfree_rcu_mightsleep, kvzalloc_nofail};
@@ -137,7 +137,7 @@ pub struct BtreePathLevel<T: PathNode = BtreeBkeyCachedCommon> {
     #[unpublished] pub iter: KeyIter,
     #[unpublished] pub lock_seq: u32,
     #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-    #[unpublished] pub lock_taken_time: u64,
+    #[unpublished] pub lock_taken_time: Instant<Local>,
 }
 copy!([T: PathNode] BtreePathLevel<T>);
 
@@ -2069,7 +2069,7 @@ impl<T: PathNode> BtreePath<T> {
     pub fn lock_taken(&mut self, level: Level) {
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         {
-            self.l[level].lock_taken_time = local_clock();
+            self.l[level].lock_taken_time = Instant::now();
         }
         #[cfg(not(CONFIG_BCACHEFS_LOCK_TIME_STATS))]
         let _ = level;

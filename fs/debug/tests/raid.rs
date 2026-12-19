@@ -11,7 +11,7 @@ use bcachefs_shim as kernel;
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::tests::TestRet;
 use crate::os::bio::{io_buf, IoBuf};
-use crate::os::kernel::local_clock;
+use crate::os::time::{Instant, Local};
 use crate::prt;
 use crate::util::alloc::Flags;
 use crate::util::raid::{fold, recover};
@@ -27,9 +27,9 @@ const SHAPES: &[(usize, usize)] = &[(4, 1), (4, 2), (4, 3), (8, 1), (8, 2), (8, 
 /// calls to take a tenth of a second
 fn time(mut f: impl FnMut()) -> u64 {
     let run = |n: u64, f: &mut dyn FnMut()| {
-        let start = local_clock();
+        let start = Instant::<Local>::now();
         (0..n).for_each(|_| f());
-        local_clock() - start
+        start.elapsed().as_nanos()
     };
     let mut n = 1;
     while run(n, &mut f) < 100_000_000 {

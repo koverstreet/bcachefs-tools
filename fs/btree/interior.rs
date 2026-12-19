@@ -33,7 +33,7 @@ use crate::journal::{entries::{EntryWriter, NoRoom}, journal::JournalFlag, pins:
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
     SharedGuard};
-use crate::os::{kernel::local_clock, workqueue::{OnQueue, Own, ReffedWork, Workqueue, WqFlags}};
+use crate::os::{time::{Instant, Local}, workqueue::{OnQueue, Own, ReffedWork, Workqueue, WqFlags}};
 use crate::types::Le64;
 use crate::util::alloc::{Box, Vec};
 use crate::util::atomic::try_update;
@@ -349,7 +349,7 @@ pub(super) type ParentKeys = Keylist<{ BKEY_BTREE_PTR_U64s_MAX * 3 }>;
  */
 pub struct BtreeUpdate {
     fs:           BackRef<Fs>,
-    start_time:   u64,
+    start_time:   Instant<Local>,
     ip_started:   usize,
     flags:        CommitOpts,
     btree:        Btree,
@@ -654,7 +654,7 @@ impl<'t> InteriorUpdate<'t> {
 
         let trans = t.trans();
         let fs = trans.fs();
-        let start_time = local_clock();
+        let start_time = Instant::now();
 
         trans.verify_paths(paths);
         assert!(paths[path].should_be_locked(), "an interior update on a path that isn't locked");

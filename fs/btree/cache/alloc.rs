@@ -25,7 +25,8 @@ use crate::format::{Btree, Level};
 use crate::fs::Fs;
 use crate::locking::six::SixHold;
 use crate::locking::six::SixLockType::{self, SIX_LOCK_intent, SIX_LOCK_read, SIX_LOCK_write};
-use crate::os::kernel::{cond_resched, local_clock, mem_available_bytes, totalram_bytes, unlikely};
+use crate::os::kernel::{cond_resched, mem_available_bytes, totalram_bytes, unlikely};
+use crate::os::time::Instant;
 use crate::prt;
 use crate::util::{alloc::{flags, Flags}, time_stats::TimeStat};
 
@@ -246,7 +247,7 @@ impl BtreeTrans<'_> {
     {
         let fs = self.fs();
         let bc = &fs.btree.cache;
-        let start_time = local_clock();
+        let start_time = Instant::now();
 
         let (mut n, new_bufs) = 'got_mem: {
             if let Some(n) = fs.btree_node_grab(|l| &mut l.freeable, pcpu_read_locks) {
@@ -269,7 +270,7 @@ impl BtreeTrans<'_> {
 
             'err: {
                 let mut bufs = NodeBufs::new(fs);
-                let buf_start = local_clock();
+                let buf_start = Instant::now();
                 let got = bufs.alloc(fs, flags::NOWAIT, true).is_ok() || {
                     self.unlock_keep_cannibalize(paths, crate::ret_ip!());
                     bufs.alloc(fs, flags::NOWARN, true).is_ok()

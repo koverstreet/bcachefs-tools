@@ -744,7 +744,8 @@ use crate::os::bio::{BioRange, BioVecs, BvecMempool, MappedBuf, Pages};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
-use crate::os::kernel::{local_clock, unlikely, WRITE};
+use crate::os::kernel::{unlikely, WRITE};
+use crate::os::time::{Instant, Local};
 use crate::util::gather::{kept_size, Gather};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
@@ -1071,7 +1072,7 @@ pub(crate) fn write_op_error(fs: &Fs, op: &WriteArgs, update: Option<&DataUpdate
     prt!(&mut *m, "{msg}");
 }
 
-fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, written: &mut Written) {
+fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: Instant<Local>, written: &mut Written) {
     if written.ret.is_ok() {
         written.ret = fs.journal.error();
     }
@@ -1085,7 +1086,7 @@ fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: u64, writt
 /// attached - the commit had nothing to commit, or the update failed first -
 /// is done already.
 #[args_stored_once]
-async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: u64,
+async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: Instant<Local>,
                     written: &mut Written, flush: Option<Pin<&mut FlushWait>>) {
     if let Some(f) = flush {
         f.completion().resume_on(Resume::queue(index_update_wq(fs, op))).await;
@@ -1629,7 +1630,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
     assert!(op.write_point.v != 0, "a write with no write point");
     assert!(op.pos != crate::POS_MAX, "a write at POS_MAX");
 
-    let start_time = local_clock();
+    let start_time = Instant::now();
 
     // a write that never starts puts its reservation
     let fail = |res: &DiskReservation<WriteRef>, e: Errcode| {

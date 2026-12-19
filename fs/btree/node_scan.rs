@@ -22,7 +22,7 @@ use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
 use crate::locking::{Locked, Mutex};
 use crate::os::bio::{Bio, BioBox, BioOwner};
-use crate::os::kernel::{cond_resched, local_clock, sort_nonatomic, PAGE_SIZE};
+use crate::os::kernel::{cond_resched, sort_nonatomic, PAGE_SIZE};
 use crate::os::time::{Coarse, Duration, Instant};
 use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{Le16, Le64};
@@ -203,7 +203,7 @@ impl<'f> DevScan<'f> {
 
         bio.reset(c::req_op_REQ_OP_READ);
 
-        let submit_time = local_clock();
+        let submit_time = Instant::now();
         // remapped each read: read_done swaps the node's buffer
         let ret = buf.with_bytes(bytes, |b| bio.remap_read(b)
             .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset));

@@ -39,7 +39,7 @@ use crate::journal::reclaim::JournalSpaceFrom::journal_space_discarded;
 use crate::journal::validate::jset_validate;
 use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
 use crate::os::bio::{BioHead, BioRange, MappedPages};
-use crate::os::kernel::{ktime_get_real_seconds, local_clock, unlikely, WRITE};
+use crate::os::kernel::{ktime_get_real_seconds, unlikely, WRITE};
 use crate::os::time::{Duration, Instant};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
@@ -1309,7 +1309,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
     let fs: &'static Fs = j.fs();
     let wq: &'static Queue = &j.wq;
 
-    j.write_start_time.set(local_clock());
+    j.write_start_time.set(Instant::now());
 
     /*
      * The entry's buffer, ours - but the write buffer reads its body

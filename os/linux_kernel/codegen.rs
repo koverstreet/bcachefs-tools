@@ -124,7 +124,7 @@ const UNBLOCKLISTED: &[&str] = &[
     // os/linux_kernel/kernel.rs, kthread.rs, workqueue.rs and sched.rs: exports and
     // static inlines, the shim's functions in userspace
     "linux/alloc_tag.h",		// mem_alloc_profiling_enabled()
-    "linux/sched/clock.h",		// local_clock(), sched_clock()
+    "linux/sched/clock.h",		// local_clock()
     "linux/delay.h",			// msleep()
     "linux/timekeeping.h",		// ktime_get_ns()
     "linux/random.h",			// get_random_u64()
@@ -225,7 +225,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "srcu_read_lock", "srcu_read_unlock", "synchronize_srcu_expedited",
     // os/linux_kernel/kernel.rs, kthread.rs, workqueue.rs and sched.rs
     "mem_alloc_profiling_enabled", "local_clock", "msleep", "ktime_get_ns", "get_random_u64", "rust_in_interrupt",
-    "queue_work", "queue_delayed_work", "kthread_stop", "sched_clock", "cpumask_local_spread",
+    "queue_work", "queue_delayed_work", "kthread_stop", "cpumask_local_spread",
     // vfs/vfs_inode.rs, for the inode cache: static inlines
     "inode_fake_hash", "inode_sb_list_add",
     // vfs/vfs_inode.rs, a new inode's: a static inline, and the exports

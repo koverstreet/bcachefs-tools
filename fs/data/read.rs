@@ -104,7 +104,8 @@ use pin_init::{pin_data, pin_init, pinned_drop, stack_pin_init, PinInit};
 use crate::os::bio::{pages, Bio, BioBox, BioFuture, BioInPlace, BioLend, Cloned, BioOwns, BioRange, BioSubmit,
                        BlkStatus, BvecMempool, Data, HasBio, Lent, Pages, Typed};
 use crate::util::gather::{Gather, Scope};
-use crate::os::kernel::{local_clock, READ};
+use crate::os::kernel::READ;
+use crate::os::time::{Instant, Local};
 use crate::util::alloc::{flags, init_map_err, init_with, AllocGfp, Flags, Box, Global};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
@@ -113,7 +114,7 @@ use crate::util::rcu::{read_lock, Detach, DropAnytime, DropAtomic, RcuHead, RcuM
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
 use crate::util::task::{exclusive_size, requeue, waiter, MakeTask, Outlined, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
 use crate::os::workqueue::Queue;
-use crate::util::{Nsecs, Printbuf, ToText};
+use crate::util::{Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use core::ops::ControlFlow;
 use core::pin::Pin;
@@ -178,7 +179,7 @@ impl ReadErrReport {
 /// it, while one of them may have the bio.
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct RbioHdr {
-    pub start_time: u64,
+    pub start_time: Instant<Local>,
 
     pub saw_error: AtomicBool,
     pub self_healing: AtomicBool,
@@ -262,9 +263,7 @@ impl RbioHdr {
     /// Only called on a top level bch_read_bio to complete an entire read
     /// request, not a split.
     fn done(&self, fs: &Fs) {
-        if self.start_time != 0 {
-            fs.time(TimeStat::data_read).update(self.start_time);
-        }
+        fs.time(TimeStat::data_read).update(self.start_time);
     }
 }
 
@@ -276,7 +275,7 @@ impl<B: BioOwns> Rbio<B> {
         E: 'a,
         BchError: From<E>,
     {
-        Self::with(local_clock(), read_for, 0, opts, None, init_map_err(bio, BchError::from))
+        Self::with(Instant::now(), read_for, 0, opts, None, init_map_err(bio, BchError::from))
     }
 }
 
@@ -309,10 +308,10 @@ impl<B: BioOwns> Rbio<B> {
     where
         B: 'a,
     {
-        Self::with(local_clock(), ReadFor::BCH_READ_FOR_read, subvol, opts, err_report, bio)
+        Self::with(Instant::now(), ReadFor::BCH_READ_FOR_read, subvol, opts, err_report, bio)
     }
 
-    fn with(start_time: u64, read_for: ReadFor, subvol: u32, opts: IoOpts,
+    fn with(start_time: Instant<Local>, read_for: ReadFor, subvol: u32, opts: IoOpts,
             err_report: Option<ReadErrRef>, bio: impl PinInit<Bio<B>, BchError>)
         -> impl PinInit<Self, BchError>
     {
@@ -344,9 +343,7 @@ impl Rbio {
             out.tabstop_push(20);
         }
         let mut out = out.indent(2);
-        let now = local_clock();
-
-        prt!(out, "start_time:\t{}\n", Nsecs(now.saturating_sub(self.start_time)));
+        prt!(out, "start_time:\t{}\n", self.start_time.elapsed());
 
         match self.ret() {
             Ok(()) => write!(out, "ret:\t0\n"),
@@ -1606,13 +1603,15 @@ async fn retry_owned<'a>(fs: &'a Fs, read: &'a Rbio, mut s: RetryState<'a>, at: 
     ReadDone { ret, pick: f.read, ptrs_io_error, poisoned: f.poisoned }
 }
 
-fn device_read_start(f: &mut Fragment<'_, '_>) -> Result<u64, BchError> {
+fn device_read_start(f: &mut Fragment<'_, '_>) -> Result<Instant<Local>, BchError> {
     let Some(ca) = f.ca.as_deref() else { return Err(f.fs.err(err::data_read_retry_device_offline)) };
     ca.io_done_add(READ, DataType::user, (f.bio().range().len() >> 9).into());
-    Ok(local_clock())
+    Ok(Instant::now())
 }
 
-fn device_read_done(f: &Fragment<'_, '_>, submit_time: u64, status: Result<(), BlkStatus>) -> Result<(), BchError> {
+fn device_read_done(f: &Fragment<'_, '_>, submit_time: Instant<Local>, status: Result<(), BlkStatus>)
+    -> Result<(), BchError>
+{
     if let Some(ca) = f.ca.as_deref() {
         ca.account_io_completion(MemberErrorType::read, submit_time, status.is_ok());
     }
@@ -1696,7 +1695,7 @@ fn fragment_read_done(f: &mut Fragment<'_, '_>) -> Result<(), BchError> {
     }
 
     if let Some(ca) = ca {
-        ca.account_io_completion(MemberErrorType::checksum, 0, csum_good);
+        ca.account_io_result(MemberErrorType::checksum, csum_good);
     }
 
     // XXX

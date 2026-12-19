@@ -141,8 +141,8 @@ use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, Jo
     JournalWrite, JournalWriteRef, JsetBuf, JsetExtent, WriteAlloc};
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
     Mutex, MutexNoio, PercpuRwSem, SpinLockIrq};
-use crate::os::kernel::{local_clock, unlikely, WRITE};
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::kernel::{unlikely, WRITE};
+use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::os::kthread::Daemon;
 use crate::os::workqueue::{DelayedWork, OnQueue, Own, ReffedWork, Workqueue, WqFlags};
 use crate::types::CacheAligned;
@@ -628,7 +628,7 @@ nest! {
         /* Woken as a pin's flush ends: journal/reclaim.rs */
         pub pin_flush_wait: EventCount,
 
-        pub write_start_time: Volatile<u64>,
+        pub write_start_time: Volatile<Instant<Local>>,
 
         #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
         #[pin]
@@ -2031,7 +2031,7 @@ impl Journal {
 
     pub fn flush_seq(&self, seq: u64) -> Result<(), BchError> {
         let fs = self.fs();
-        let start_time = local_clock();
+        let start_time = Instant::now();
 
         // the write we wait on may run here, lent with the flush: its done function too
         //

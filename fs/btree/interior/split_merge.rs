@@ -30,7 +30,8 @@ use crate::format::{BtreeNodeFirstEntry, BTREE_MAX_DEPTH, Bkey, BkeyFormat, Bpos
 use crate::fs::Fs;
 use crate::init::{error::{count_fsck_err, BkeyValidate}, progress::Progress};
 use crate::locking::MemallocFlags;
-use crate::os::kernel::{dump_stack, local_clock};
+use crate::os::kernel::dump_stack;
+use crate::os::time::Instant;
 use crate::sb::errors::SbErrorId;
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::time_stats::TimeStat;
@@ -1196,7 +1197,7 @@ pub(crate) fn merge(t: &TransAttempt<'_>, paths: &mut Paths<'_>, path: PathIdx, 
                     commit: CommitOpts, merge_count: Option<&mut u64>) -> Result<(), BchError> {
     let trans = t.trans();
     let fs = trans.fs();
-    let start_time = local_clock();
+    let start_time = Instant::now();
     let mut srcs = ArrayVec::new();
 
     let ret = merge_in(t, paths, path, level, commit, &mut srcs);

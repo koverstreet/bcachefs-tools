@@ -47,7 +47,8 @@ use crate::util::refcount::TryRefcount;
 use crate::util::task::{exclusive_size, CallerQueue, Exclusive, Resume, Spawn, TaskSlot};
 use crate::util::alloc::flags;
 use core::cell::Cell;
-use crate::os::kernel::{local_clock, unlikely};
+use crate::os::kernel::unlikely;
+use crate::os::time::Instant;
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::os::workqueue::Queue;
@@ -294,7 +295,7 @@ fn throttle_writes(fs: &Fs, sync: Option<&CallerQueue>) {
             break;
         };
 
-        let start = local_clock();
+        let start = Instant::now();
         match sync.filter(|q| q.leases() != 0) {
             Some(q) => sync_run_one(q),
             None    => { let Ok(()) = events.wait(seen, Sleep::UNINTERRUPTIBLE); }

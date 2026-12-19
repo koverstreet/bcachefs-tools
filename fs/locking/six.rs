@@ -14,7 +14,8 @@ use crate::debug::params::six_optimistic_spin_disabled;
 use crate::locking::cycle::SixWaiterPlace;
 use crate::locking::{AsLocked, ExclusiveGuard, LockdepMap, Locked, RawLockBase, RawSixLock,
     RawSpinLock, SharedGuard, SixIntent, SixRead, SixWriteIntent};
-use crate::os::kernel::{time_after64, AtomicThreadId, LiveThread, ThreadId};
+use crate::os::kernel::{AtomicThreadId, LiveThread, ThreadId};
+use crate::os::time::{Instant, Local};
 use crate::os::lockdep::{debug_check_no_locks_freed, trace_contention_begin, trace_contention_end,
     LockClass};
 use crate::os::percpu::{CpuGuard, PerCpu, SIX_PERCPU_READERS};
@@ -48,7 +49,7 @@ pub trait SixPlace: Sized {
 #[repr(C)]
 #[derive(MaybeZeroable)]
 pub struct SixLockWaiter {
-    pub start_time: Volatile<u64>,
+    pub start_time: Volatile<Instant<Local>>,
     pub thread: AtomicThreadId,
     /* the lock it's waiting on, while it is */
     pub(super) lock: AtomicPtr<SixLock>,
@@ -476,7 +477,7 @@ impl WaitListLocked<'_> {
          * bch2_check_for_deadlock.
          */
         let slot = &list[i];
-        slot.start_time.set((wait.start_time.get() << SIX_LOCK_WANT_BITS) |
+        slot.start_time.set((wait.start_time.get().ticks() << SIX_LOCK_WANT_BITS) |
                             (wait.lock_want.get() as u64 & SIX_LOCK_WANT_MASK as u64));
         wait.slot_idx.set(i as u16);
         slot.w.store(ptr::from_ref(wait).cast_mut(), Release);
@@ -561,7 +562,7 @@ fn __six_lock_wakeup(mut wl: WaitListLocked<'_>, mut lock_type: SixLockType) {
                     }
                     n_matches += 1;
                     let start_time = slot.start_time.get();
-                    if oldest.is_none_or(|(_, oldest)| time_after64(oldest, start_time)) {
+                    if oldest.is_none_or(|(_, oldest)| oldest > start_time) {
                         oldest = Some((i, start_time));
                     }
                 }
@@ -704,7 +705,7 @@ fn six_optimistic_spin(lock: &SixLock, wait: &SixLockWaiter, ty: SixLockType) ->
     }
 
     let _g = CpuGuard::new();
-    let end_time = sched::sched_clock() + 10 * 1000;
+    let end_time = Instant::<Local>::now() + crate::os::time::Duration::from_micros(10);
     let mut loop_: u32 = 0;
 
     while !sched::need_resched() && six_owner_running(lock) {
@@ -718,7 +719,7 @@ fn six_optimistic_spin(lock: &SixLock, wait: &SixLockWaiter, ty: SixLockType) ->
         }
 
         loop_ = loop_.wrapping_add(1);
-        if loop_ & 0xf == 0 && time_after64(sched::sched_clock(), end_time) {
+        if loop_ & 0xf == 0 && Instant::now() > end_time {
             six_set_bitmask(lock, SIX_LOCK_NOSPIN);
             break;
         }

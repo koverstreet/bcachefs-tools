@@ -20,7 +20,6 @@ use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
 use crate::c::{self, rcu_head};
-use crate::os::kernel::NSEC_PER_MSEC;
 use crate::data_structures::ref_cell::RefCell;
 use bitvec::slice::BitSlice;
 use crate::debug::trace::events;
@@ -32,10 +31,10 @@ use crate::journal::validate::journal_entry_to_text;
 use crate::locking::seqmutex::Seqmutex;
 use crate::locking::six::SixLockWaiter;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::os::kernel::{cond_resched, local_clock, prefetch, time_after64, LiveThread, SetOnce};
+use crate::os::kernel::{cond_resched, prefetch, LiveThread, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
-use crate::os::time::{Coarse, Instant};
+use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::types::bits_to_longs;
 use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allocator, Global, Vec};
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -57,7 +56,7 @@ use pin_init::pin_data;
 
 pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
 
-pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS: isize = NSEC_PER_MSEC as isize;
+pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME: Duration<Local> = Duration::from_millis(1);
 
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct TransKmallocTrace {
@@ -168,8 +167,8 @@ pub struct BtreeTrans<'f> {
      */
     pub commit_count: Cell<u32>,
 
-    pub last_begin_time: Cell<u64>,
-    pub locked_since: Cell<u64>,
+    pub last_begin_time: Cell<Instant<Local>>,
+    pub locked_since: Cell<Instant<Local>>,
     pub last_begin_ip: Cell<usize>,
     pub last_restarted_ip: Cell<usize>,
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -238,7 +237,7 @@ pub struct BtreeTrans<'f> {
      * begin doesn't have to clear.
      */
     pub trans_kmalloc_trace: Cell<Vec<TransKmallocTrace>>,
-    pub kmalloc_trace_begin_time: Cell<u64>,
+    pub kmalloc_trace_begin_time: Cell<Instant<Local>>,
 }
 
 /// A transaction's waiter, placed in it: what waits on a node's lock.
@@ -809,7 +808,7 @@ impl<'f> TransGuard<'f> {
         t.srcu_lock();
         t.mark_locked(false);
 
-        let now = local_clock();
+        let now = Instant::now();
         t.locking_wait.start_time.set(now);
         t.last_begin_time.set(now);
 
@@ -1233,10 +1232,10 @@ impl BtreeTrans<'_> {
             }
         }
 
-        let now = local_clock();
+        let now = Instant::now();
 
         if !cfg!(CONFIG_BCACHEFS_NO_LATENCY_ACCT) &&
-           time_after64(now, self.last_begin_time.get() + 10) {
+           now > self.last_begin_time.get() + Duration::from_nanos(10) {
             c.btree.trans.duration.get(self.fn_idx.get() as usize).update_at(self.last_begin_time.get(), now);
         }
 
@@ -1260,7 +1259,7 @@ impl BtreeTrans<'_> {
          * attempt traverses every path again */
         if self.restarted().is_none() &&
            (sched::need_resched() ||
-            time_after64(now, self.locked_since.get() + BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS as u64)) {
+            now > self.locked_since.get() + BTREE_TRANS_MAX_LOCK_HOLD_TIME) {
             self.unlock_from(paths, ret_ip);
             cond_resched();
         }

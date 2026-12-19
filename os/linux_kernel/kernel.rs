@@ -132,12 +132,6 @@ pub fn fatal_signal_pending() -> bool {
     unsafe { c::bch2_fatal_signal_pending() }
 }
 
-// local_clock() is a static inline, with no symbol for Rust: the bindings'
-// wrapper of it.
-pub fn local_clock() -> u64 {
-    unsafe { c::local_clock() }
-}
-
 /// The monotonic clock, in nanoseconds: ktime_get_ns().
 pub fn ktime_get_ns() -> u64 {
     unsafe { c::ktime_get_ns() }

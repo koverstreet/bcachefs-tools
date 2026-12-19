@@ -310,7 +310,7 @@ impl Fs {
     pub fn target_congested(&self, target: Target) -> bool {
         #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
         {
-            let now = crate::os::kernel::local_clock();
+            let now = crate::os::time::Instant::now();
             let rcu = read_lock();
             let rw: DevsMask = self.allocator.rw_devs[DataType::user].load_values();
             let devs = self.target_to_mask(target, &rcu).unwrap_or(&rw);

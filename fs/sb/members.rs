@@ -59,7 +59,7 @@ use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
 use crate::os::kernel::{ktime_get_real_seconds, NSEC_PER_SEC, READ, WRITE};
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Duration, Instant, Local};
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
@@ -629,11 +629,11 @@ impl Fs {
     /// trip them.
     pub fn dev_latency_max(&self, devs: &DevsMask, rw: i32) -> Duration<Coarse> {
         let rcu = read_lock();
-        let ns = self.devs_rcu_in(devs.iter_ones(), &rcu)
+        let max = self.devs_rcu_in(devs.iter_ones(), &rcu)
             .map(|ca| ca.io_latency.get(rw as usize).stats().stats.lock.lock().max_duration)
             .max()
-            .unwrap_or(0);
-        Duration::from_nanos(ns)
+            .unwrap_or_default();
+        Duration::from_nanos(max.as_nanos())
     }
 }
 
@@ -1331,7 +1331,7 @@ impl Dev {
     }
 
     /// From any context, an endio's included.
-    pub fn account_io_completion(&self, ty: MemberErrorType, submit_time: u64, success: bool) {
+    pub fn account_io_completion(&self, ty: MemberErrorType, submit_time: Instant<Local>, success: bool) {
         if ty != MemberErrorType::checksum {
             // @ty is read or write: the rw it takes
             self.io_latency_acct(submit_time, ty.0 as usize);
@@ -1339,7 +1339,7 @@ impl Dev {
         self.account_io_result(ty, success);
     }
 
-    pub fn io_latency_acct(&self, submit_time: u64, rw: usize) {
+    pub fn io_latency_acct(&self, submit_time: Instant<Local>, rw: usize) {
         #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
         self.latency_acct(submit_time, rw);
         #[cfg(CONFIG_BCACHEFS_NO_LATENCY_ACCT)]

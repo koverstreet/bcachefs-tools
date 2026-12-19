@@ -20,12 +20,12 @@ use bcachefs_shim as kernel;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use crate::os::kernel::NSEC_PER_SEC;
+use crate::os::time::{Duration, Instant, Local};
 use crate::debug::tests::TestRet;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::new_srcu;
-use crate::os::kernel::{local_clock, msleep, num_online_cpus, random_u64_below};
+use crate::os::kernel::{msleep, num_online_cpus, random_u64_below};
 use crate::util::{par::{self, Backend}, rcu::{GraceDomain, RcuHead, RcuOwned, Srcu}, task::TASKS};
 use pin_init::stack_try_pin_init;
 
@@ -36,9 +36,9 @@ fn failed(what: core::fmt::Arguments<'_>) -> TestRet {
 
 /// Waits up to @secs for @cond, a grace period to end: whether it did.
 fn wait_for(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
-    let end = local_clock() + secs * NSEC_PER_SEC;
+    let end = Instant::<Local>::now() + Duration::from_secs(secs);
     while !cond() {
-        if local_clock() > end {
+        if Instant::now() > end {
             return false;
         }
         msleep(1);
@@ -207,9 +207,9 @@ impl<'a> Torture<'a> {
         }
     }
 
-    fn reader(&self, end: u64) -> TestRet {
+    fn reader(&self, end: Instant<Local>) -> TestRet {
         let mut n = 0;
-        while local_clock() < end && self.failed.load(Relaxed) == 0 {
+        while Instant::now() < end && self.failed.load(Relaxed) == 0 {
             let g = self.srcu.read_lock();
             let p = self.cur.load(Acquire);
             if p.is_null() {
@@ -240,9 +240,9 @@ impl<'a> Torture<'a> {
         Ok(())
     }
 
-    fn writer(&self, end: u64) -> TestRet {
+    fn writer(&self, end: Instant<Local>) -> TestRet {
         let mut n = 0u64;
-        while local_clock() < end && self.failed.load(Relaxed) == 0 {
+        while Instant::now() < end && self.failed.load(Relaxed) == 0 {
             let Some(o) = self.pool.iter().find(|o| o.free.load(Acquire)) else {
                 self.srcu.domain().barrier();
                 continue;
@@ -277,7 +277,7 @@ impl<'a> Torture<'a> {
 }
 
 fn torture(secs: u64) -> TestRet {
-    let end = local_clock() + secs * NSEC_PER_SEC;
+    let end = Instant::<Local>::now() + Duration::from_secs(secs);
 
     stack_try_pin_init!(let a =? new_srcu!("test_srcu_torture.a"));
     stack_try_pin_init!(let b =? new_srcu!("test_srcu_torture.b"));

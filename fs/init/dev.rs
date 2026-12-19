@@ -210,7 +210,7 @@
 use core::ffi::CStr;
 use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, AtomicUsize};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicUsize};
 use crate::alloc::accounting::{self, dev_usage_init};
 use crate::alloc::background::dev_remove_alloc;
 use crate::alloc::buckets::{Bucket, BucketGensArray, DevUsageFull};
@@ -249,7 +249,9 @@ use crate::os::file::read_file;
 use crate::os::kernel::{ktime_get_real_seconds, READ, WRITE};
 use crate::os::kobject::{into_ref, GroupList, KobjOwner, Kobject};
 use crate::os::percpu::{Counters, PerCpu};
-use crate::os::time::{AtomicInstant, Coarse};
+use crate::os::time::{AtomicInstant, Coarse, Local};
+#[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
+use crate::os::time::{Duration, Instant};
 use crate::os::workqueue::ReffedWork;
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
@@ -469,7 +471,8 @@ pub struct Dev {
 
     pub congested: AtomicI32,
     /* written racily, by bch2_latency_acct() */
-    pub congested_last: AtomicU64,
+    #[init(AtomicInstant::new(None))]
+    pub congested_last: AtomicInstant<Local>,
 
     pub io_done: PerCpu<IoCount>,
 }
@@ -1836,19 +1839,19 @@ impl Dev {
 
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
 impl Dev {
-    /// The device's congestion at @now (local_clock()), out of CONGESTED_MAX:
-    /// what latency_acct() added for IO over the latency threshold,
-    /// decayed by the time since.
-    pub fn congested_read(&self, now: u64) -> u32 {
+    /// The device's congestion at @now, out of CONGESTED_MAX: what
+    /// latency_acct() added for IO over the latency threshold, decayed by the
+    /// time since.
+    pub fn congested_read(&self, now: Instant<Local>) -> u32 {
         let mut congested = i64::from(self.congested.load(Relaxed));
-        let last = self.congested_last.load(Relaxed);
-        if crate::os::kernel::time_after64(now, last) {
-            congested -= (now.wrapping_sub(last) >> 12) as i64;
+        if let Some(last) = self.congested_last.load(Relaxed) {
+            congested -= ((now - last).as_nanos() >> 12) as i64;
         }
         congested.clamp(0, CONGESTED_MAX.into()) as u32
     }
 
-    fn congested_acct(&self, io_latency: u64, now: u64, rw: usize) {
+    fn congested_acct(&self, io_latency: Duration<Local>, now: Instant<Local>, rw: usize) {
+        let io_latency = io_latency.as_nanos();
         let latency_capable = self.io_latency.get(rw).stats().quantiles.at(1);
         /* ideally we'd be taking into account the device's variance here: */
         let latency_threshold = latency_capable << if rw == READ { 2 } else { 3 };
@@ -1860,7 +1863,7 @@ impl Dev {
                                           latency_threshold.min(u32::MAX.into()) as u32) as i32, Relaxed);
             }
 
-            self.congested_last.store(now, Relaxed);
+            self.congested_last.store(Some(now), Relaxed);
         } else if self.congested.load(Relaxed) > 0 {
             self.congested.fetch_sub(1, Relaxed);
         }
@@ -1868,13 +1871,13 @@ impl Dev {
 
     /// An IO of @rw's, submitted at @submit_time, completed: its latency in
     /// the device's average and quantiles, and - a read's - its congestion.
-    pub fn latency_acct(&self, submit_time: u64, rw: usize) {
-        use crate::os::kernel::{local_clock, time_after64};
+    pub fn latency_acct(&self, submit_time: Instant<Local>, rw: usize) {
         use core::sync::atomic::Ordering::SeqCst;
 
         let latency = &self.cur_latency[rw];
-        let now = local_clock();
-        let io_latency = if time_after64(now, submit_time) { now - submit_time } else { 0 };
+        let now = Instant::now();
+        let io_latency = now - submit_time;
+        let ns = io_latency.as_nanos();
 
         let mut old = latency.load(Relaxed) as u64;
         loop {
@@ -1883,11 +1886,11 @@ impl Dev {
              * latency, skip doing the update and atomic operation - most of
              * the time:
              */
-            if old.abs_diff(io_latency) < (old >> 1) && now & u64::from(!(!0u32 << 5)) != 0 {
+            if old.abs_diff(ns) < (old >> 1) && now.ticks() & u64::from(!(!0u32 << 5)) != 0 {
                 break;
             }
 
-            let new = ewma_add(old, io_latency, 5);
+            let new = ewma_add(old, ns, 5);
             match latency.compare_exchange(old as i64, new as i64, SeqCst, Relaxed) {
                 Ok(_)  => break,
                 Err(v) => old = v as u64,
@@ -1917,12 +1920,15 @@ impl Dev {
     /// How congested its IO is - its latency, against what's expected.
     #[cold]
     pub fn congested_to_text(&self, out: &mut Printbuf) {
-        use crate::os::kernel::{local_clock, READ, WRITE};
-        let now = local_clock();
+        use crate::os::kernel::{READ, WRITE};
+        let now = Instant::now();
         out.tabstop_push(32);
         write!(out, "current:\t{}%\n", self.congested_read(now) * 100 / CONGESTED_MAX);
         write!(out, "raw:\t{}/{}\n", self.congested.load(Relaxed), CONGESTED_MAX);
-        prt!(out, "last io over threshold:\t{}\n", Nsecs(now.wrapping_sub(self.congested_last.load(Relaxed))));
+        match self.congested_last.load(Relaxed) {
+            Some(last) => prt!(out, "last io over threshold:\t{}\n", now - last),
+            None       => prt!(out, "last io over threshold:\tnever\n"),
+        }
 
         // the thresholds are latency_acct()'s
         for (what, rw, shift) in [("read", READ, 2), ("write", WRITE, 3)] {

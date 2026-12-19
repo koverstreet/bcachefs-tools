@@ -68,7 +68,7 @@ use crate::journal::journal::JournalFlag;
 use crate::journal::validate::{self, JsetCheck};
 use crate::locking::{Guard as _, Locked, Mut, Mutex, Ref};
 use crate::os::bio::{io_buf, Bio, BioBox, BioOwner, BioSubmit, Buffer, IoBuf};
-use crate::os::kernel::local_clock;
+use crate::os::time::Instant;
 use crate::os::workqueue::Queue;
 use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{GenRadix, Le32};
@@ -716,7 +716,7 @@ impl<'a> DevReader<'a> {
         let (mut offset, end) = (start, start + bucket_size);
         let mut saw_bad = false;
 
-        let submit_time = local_clock();
+        let submit_time = Instant::now();
         let ret = read_at(ca, &mut self.bio, offset, ca.bucket_bytes() as usize);
 
         ca.account_io_completion(MemberErrorType::read, submit_time, ret.is_ok());
@@ -777,7 +777,7 @@ impl<'a> DevReader<'a> {
 
             let (csum_good, csum) = jset_csum_good(fs, j);
 
-            ca.account_io_completion(MemberErrorType::checksum, 0, csum_good);
+            ca.account_io_result(MemberErrorType::checksum, csum_good);
 
             if !csum_good {
                 /*

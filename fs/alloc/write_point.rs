@@ -28,14 +28,14 @@ use crate::data::ec::head::stripe_heads_stop;
 use crate::format::DataType;
 use crate::fs::{Dev, Fs};
 use crate::locking::{ByteLock, ExclusiveGuard, Lockdep, Locked};
-use crate::os::{kernel::local_clock, workqueue::Queue};
+use crate::os::{time::{Instant, Local}, workqueue::Queue};
 use crate::types::CacheAligned;
 use crate::util::hash::hash_64;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::projections::Volatile;
 use crate::util::rcu::read_lock;
 use crate::util::task::SingleThreadQueue;
-use crate::util::{HumanReadable, Nsecs, Printbuf, ToText};
+use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{new_lock, prt};
 use cstruct_macros::{Init, MaybeZeroable, Publish, NonZeroPlain, NonZeroWord};
 use pin_init::pin_data;
@@ -78,7 +78,7 @@ pub struct WritePointLocked {
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct WritePointId {
-    pub last_used: u64,
+    pub last_used: Instant<Local>,
     pub write_point: usize,
 }
 
@@ -310,7 +310,7 @@ impl Fs {
             break (oldest, og);
         };
 
-        g.published().last_used.set(local_clock());
+        g.published().last_used.set(Instant::now());
         (wp, g)
     }
 }
@@ -372,7 +372,7 @@ impl Fs {
         for (i, wp) in a.write_points.iter().enumerate() {
             let mut g = wp.alloc.lock.lock();
             let mut hg = a.write_points_hash_lock.lock();
-            g.published().last_used.set(local_clock());
+            g.published().last_used.set(Instant::now());
             g.published().write_point.set(core::ptr::from_ref(wp) as usize);
             a.wp_hash_add(&mut hg, WritePointIdx::new(i));
         }
@@ -386,7 +386,7 @@ impl Fs {
 
         prt!(out, "{}: {} last wrote: {}", wp.alloc.lock.write_point.get(),
              HumanReadable(g.sectors_allocated << 9),
-             Nsecs(local_clock().wrapping_sub(wp.alloc.lock.last_used.get())));
+             wp.alloc.lock.last_used.get().elapsed());
         writeln!(out);
 
         let mut out = out.indent(2);

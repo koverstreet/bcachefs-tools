@@ -942,7 +942,7 @@ fn time_stats_summary_to_text(out: &mut Printbuf, name: &str, stats: &TimeStats)
         (s.duration_stats.n, s.duration_stats.mean(), s.max_duration)
     };
 
-    prt!(out, "{name}:\t{n}\t{}\t{}\n", Nsecs(mean as u64), Nsecs(max));
+    prt!(out, "{name}:\t{n}\t{}\t{}\n", Nsecs(mean as u64), max);
 }
 
 /*

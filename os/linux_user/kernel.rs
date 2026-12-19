@@ -81,11 +81,6 @@ fn nsecs(ts: Timespec) -> u64 {
     (ts.tv_sec * NSEC_PER_SEC as i64 + ts.tv_nsec) as u64
 }
 
-/// sched_clock(): the monotonic clock, in nanoseconds.
-pub fn local_clock() -> u64 {
-    nsecs(clock_gettime(ClockId::Monotonic))
-}
-
 /// The monotonic clock, in nanoseconds: ktime_get_ns().
 pub fn ktime_get_ns() -> u64 {
     nsecs(clock_gettime(ClockId::Monotonic))

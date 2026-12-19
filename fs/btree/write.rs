@@ -42,7 +42,8 @@ use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::locking::{six::{six_lock_counts, six_lock_write_held, SixLockType}, MemallocFlags};
 use crate::os::bio::{Bio, BioInPlace, BioOwner, BvecMempool};
-use crate::os::kernel::{dump_stack, local_clock, unlikely};
+use crate::os::kernel::{dump_stack, unlikely};
+use crate::os::time::{Instant, Local};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::os::workqueue::Queue;
 use crate::posix::inode_opts::get_io_opts;
@@ -154,7 +155,7 @@ fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
 
     if start_next_write(done(old), true, true).is_some() {
         /* Re-arm: bit stays set across the new write, no counter change. */
-        submit_write(trans, b, old, old.write_type(), local_clock());
+        submit_write(trans, b, old, old.write_type(), Instant::now());
     } else {
         fs.btree.cache.nr_in_flight.fetch_sub(1, Relaxed);
         fs.btree_node_write_done_clean(&b);
@@ -205,7 +206,7 @@ fn write_update_key(t: &TransAttempt<'_>, key: &NodeKey, failed: &IoFailures, b:
 /// shard cpu where it has one - and the write done.
 #[in_place(NodeWriteFut, Start)]
 async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<BtreeNode>, w: BsetWrite,
-                        key: NodeKey, sector_offset: u16, shard_cpu: Option<u16>, start_time: u64) {
+                        key: NodeKey, sector_offset: u16, shard_cpu: Option<u16>, start_time: Instant<Local>) {
     let fs = &**fs;
 
     let mut at = key;
@@ -358,7 +359,7 @@ fn validate_bset_for_write<H: BsetHolder + ?Sized>(fs: &Fs, b: &BtreeNode, conte
 pub(crate) fn node_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, mut ty: BtreeWriteType,
                          flags: BtreeWriteFlags) {
     let fs = trans.fs();
-    let start_time = local_clock();
+    let start_time = Instant::now();
     let only_if_need = flags.contains(BtreeWriteFlags::only_if_need);
     let written = b.written.get() != 0;
 
@@ -395,7 +396,7 @@ impl WriteClaim<'_> {
 /// The write started from flags @old: sorted into a bounce and sealed under the
 /// caller's lock, then the rest its task's.
 fn submit_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, old: BtreeNodeFlags, ty: BtreeWriteType,
-                start_time: u64) {
+                start_time: Instant<Local>) {
     let fs = trans.fs();
     assert!((ty == BtreeWriteType::initial) == (b.written.get() == 0));
     assert!(!b.is_fake());
@@ -468,7 +469,7 @@ fn submit_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, old: Btree
 /// seal's validate - deep in a commit that split a node.
 #[inline(never)]
 fn start_write(trans: &BtreeTrans<'_>, fs_ref: BackRef<Fs>, b: LockedNode<'_, BtreeNode>, w: BsetWrite,
-               ty: BtreeWriteType, start_time: u64) {
+               ty: BtreeWriteType, start_time: Instant<Local>) {
     let fs = trans.fs();
     let contents = b.contents();
     let mut key = NodeKey::default();

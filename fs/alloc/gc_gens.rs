@@ -14,7 +14,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, SbCompat, SbCompats};
 use crate::fs::{Fs, FsFlag};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
-use crate::os::kernel::local_clock;
+use crate::os::time::{Instant, Local};
 use crate::sb::members::DevRef;
 use crate::util::alloc::Vec;
 use crate::util::projections::Volatile;
@@ -31,7 +31,7 @@ pub struct FsGcGens {
     pub pos: Volatile<Bbpos>,
 }
 
-fn recalc_oldest_gens(fs: &Fs, start_time: u64) -> Result<(), BchError> {
+fn recalc_oldest_gens(fs: &Fs, start_time: Instant<Local>) -> Result<(), BchError> {
     let enomem = |_| fs.err(Errcode::ENOMEM_gc_gens);
 
     let mut oldest_gens: Vec<(DevRef, Vec<u8>)> = Vec::new();
@@ -105,7 +105,7 @@ fn recalc_oldest_gens(fs: &Fs, start_time: u64) -> Result<(), BchError> {
 }
 
 fn gc_gens(fs: &Fs) -> Result<(), BchError> {
-    let start_time = local_clock();
+    let start_time = Instant::now();
 
     fs.event_inc_trace(events::gc_gens_start, |_| {});
 

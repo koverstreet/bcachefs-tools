@@ -53,6 +53,7 @@ unsafe impl<C: Clock> Plain for Instant<C> {}
 unsafe impl<C: Clock> Plain for Duration<C> {}
 
 const NANOS:  u64 = 1_000_000_000;
+const MICROS: u64 = 1_000_000;
 const MILLIS: u64 = 1_000;
 
 const fn rescale(v: u64, from: u64, to: u64, round_up: bool) -> u64 {
@@ -133,6 +134,10 @@ impl<C: Clock> Duration<C> {
 
     pub const fn from_millis(ms: u64) -> Self {
         Self::from_ticks(rescale(ms, MILLIS, C::TICKS_PER_SEC, true))
+    }
+
+    pub const fn from_micros(us: u64) -> Self {
+        Self::from_ticks(rescale(us, MICROS, C::TICKS_PER_SEC, true))
     }
 
     pub const fn from_nanos(ns: u64) -> Self {

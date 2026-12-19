@@ -13,7 +13,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::fs::{Fs, FsFlag};
 use crate::journal::journal::JournalFlag;
 use crate::locking::six::{SixHold, SixLockType::{SIX_LOCK_intent, SIX_LOCK_read}};
-use crate::os::kernel::local_clock;
+use crate::os::time::Instant;
 use crate::prt;
 use crate::util::time_stats::TimeStat;
 
@@ -115,7 +115,7 @@ impl Fs {
             return None;
         }
 
-        let start_time = local_clock();
+        let start_time = Instant::now();
         let mut lists = bc.lock.lock();
 
         /*

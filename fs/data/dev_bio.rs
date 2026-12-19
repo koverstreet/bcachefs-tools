@@ -15,7 +15,8 @@ use crate::c;
 use crate::sb::{members_format::MemberErrorType, members::BlockDev};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::util::{gather::Fold, rcu_pending::RcuRealloc, Printbuf};
-use crate::os::kernel::{local_clock, READ, WRITE};
+use crate::os::kernel::{READ, WRITE};
+use crate::os::time::{Instant, Local};
 use crate::data::ptrs::{dev_to_text, IoFailures};
 use crate::errcode::{blk_status_to_bch_err, BchError, Errcode};
 use crate::fs::Fs;
@@ -30,7 +31,7 @@ use crate::os::blkdev::BlockDevice;
 pub struct DevBio<B: BioOwns = Data> {
     /* the bio's, from its submit till its end */
     ca:          Option<BlockDev>,
-    submit_time: u64,
+    submit_time: Instant<Local>,
     /* a write with data, not FUA, which the device may hold in its cache */
     unflushed:   bool,
     nocow:       Option<u64>,
@@ -61,7 +62,7 @@ impl<B: BioOwns> DevBio<B> {
     /// A nocow write's, holding @nocow's lock - a bucket of the device it's
     /// submitted to - till its end.
     pub fn holding_nocow<E>(nocow: Option<u64>, bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
-        pin_init!(Self { ca: None, submit_time: 0, unflushed: false, nocow, bio <- bio }? E)
+        pin_init!(Self { ca: None, submit_time: pin_init::zeroed(), unflushed: false, nocow, bio <- bio }? E)
     }
 
     /// Its end, in its endio: its latency and its result accounted against
@@ -94,7 +95,7 @@ impl<B: BioOwns> HoldsDev for DevBio<B> {
         let this = self.project();
         *this.unflushed = this.bio.op() == c::req_op_REQ_OP_WRITE && this.bio.raw().bi_iter.bi_size != 0 &&
             this.bio.opf() & c::REQ_FUA == 0;
-        *this.submit_time = local_clock();
+        *this.submit_time = Instant::now();
         *this.ca = Some(ca);
     }
 

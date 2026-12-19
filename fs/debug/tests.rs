@@ -17,7 +17,8 @@ use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Cookie};
 use crate::fs::Fs;
-use crate::os::kernel::{local_clock, random_u64_below};
+use crate::os::kernel::random_u64_below;
+use crate::os::time::{Instant, Local};
 use crate::prt;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::snapshots::snapshot::node_create;
@@ -1068,15 +1069,14 @@ pub fn btree_perf_test(fs: &Fs, testname: &str, nr: u64, nr_threads: u32) -> Res
         for i in 0..nr_threads {
             s.spawn(format_args!("bcachefs perf test[{i}]"), move || test(fs, nr / u64::from(nr_threads)))?;
         }
-        start = Some(local_clock());
+        start = Some(Instant::<Local>::now());
         Ok(())
     });
     let Some(start) = start else {
         return ret;
     };
 
-    let finish = local_clock();
-    let time = finish - start;
+    let time = start.elapsed().as_nanos();
 
     // nr is caller-supplied — for the unit tests it's an inode number, not an op
     // count — so nr * NSEC_PER_SEC overflows u64 (C wrapped it silently; the debug

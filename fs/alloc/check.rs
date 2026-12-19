@@ -35,13 +35,13 @@ use crate::btree::iter::{polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, T
     UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
-use crate::os::kernel::NSEC_PER_SEC;
+use crate::os::time::{Duration, Instant, Local};
 use crate::data::ec::check::check_stripe_refs;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Bpos, Btree, DataType, Deleted, SbFeature, Set};
 use crate::fs::{Dev, Fs, WriteRef};
 use crate::init::{error::id, passes, progress::Progress};
-use crate::os::kernel::{local_clock, READ};
+use crate::os::kernel::READ;
 use crate::sb::{errors::FsckFlags, members::DevRef};
 use crate::{fsck_err, fsck_err_flags, fsck_err_on, message};
 
@@ -752,12 +752,12 @@ pub(crate) fn dev_freespace_init(fs: &Fs, ca: &Dev, bucket_start: u64, bucket_en
                                   pos(dev.into(), bucket_start.max(ca.mi.first_bucket().into())),
                                   BtreeIterFlags::PREFETCH);
 
-    let mut last_updated = local_clock();
+    let mut last_updated = Instant::<Local>::now();
     while bkey_lt(iter.pos(), end) {
-        if local_clock() > last_updated + 10 * NSEC_PER_SEC {
+        if last_updated.elapsed() > Duration::from_secs(10) {
             fs.log().info(message!("{}: dev_freespace_init: currently at {}/{}",
                                    ca, { iter.pos().offset }, ca.mi.nbuckets()));
-            last_updated = local_clock();
+            last_updated = Instant::now();
         }
 
         trans.lockrestart_do(|t| dev_freespace_init_iter(t, ca, &mut iter, end))?;

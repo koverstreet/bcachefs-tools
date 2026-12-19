@@ -18,7 +18,8 @@ use crate::format::{Bkey, Btree, Level};
 use crate::fs::FsFlag as Flag;
 use crate::journal::journal::JournalFlag;
 use crate::locking::MemallocFlags;
-use crate::os::kernel::{local_clock, num_online_cpus, race_fault};
+use crate::os::kernel::{num_online_cpus, race_fault};
+use crate::os::time::Instant;
 use crate::util::alloc::Vec;
 use crate::util::par::{self, Backend};
 use crate::util::projections::VolatileWriter;
@@ -344,7 +345,7 @@ fn flush_sorted_sharded(
         let mut spawn_failed = false;
         let ret = par::scope(Backend::Workqueue(&fs.btree.write_buffer_shard_wq), fs.tasks(), |sc| {
             for (shard, cnt) in sorted.split(n_shards).zip(cnts.iter_mut()) {
-                let queued_time = local_clock();
+                let queued_time = Instant::now();
 
                 sc.spawn(format_args!("btree_write_buffer_flush_shard"), move || {
                     // The flush's NOIO scope is its own thread's, and a shard
@@ -410,7 +411,7 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
         return Ok(());
     }
 
-    let start_time = local_clock();
+    let start_time = Instant::now();
     let nr_flushing = g.keys.len();
 
     let (Flushing { keys, sorted }, live) = g.parts();

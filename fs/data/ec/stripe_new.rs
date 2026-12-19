@@ -108,10 +108,10 @@ use crate::util::futex::EventCount;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::projections::Volatile;
 use crate::util::refcount::{RefGuard, RefSlot, Refcount};
-use crate::os::kernel::local_clock;
+use crate::os::time::{Instant, Local};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, TaskBox, TaskRef, TaskSlot};
-use crate::util::{HumanReadable, Nsecs, Printbuf};
+use crate::util::{HumanReadable, Printbuf};
 use crate::{new_lock, prt};
 use crate::data_structures::array_vec::ArrayVec;
 use core::pin::Pin;
@@ -124,7 +124,7 @@ use cstruct_macros::Publish;
 pub struct StripeNew {
     fs:                   BackRef<Fs>,
     /* seq is only assigned once the refs are gone, so it can't give an age */
-    start_time:           u64,
+    start_time:           Instant<Local>,
     /// For what can't take its lock: an open bucket's to_text, under spinlocks
     pub(crate) idx:                  AtomicU64,
     pub(crate) redundancy:           u8,
@@ -323,7 +323,7 @@ impl StripeNew {
              nr_data: u32, nr_parity: u32, blocksize: u32) -> Result<StripeNewBox, BchError> {
         let init = pin_init!(StripeNew {
             fs:         unsafe { BackRef::new(fs) },
-            start_time: local_clock(),
+            start_time: Instant::now(),
             idx:        AtomicU64::new(0),
             redundancy: nr_parity as u8,
             io_refs:    AtomicI32::new(0),
@@ -690,7 +690,7 @@ pub(crate) fn new_stripe_to_text(out: &mut Printbuf, fs: &Fs, s: &StripeNew) {
     bufs(out, "carried:", i.carried.as_deref());
     out.newline();
     prt!(out, "{}\n", i.new_stripe.stripe().to_text(fs));
-    prt!(out, "age:\t{}\n", Nsecs(local_clock() - s.start_time));
+    prt!(out, "age:\t{}\n", s.start_time.elapsed());
 }
 
 impl Fs {

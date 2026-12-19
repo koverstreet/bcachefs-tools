@@ -26,7 +26,8 @@ use crate::format::{Btree, Btrees};
 use crate::fs::Fs;
 use crate::init::passes;
 use crate::locking::SeqLock;
-use crate::os::kernel::{local_clock, msleep};
+use crate::os::kernel::msleep;
+use crate::os::time::{Duration, Instant, Local};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -57,7 +58,7 @@ crate::module_param! {
     /// This sleeps with btree locks held. That is survivable only because
     /// begin() takes them back off us on the next iteration - past
     /// 10ms of srcu it calls unlock_long(), and past
-    /// BTREE_TRANS_MAX_LOCK_HOLD_TIME_NS it calls unlock() and
+    /// BTREE_TRANS_MAX_LOCK_HOLD_TIME it calls unlock() and
     /// reschedules. Nothing here is a model for real code.
     pub(crate) static recovery_progress_delay_ms: u32 = 0;
     perm = 0o644, desc = "testing only: sleep this long in every recovery progress update";
@@ -70,8 +71,8 @@ fn maybe_delay() {
     }
 }
 
-/// How often an indicator prints, in local_clock()'s nanoseconds.
-const PRINT_INTERVAL: u64 = 10 * 1_000_000_000;
+/// How often an indicator prints.
+const PRINT_INTERVAL: Duration<Local> = Duration::from_secs(10);
 
 /// What an indicator says - copied out of the SeqLock whole.
 #[derive(Clone, Copy, ::pin_init::Zeroable)]
@@ -79,8 +80,8 @@ pub(crate) struct ProgressState {
     msg:        Option<&'static CStr>,
     units:      ProgressUnit,
     pos:        Bbpos,
-    /// local_clock() at which it's next due to print
-    next_print: u64,
+    /// When it's next due to print
+    next_print: Instant<Local>,
     seen:       u64,
     total:      u64,
     /// The last node the walk was in, by address - only ever compared
@@ -93,7 +94,7 @@ impl ProgressState {
         Self {
             msg: msg.map(strip_bch2),
             units,
-            next_print: local_clock() + PRINT_INTERVAL,
+            next_print: Instant::now() + PRINT_INTERVAL,
             total,
             ..::pin_init::Zeroable::zeroed()
         }
@@ -111,7 +112,7 @@ impl ProgressState {
             return false;
         }
 
-        let now = local_clock();
+        let now = Instant::now();
         if now < self.next_print {
             return false;
         }

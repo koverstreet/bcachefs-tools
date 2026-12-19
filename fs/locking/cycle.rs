@@ -10,7 +10,6 @@ use core::sync::atomic::Ordering::Relaxed;
 use crate::data_structures::{array_vec::ArrayVec, inline_vec::InlineVec};
 use crate::locking::six::{SixLock, SixLockType, SixLockWaiter, SixPlace};
 use crate::locking::{Locked, MemallocFlags};
-use crate::os::kernel::time_after64;
 use crate::util::place::{self, Placed};
 use crate::util::rcu::ReadGuard;
 use crate::util::Printbuf;
@@ -192,7 +191,7 @@ where
             return if lt.may_not_fail.get() { r } else { l };
         }
 
-        if time_after64(lt.start_time.get(), rt.start_time.get()) { l } else { r }
+        if lt.start_time.get() > rt.start_time.get() { l } else { r }
     }
 
     #[inline(never)]

@@ -15,7 +15,8 @@ use crate::data_structures::array_vec::ArrayVec;
 use crate::format::{BtreeNodeFirstEntry, BtreeNodeEntry, KEY_FORMAT_LOCAL_BTREE};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
-use crate::os::kernel::{copy_u64s_small, local_clock, mem_alloc_profiling_enabled};
+use crate::os::kernel::{copy_u64s_small, mem_alloc_profiling_enabled};
+use crate::os::time::Instant;
 use crate::types::Le64;
 use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
@@ -429,7 +430,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
 
     let mut out = Bounce::new(fs, bytes);
 
-    let start_time = local_clock();
+    let start_time = Instant::now();
 
     /*
      * Main sort routine for compacting a btree node in memory: we always drop
@@ -508,7 +509,7 @@ impl BsetAppender<'_, '_> {
 }
 
 pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: LockedNode<'_, BtreeNode>) {
-    let start_time = local_clock();
+    let start_time = Instant::now();
 
     let nsets = b.contents().nsets;
     assert!(nsets == 1, "sorting into a node with {nsets} bsets");

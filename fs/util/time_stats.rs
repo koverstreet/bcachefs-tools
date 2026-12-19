@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Statistics on events that have a duration, cheap enough to collect
-//! anywhere - each a start and an end, local_clock() times - and printed on
+//! anywhere - each a start and an end, Local instants - and printed on
 //! demand: their count; the shortest, longest and total duration, and the
 //! shortest and longest time between them; the mean and stddev of both, all
 //! time and recent - mean_and_variance.rs's estimators, exponentially
@@ -26,19 +26,19 @@
 //! TimeStatsRef, the stats and their pointer, which the methods are on.
 //!
 //! The time units durations print in, from nanoseconds to eons, are here
-//! too: Nsecs prints in them.
+//! too: Nsecs prints in them, and so does a Duration.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use crate::c;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::locking::{ExclusiveGuard, Locked, SpinLockIrq};
-use crate::os::kernel::{local_clock, time_after64};
 use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
 use crate::types::CacheAligned;
 use crate::util::alloc::flags;
 use crate::util::ffi::Opaque;
 use crate::util::mean_and_variance::MeanAndVariance;
+use crate::os::time::{AtomicInstant, Clock, Duration, Instant, Local};
 use crate::util::projections::Volatile;
 use crate::util::errno::Errno;
 use crate::util::{Nsecs, Printbuf, ToText};
@@ -179,8 +179,8 @@ pub struct Quantiles {
 
 #[derive(MaybeZeroable)]
 pub struct TimeStatBufferEntry {
-    pub start: Volatile<u64>,
-    pub end: Volatile<u64>,
+    pub start: Volatile<Instant<Local>>,
+    pub end: Volatile<Instant<Local>>,
 }
 
 #[repr(C)]
@@ -206,16 +206,16 @@ unsafe impl CpuShared for TimeStatBuffer {}
 /* default weight for streaming median+MAD: half-life ≈ 2^N samples */
 pub const TIME_STATS_MV_WEIGHT: u32 = 8;
 
-/* the stats' lock's: all in nanoseconds */
-#[derive(Default, Clone, Copy, MaybeZeroable)]
+/* the stats' lock's: the estimators' samples are nanoseconds */
+#[derive(Default, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct TimeStatsLocked {
-    pub min_duration: u64,
-    pub max_duration: u64,
-    pub total_duration: u64,
-    pub max_freq: u64,
-    pub min_freq: u64,
-    pub last_event: u64,
+    pub min_duration: Duration<Local>,
+    pub max_duration: Duration<Local>,
+    pub total_duration: Duration<Local>,
+    pub max_freq: Duration<Local>,
+    pub min_freq: Duration<Local>,
+    pub last_event: Option<Instant<Local>>,
 
     pub duration_stats: MeanAndVariance,
     pub freq_stats: MeanAndVariance,
@@ -232,7 +232,8 @@ pub struct TimeStats {
     #[init(new_lock!(TimeStatsLocked::new(), "TimeStats::lock"))]
     pub lock: Locked<SpinLockIrq, TimeStatsLocked>,
     /* a state change event in progress since: track_event_change()'s, unlocked */
-    pub last_event_start: Volatile<u64>,
+    #[init(AtomicInstant::new(None))]
+    pub last_event_start: AtomicInstant<Local>,
 }
 
 #[pin_data]
@@ -289,6 +290,12 @@ impl ToText for Nsecs {
     }
 }
 
+impl<C: Clock> ToText for Duration<C> {
+    fn to_text(&self, out: &mut Printbuf) {
+        Nsecs(self.as_nanos()).to_text(out)
+    }
+}
+
 /// Nsecs, the number right-justified to the tabstop before the unit.
 fn nsecs_aligned(out: &mut Printbuf, ns: u64) {
     let u = TimeUnit::of(ns);
@@ -302,8 +309,8 @@ type StatsGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, TimeStatsLocked>;
 /// What an event's duration goes to besides the stats' own: a
 /// TimeStatsQuantiles' quantiles, or nothing - ().
 pub trait MaybeQuantiles {
-    /// @v, an event's duration, with the stats' lock held: @g.
-    fn update(&self, g: &mut StatsGuard<'_>, v: u64);
+    /// @d, an event's duration, with the stats' lock held: @g.
+    fn update(&self, g: &mut StatsGuard<'_>, d: Duration<Local>);
     /// Their line, at the end of the stats' to_text().
     fn to_text(&self, out: &mut Printbuf);
     /// Their part of the JSON, after its last object.
@@ -311,7 +318,7 @@ pub trait MaybeQuantiles {
 }
 
 impl MaybeQuantiles for () {
-    fn update(&self, _g: &mut StatsGuard<'_>, _v: u64) {}
+    fn update(&self, _g: &mut StatsGuard<'_>, _d: Duration<Local>) {}
     fn to_text(&self, _out: &mut Printbuf) {}
     fn json_to_text(&self, _out: &mut Printbuf) {}
 }
@@ -336,7 +343,8 @@ impl Quantiles {
 /// down the tree from the root until one's at or below it: the steps are
 /// C's unsigned ints.
 impl MaybeQuantiles for Quantiles {
-    fn update(&self, _g: &mut StatsGuard<'_>, v: u64) {
+    fn update(&self, _g: &mut StatsGuard<'_>, d: Duration<Local>) {
+        let v = d.as_nanos();
         let mut i = 0;
         while i < NR_QUANTILES {
             let e = &self.entries[i as usize];
@@ -385,52 +393,53 @@ impl MaybeQuantiles for Quantiles {
 impl TimeStatsLocked {
     /// None yet: the minimums as large as they come.
     pub fn new() -> Self {
-        TimeStatsLocked { min_duration: u64::MAX, min_freq: u64::MAX, ..Default::default() }
+        TimeStatsLocked { min_duration: Duration::MAX, min_freq: Duration::MAX, ..Default::default() }
     }
 }
 
 /// An event's duration, if it ended after it started.
-fn duration(start: u64, end: u64) -> Option<u64> {
-    time_after64(end, start).then(|| end - start)
+fn duration(start: Instant<Local>, end: Instant<Local>) -> Option<Duration<Local>> {
+    (end > start).then(|| end - start)
 }
 
 /// The time from @last, the end of the event before - if there was one - to
 /// @end.
-fn since(last: u64, end: u64) -> Option<u64> {
-    (last != 0 && time_after64(end, last)).then(|| end - last)
+fn since(last: Option<Instant<Local>>, end: Instant<Local>) -> Option<Duration<Local>> {
+    last.and_then(|last| duration(last, end))
 }
 
 /// An event's steps of the estimators and quantiles: what must be counted in
 /// order.
-fn step(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, duration: Option<u64>, freq: Option<u64>) {
+fn step(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, duration: Option<Duration<Local>>,
+        freq: Option<Duration<Local>>) {
     let w = TIME_STATS_MV_WEIGHT as u8;
 
     if let Some(d) = duration {
-        g.duration_stats.update(d as i64, 0);
-        g.duration_stats_weighted.update(d as i64, w);
+        g.duration_stats.update(d.as_nanos() as i64, 0);
+        g.duration_stats_weighted.update(d.as_nanos() as i64, w);
         q.update(g, d);
     }
     if let Some(f) = freq {
-        g.freq_stats.update(f as i64, 0);
-        g.freq_stats_weighted.update(f as i64, w);
+        g.freq_stats.update(f.as_nanos() as i64, 0);
+        g.freq_stats_weighted.update(f.as_nanos() as i64, w);
     }
 }
 
 /// An event, from @start to @end.
-fn count(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, start: u64, end: u64) {
+fn count(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, start: Instant<Local>, end: Instant<Local>) {
     let (d, f) = (duration(start, end), since(g.last_event, end));
     step(g, q, d, f);
 
     if let Some(d) = d {
         g.max_duration = g.max_duration.max(d);
         g.min_duration = g.min_duration.min(d);
-        g.total_duration = g.total_duration.wrapping_add(d);
+        g.total_duration = g.total_duration.saturating_add(d);
     }
     if let Some(f) = f {
         g.max_freq = g.max_freq.max(f);
         g.min_freq = g.min_freq.min(f);
     }
-    g.last_event = end;
+    g.last_event = Some(end);
 }
 
 /// @b's events counted, and @b emptied - another CPU's, perhaps, racing its
@@ -448,34 +457,35 @@ fn count_buffer(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, b: &TimeStatBuf
 /// and the times between them, after the first - worked out before taking
 /// the stats' lock: count_full_buffer() then only steps the estimators.
 struct BufferSummary {
-    first_end:      u64,
-    last_end:       u64,
-    min_duration:   u64,
-    max_duration:   u64,
-    total_duration: u64,
-    min_freq:       u64,
-    max_freq:       u64,
+    first_end:      Instant<Local>,
+    last_end:       Instant<Local>,
+    min_duration:   Duration<Local>,
+    max_duration:   Duration<Local>,
+    total_duration: Duration<Local>,
+    min_freq:       Duration<Local>,
+    max_freq:       Duration<Local>,
 }
 
 impl BufferSummary {
     fn new(b: &TimeStatBuffer) -> Self {
+        let first_end = b.entries[0].end.get();
         let mut s = BufferSummary {
-            first_end:      b.entries[0].end.get(),
-            last_end:       0,
-            min_duration:   u64::MAX,
-            max_duration:   0,
-            total_duration: 0,
-            min_freq:       u64::MAX,
-            max_freq:       0,
+            first_end,
+            last_end:       first_end,
+            min_duration:   Duration::MAX,
+            max_duration:   Duration::ZERO,
+            total_duration: Duration::ZERO,
+            min_freq:       Duration::MAX,
+            max_freq:       Duration::ZERO,
         };
         for e in &b.entries {
             let end = e.end.get();
             if let Some(d) = duration(e.start.get(), end) {
                 s.min_duration = s.min_duration.min(d);
                 s.max_duration = s.max_duration.max(d);
-                s.total_duration = s.total_duration.wrapping_add(d);
+                s.total_duration = s.total_duration.saturating_add(d);
             }
-            if let Some(f) = since(s.last_end, end) {
+            if let Some(f) = duration(s.last_end, end) {
                 s.min_freq = s.min_freq.min(f);
                 s.max_freq = s.max_freq.max(f);
             }
@@ -496,15 +506,15 @@ fn count_full_buffer(g: &mut StatsGuard<'_>, q: &impl MaybeQuantiles, b: &TimeSt
     for e in &b.entries {
         let end = e.end.get();
         step(g, q, duration(e.start.get(), end), since(last, end));
-        last = end;
+        last = Some(end);
     }
 
     g.min_duration = g.min_duration.min(s.min_duration);
     g.max_duration = g.max_duration.max(s.max_duration);
-    g.total_duration = g.total_duration.wrapping_add(s.total_duration);
+    g.total_duration = g.total_duration.saturating_add(s.total_duration);
     g.min_freq = g.min_freq.min(s.min_freq);
     g.max_freq = g.max_freq.max(s.max_freq);
-    g.last_event = s.last_end;
+    g.last_event = Some(s.last_end);
 }
 
 // ── Time stats, with or without quantiles ────────────────────────────────
@@ -624,14 +634,14 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
         (!p.is_null()).then(|| unsafe { PerCpuRef::from_raw(p) })
     }
 
-    /// An event from @start, a local_clock() time, to now.
-    pub fn update(self, start: u64) {
-        self.update_at(start, local_clock())
+    /// An event from @start to now.
+    pub fn update(self, start: Instant<Local>) {
+        self.update_at(start, Instant::now())
     }
 
     /// An event from now to when the Timer's dropped.
     pub fn timer(self) -> Timer<'a, T> {
-        Timer { stats: self, start: local_clock() }
+        Timer { stats: self, start: Instant::now() }
     }
 
     /// @f, timed as an event.
@@ -641,7 +651,7 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
     }
 
     /// An event from @start to @end.
-    pub fn update_at(self, start: u64, end: u64) {
+    pub fn update_at(self, start: Instant<Local>, end: Instant<Local>) {
         let (s, q) = (self.stats.stats(), self.stats.quantiles());
 
         let Some(pcpu) = self.buffer() else {
@@ -696,15 +706,16 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
     /// none.
     pub fn track_event_change(self, v: bool) -> bool {
         let s = self.stats.stats();
-        let start = s.last_event_start.get();
-        if v == (start != 0) {
+        let start = s.last_event_start.load(Relaxed);
+        if v == start.is_some() {
             return false;
         }
-        if v {
-            s.last_event_start.set(local_clock().max(1));
-        } else {
-            self.update(start);
-            s.last_event_start.set(0);
+        match start {
+            None        => s.last_event_start.store(Some(Instant::now()), Relaxed),
+            Some(start) => {
+                self.update(start);
+                s.last_event_start.store(None, Relaxed);
+            }
         }
         v
     }
@@ -727,7 +738,7 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
         let s = self.stats.stats();
         let mut g = s.lock.lock();
         *g = TimeStatsLocked::new();
-        s.last_event_start.set(0);
+        s.last_event_start.store(None, Relaxed);
         if let Some(pcpu) = self.buffer() {
             for b in pcpu.each_cpu() {
                 b.nr.set(0);
@@ -745,15 +756,15 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
         } else {
             (0, 0, 0, 0)
         };
-        let min = |v: u64| if v != u64::MAX { v } else { 0 };
+        let min = |d: Duration<Local>| if d != Duration::MAX { d.as_nanos() } else { 0 };
 
         write!(out, "{{\n  \"count\":       {},\n", d.n);
-        json_obj(out, "duration_ns", &[("min", min(s.min_duration)), ("max", s.max_duration),
-                                       ("total", s.total_duration), ("mean", d_mean), ("stddev", d_stddev)]);
+        json_obj(out, "duration_ns", &[("min", min(s.min_duration)), ("max", s.max_duration.as_nanos()),
+                                       ("total", s.total_duration.as_nanos()), ("mean", d_mean), ("stddev", d_stddev)]);
         write!(out, ",\n");
         json_obj(out, "duration_ewma_ns", &[("mean", dw.median() as u64), ("stddev", dw.stddev().into())]);
         write!(out, ",\n");
-        json_obj(out, "between_ns", &[("min", min(s.min_freq)), ("max", s.max_freq),
+        json_obj(out, "between_ns", &[("min", min(s.min_freq)), ("max", s.max_freq.as_nanos()),
                                       ("mean", f_mean), ("stddev", f_stddev)]);
         write!(out, ",\n");
         json_obj(out, "between_ewma_ns", &[("mean", fw.median() as u64), ("stddev", fw.stddev().into())]);
@@ -779,17 +790,17 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
         write!(out, "duration of events\n");
         {
             let mut out = out.indent(2);
-            name_and_nsecs(&mut out, "min:", s.min_duration);
-            name_and_nsecs(&mut out, "max:", s.max_duration);
-            name_and_nsecs(&mut out, "total:", s.total_duration);
+            name_and_duration(&mut out, "min:", s.min_duration);
+            name_and_duration(&mut out, "max:", s.max_duration);
+            name_and_duration(&mut out, "total:", s.total_duration);
             mean_and_stddev(&mut out, &s.duration_stats, &s.duration_stats_weighted, n);
         }
 
         write!(out, "time between events\n");
         {
             let mut out = out.indent(2);
-            name_and_nsecs(&mut out, "min:", s.min_freq);
-            name_and_nsecs(&mut out, "max:", s.max_freq);
+            name_and_duration(&mut out, "min:", s.min_freq);
+            name_and_duration(&mut out, "max:", s.max_freq);
             mean_and_stddev(&mut out, &s.freq_stats, &s.freq_stats_weighted, n);
         }
 
@@ -802,7 +813,7 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
 /// scope, however the scope's left.
 pub struct Timer<'a, T: TimeStatsKind> {
     stats: TimeStatsRef<'a, T>,
-    start: u64,
+    start: Instant<Local>,
 }
 
 impl<T: TimeStatsKind> Drop for Timer<'_, T> {
@@ -829,10 +840,10 @@ fn json_obj(out: &mut Printbuf, name: &str, fields: &[(&str, u64)]) {
     write!(out, "  }}");
 }
 
-/// @name and @ns, aligned.
-fn name_and_nsecs(out: &mut Printbuf, name: &str, ns: u64) {
+/// @name and @d, aligned.
+fn name_and_duration(out: &mut Printbuf, name: &str, d: Duration<Local>) {
     write!(out, "{name}\t");
-    nsecs_aligned(out, ns);
+    nsecs_aligned(out, d.as_nanos());
     out.newline();
 }
 
@@ -876,14 +887,16 @@ mod tests {
             x % m
         };
 
+        let base = Instant::<Local>::now();
+        let at = |t: u64| base + Duration::from_ticks(t);
         let mut now = 1 << 32;
         for _ in 0..1000 {
             for e in &b.entries {
                 now += rand(4096);
                 let end = if rand(16) == 0 { now - rand(8192) } else { now };
                 let start = if rand(16) == 0 { end + rand(100) } else { end - rand(10000) };
-                e.start.set(start);
-                e.end.set(end);
+                e.start.set(at(start));
+                e.end.set(at(end));
             }
 
             {

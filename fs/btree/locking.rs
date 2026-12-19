@@ -25,7 +25,7 @@ use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, Si
     SixLockInitFlags, SixLockType};
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
     ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
-use crate::os::kernel::{likely, local_clock, race_fault, READ};
+use crate::os::kernel::{likely, race_fault, READ};
 use crate::os::time::{Coarse, Duration, Instant};
 use crate::os::percpu::{migrate_disable, migrate_enable, raw_smp_processor_id};
 use crate::prt;
@@ -206,7 +206,7 @@ impl BtreeTrans<'_> {
     pub(crate) fn lock_hold_time_update(&self, path: &BtreePath, level: Level) {
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         if let Some(s) = self.fn_time_stats(&self.fs().btree.trans.lock_hold_times) {
-            s.update_at(path.l[level].lock_taken_time, local_clock());
+            s.update(path.l[level].lock_taken_time);
         }
         #[cfg(not(CONFIG_BCACHEFS_LOCK_TIME_STATS))]
         let _ = (path, level);
@@ -245,7 +245,7 @@ impl BtreeTrans<'_> {
         }
 
         self.set_locked(true);
-        self.locked_since.set(local_clock());
+        self.locked_since.set(Instant::now());
         self.last_unlock_ip.set(0);
         #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
         self.dep_map.acquire(trylock, false, 0);
@@ -464,13 +464,13 @@ impl BtreeTrans<'_> {
     fn node_lock_contended<'b>(&self, b: &'b BtreeBkeyCachedCommon, ty: SixLockType,
                                ip: usize) -> Result<SixHold<'b>, BchError> {
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
-        let contended_start = local_clock();
+        let contended_start = Instant::now();
         let ret = self.node_lock_nopath(b, false, |wait, may_not_fail, should_sleep_fn| {
             b.lock.lock_waiting_as(ty, wait, may_not_fail, should_sleep_fn, ip)
         });
         #[cfg(CONFIG_BCACHEFS_LOCK_TIME_STATS)]
         if let Some(s) = self.fn_time_stats(&self.fs().btree.trans.lock_wait_times) {
-            s.update_at(contended_start, local_clock());
+            s.update(contended_start);
         }
         ret
     }
