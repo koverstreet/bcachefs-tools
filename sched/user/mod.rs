@@ -44,6 +44,7 @@ use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
+use crate::time::{Clock, Coarse};
 
 /// The kernel's: a word.
 #[allow(non_camel_case_types)]
@@ -74,8 +75,17 @@ const NSEC_PER_JIFFY: u64 = NSEC_PER_SEC / HZ as u64;
 /// The jiffies count: the kernel's computed from sched_clock(), the coarse
 /// monotonic clock here.
 pub fn jiffies() -> usize {
-    let t = clock_gettime(ClockId::MonotonicCoarse);
-    ((t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / NSEC_PER_JIFFY) as usize
+    Coarse::read() as usize
+}
+
+/// The coarse monotonic clock, in ticks of a millisecond.
+impl Clock for Coarse {
+    const TICKS_PER_SEC: u64 = HZ as u64;
+
+    fn read() -> u64 {
+        let t = clock_gettime(ClockId::MonotonicCoarse);
+        (t.tv_sec as u64 * NSEC_PER_SEC + t.tv_nsec as u64) / NSEC_PER_JIFFY
+    }
 }
 
 pub struct Thread {

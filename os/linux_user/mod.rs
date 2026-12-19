@@ -44,6 +44,7 @@ pub mod spinlock;
 mod srcu;
 pub mod stacktrace;
 pub mod sysfs;
+pub mod time;
 pub mod timer;
 pub mod workqueue;
 #[path = "../linux_kernel/ops.rs"]

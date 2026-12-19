@@ -12,6 +12,7 @@ use core::sync::atomic::{fence, Ordering};
 use bcachefs_errno::Errno;
 use kernel::bindings as c;
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
+use crate::time::{Clock, Coarse};
 
 pub use kernel::bindings::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                            TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
@@ -23,6 +24,22 @@ pub const HZ: usize = c::HZ as usize;
 /// READ_ONCE() would.
 pub fn jiffies() -> usize {
     unsafe { ptr::read_volatile(&raw const c::jiffies) as usize }
+}
+
+/// jiffies_64: a variable the timer interrupt writes, read as READ_ONCE()
+/// would, or by get_jiffies_64() where a u64 isn't read in one load.
+impl Clock for Coarse {
+    const TICKS_PER_SEC: u64 = c::HZ as u64;
+
+    #[cfg(CONFIG_64BIT)]
+    fn read() -> u64 {
+        unsafe { ptr::read_volatile(&raw const c::jiffies_64) }
+    }
+
+    #[cfg(not(CONFIG_64BIT))]
+    fn read() -> u64 {
+        unsafe { c::get_jiffies_64() }
+    }
 }
 
 /// A sleep that ended early, as its syscall returns it: a signal's is

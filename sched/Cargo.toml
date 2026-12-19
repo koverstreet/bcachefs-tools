@@ -12,13 +12,20 @@ path = "lib.rs"
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kernel)"] }
 
 # The futex syscall, in userspace: the kernel build's waits are the kernel
-# crate's bindings. And each thread's io_uring, which it sleeps on.
+# crate's bindings. And each thread's io_uring, which it sleeps on. pin-init,
+# the kernel's in its build: times are Zeroable, as the structs that hold them
+# are.
 [target.'cfg(not(kernel))'.dependencies]
 corosensei    = "0.3"
 io-uring      = "0.7"
 libc          = "0.2.69"
+pin-init      = { workspace = true }
 rustix        = { version = "1.1.4", features = ["event", "thread", "time"] }
 
 # A sleep's signal, as an errno: the kernel's ERESTARTSYS.
 [target.'cfg(kernel)'.dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
+
+# Times are Plain: a lock publishes them, as any word.
+[dependencies]
+bcachefs-vstructs = { path = "../vstructs" }

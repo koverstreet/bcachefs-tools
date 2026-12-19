@@ -30,6 +30,8 @@ pub mod user;
 #[cfg(not(kernel))]
 use user as port;
 
+pub mod time;
+
 pub use port::{jiffies, HZ, TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 

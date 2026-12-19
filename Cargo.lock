@@ -200,6 +200,7 @@ dependencies = [
  "corosensei",
  "io-uring",
  "libc",
+ "pin-init",
  "rustix 1.1.4",
 ]
 
