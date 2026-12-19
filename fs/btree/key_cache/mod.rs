@@ -15,6 +15,7 @@ mod fill;
 mod flush;
 pub(crate) use flush::{btree_insert_key_cached, btree_key_cache_drop};
 
+use core::hash::{Hash, Hasher};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::Relaxed};
@@ -50,7 +51,7 @@ use crate::util::projections::{TearSafe, Volatile};
 use crate::util::rcu::{read_lock, RcuDropMember, RcuHead, Srcu, SrcuReadGuard};
 use crate::util::rcu_pending::{Allocated, RcuPending, RcuRealloc};
 use crate::util::time_stats::TimeStat;
-use crate::util::{Printbuf, ToText};
+use crate::util::{vstructs::plain_bytes, Printbuf, ToText};
 use cstruct_macros::{placed, stable_enum, Init, MaybeZeroable, Plain, TypeInfo};
 use pin_init::{pin_data, pin_init, PinInit};
 
@@ -106,8 +107,9 @@ impl BkeyCached {
 
 pub(crate) type KeyTable = Cuckoo<Entry<BkeyCached>>;
 
-#[repr(C, align(4))]
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, MaybeZeroable, Plain)]
+/* One buffer, three u64s: hashed whole */
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Default, PartialEq, Eq, MaybeZeroable, Plain)]
 pub struct BkeyCachedKey {
     pub btree_id: u32,
     pub pos: Bpos,
@@ -116,6 +118,12 @@ pub struct BkeyCachedKey {
 // Torn, a mix of two keys: a lookup that matches one locks the entry and
 // checks its key again
 impl TearSafe for BkeyCachedKey {}
+
+impl Hash for BkeyCachedKey {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write(plain_bytes(self));
+    }
+}
 
 crate::keyed_by_value!(BkeyCached, |ck| ck.key.get() => BkeyCachedKey);
 
