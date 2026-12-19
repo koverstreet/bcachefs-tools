@@ -1016,7 +1016,9 @@ impl BtreeTrans<'_> {
                 continue;
             }
 
-            pu.updates[dst] = pu.updates[idx];
+            if dst != idx {
+                pu.updates[dst] = pu.updates[idx];
+            }
             dst += 1;
 
             let i = &pu.updates[idx];
