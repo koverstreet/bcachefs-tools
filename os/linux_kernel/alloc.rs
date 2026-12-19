@@ -199,10 +199,20 @@ macro_rules! allocs {
                     }
                 }
 
+                // a free, or a shrink, never waits for memory
+                #[cfg(CONFIG_BCACHEFS_DEBUG)]
+                let allocates = layout.size() > p.map_or(0, |_| old.size());
                 let p = p.map_or(core::ptr::null(), |p| p.as_ptr().cast_const().cast());
                 ebug_assert!(!gfp.contains(flags::NOFAIL) || !in_noreclaim_scope(),
                              "a NOFAIL allocation, in a NORECLAIM scope");
                 let gfp = current_gfp_context_raw(gfp.raw());
+                #[cfg(CONFIG_BCACHEFS_DEBUG)]
+                if allocates {
+                    super::unfailable::note(gfp, layout.size(), !($slab)(layout));
+                    if super::unfailable::inject(gfp) {
+                        return Err(AllocError);
+                    }
+                }
                 let q = charged(tag, || ($realloc)(p, old.size(), layout.size(), layout.align(), gfp, NUMA_NO_NODE));
                 let q = if layout.size() == 0 {
                     core::ptr::without_provenance_mut(layout.align())
@@ -492,7 +502,15 @@ pub unsafe fn kfree_rcu_mightsleep(p: *mut c_void, _size: usize) {
 /// @size bytes of pages, with @gfp and the task's memalloc scope, for a bio's
 /// data: page aligned, as we don't know the device's DMA alignment.
 pub fn bio_pages_alloc(size: usize, gfp: Flags) -> *mut c_void {
-    unsafe { c::rust_bio_pages_alloc(size, current_gfp_context_raw(gfp.raw())) }
+    let gfp = current_gfp_context_raw(gfp.raw());
+    #[cfg(CONFIG_BCACHEFS_DEBUG)]
+    {
+        super::unfailable::note(gfp, size, false);
+        if super::unfailable::inject(gfp) {
+            return core::ptr::null_mut();
+        }
+    }
+    unsafe { c::rust_bio_pages_alloc(size, gfp) }
 }
 
 /// # Safety
