@@ -1,88 +1,36 @@
-//! The userspace percpu's slot lifetime (os/linux_user/percpu.rs):
-//!
-//! - Churn: many short-lived threads, one after another. Each takes the slot
-//!   the last gave back - they don't use a copy each - and what each added to
-//!   a percpu counter must still be counted after it has gone, as a CPU's
-//!   counters outlive the tasks that ran on it.
-//! - Live threads never share a slot: concurrently live threads each have a
-//!   distinct copy, and a percpu counter they all hammer sums exactly.
+//! The userspace percpu (os/linux_user/percpu.rs): a CPU is an executor, and
+//! a counter its kthreads all add to sums exactly, every CPU's copy counted -
+//! a CPU that came up without its chunk, or two sharing one, loses adds.
 
-use std::sync::Barrier;
 use std::thread;
 
-use bcachefs_kernel::os::percpu::{CpuGuard, PerCpu};
+use bcachefs_kernel::os::percpu::PerCpu;
+use bcachefs_kernel::os::sched::run_in_kthread;
 
-const CHURN_THREADS: usize = 1024;
-const LIVE_THREADS:  usize = 16;
-const LIVE_ADDS:     usize = 10000;
+const KTHREADS: usize = 64;
+const ADDS:     usize = 10000;
 
 struct Counter(PerCpu<u64>);
 
-// Shared with the threads adding to it, as a struct's percpu counter is
+// Made, shared and summed on kthreads, as a struct's percpu counter is
+unsafe impl Send for Counter {}
 unsafe impl Sync for Counter {}
 
-impl std::ops::Deref for Counter {
-    type Target = PerCpu<u64>;
-
-    fn deref(&self) -> &PerCpu<u64> {
-        &self.0
-    }
-}
-
 #[test]
-fn percpu_slot_churn() {
-    let ctr = Counter(PerCpu::alloc().expect("alloc_percpu"));
+fn percpu_sum() {
+    let ctr = run_in_kthread(c"test", || Counter(PerCpu::alloc().expect("alloc_percpu")));
 
-    /*
-     * Cargo runs other tests' threads alongside this, which take slots too:
-     * so not one copy, but far fewer than one each. Joined explicitly: a
-     * scope's implicit join doesn't wait for the thread's exit, where its
-     * slot comes back.
-     */
-    let mut copies: Vec<usize> = thread::scope(|s| {
-        (0..CHURN_THREADS).map(|_| s.spawn(|| {
-            ctr.get().add(1);
-            let g = CpuGuard::new();
-            (unsafe { ctr.this_cpu(&g).as_mut() } as *mut u64 as usize)
-        }).join().unwrap()).collect()
+    thread::scope(|s| {
+        for _ in 0..KTHREADS {
+            s.spawn(|| run_in_kthread(c"test", || {
+                for _ in 0..ADDS {
+                    ctr.0.get().add(1);
+                }
+            }));
+        }
     });
 
-    assert_eq!(ctr.sum(), CHURN_THREADS as u64);
-
-    copies.sort();
-    copies.dedup();
-    assert!(copies.len() < CHURN_THREADS / 4, "{} copies for {CHURN_THREADS} threads one after another",
-            copies.len());
-}
-
-#[test]
-fn percpu_slot_live_distinct() {
-    let ctr = Counter(PerCpu::alloc().expect("alloc_percpu"));
-    let barrier = Barrier::new(LIVE_THREADS);
-
-    let mut copies: Vec<usize> = thread::scope(|s| {
-        let threads: Vec<_> = (0..LIVE_THREADS).map(|_| s.spawn(|| {
-            let g = CpuGuard::new();
-            let copy = unsafe { ctr.this_cpu(&g).as_mut() } as *mut u64 as usize;
-            drop(g);
-
-            /* Everyone holds a slot at once before anyone can exit and free one: */
-            barrier.wait();
-
-            for _ in 0..LIVE_ADDS {
-                ctr.get().add(1);
-            }
-
-            barrier.wait();
-            copy
-        })).collect();
-
-        threads.into_iter().map(|t| t.join().unwrap()).collect()
-    });
-
-    copies.sort();
-    copies.dedup();
-    assert_eq!(copies.len(), LIVE_THREADS, "live threads share a copy");
-
-    assert_eq!(ctr.sum(), (LIVE_THREADS * LIVE_ADDS) as u64);
+    let sum = run_in_kthread(c"test", || ctr.0.sum());
+    assert_eq!(sum, (KTHREADS * ADDS) as u64);
+    run_in_kthread(c"test", || drop(ctr));
 }

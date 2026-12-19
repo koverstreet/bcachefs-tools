@@ -63,7 +63,7 @@
 //! had by reference, as_mut(), unsafely: this CPU's while the guard keeps out
 //! the rest of this CPU, and each CPU's, CpuCopy's, at teardown.
 //!
-//! A per-CPU pointer isn't an address - here it's an offset into a thread's
+//! A per-CPU pointer isn't an address - here it's an offset into a CPU's
 //! chunk - so nothing projects through one: a field's offset is taken in a T
 //! on the stack, and a CPU's copy is found by its CPU's chunk.
 //!
@@ -89,7 +89,7 @@ use crate::util::projections::{FakePlaceRef, FakePlaceWrite, FakePlaceRead, Vola
 /// Don't assume that we have real percpu variables available in userspace.
 pub const SIX_PERCPU_READERS: bool = false;
 
-/// Nothing moves a thread between CPUs here: each thread is its own.
+/// Nothing moves a kthread between CPUs here: it runs on its executor's.
 pub fn migrate_disable() {}
 
 pub fn migrate_enable() {}
@@ -99,7 +99,7 @@ pub fn raw_smp_processor_id() -> u32 {
     0
 }
 
-// ── The per-CPU areas: a chunk per thread ───────────────────────────────
+// ── The per-CPU areas: a chunk per CPU ──────────────────────────────────
 
 /*
  * A percpu pointer is an offset into a chunk, and resolves to that offset in
@@ -107,28 +107,22 @@ pub fn raw_smp_processor_id() -> u32 {
  * __addr_to_pcpu_ptr() in mm/percpu.c. Offset 0 is never handed out: a null
  * PerCpu is an unallocated one.
  *
- * A thread takes a slot in thread_init(), called from linux_thread_init() or
- * on its first percpu access. alloc_init()'s initializers are a registry, run
- * for every live chunk plus future ones.
- *
- * A slot is a CPU: a thread holds one while it lives and returns it when it
- * exits, and the next new thread takes it over, chunk contents and all. So
- * there are as many slots as there have been live threads at once, not
- * threads ever created - which matters for kernel code that starts a
- * short-lived kthread per operation (reconcile's per-device passes), each of
- * which would otherwise take a slot for good.
+ * A slot is a CPU: an executor takes one as it comes online, in cpu_init(),
+ * and holds it for good, and its kthreads use it. Nothing else has one, so a
+ * percpu access off an executor - from an OS thread that isn't one - is a
+ * bug, and panics. alloc_init()'s initializers are a registry, run for every
+ * chunk plus future ones.
  *
  * Chunks are never unmapped, and a published slot never changes: readers
  * walk the slots unlocked, as the kernel walks its possible CPUs - an RCU
  * array, copied to add one.
- * Nothing is torn down at exit either - exit() runs destructors while other
- * threads (the executors, the shrinker thread, RCU's grace period thread)
- * are still running and may still touch percpu memory, and the process's
- * memory goes away with it anyway.
+ * Nothing is torn down at exit either - exit() runs destructors while the
+ * executors are still running and may still touch percpu memory, and the
+ * process's memory goes away with it anyway.
  *
  * The allocator is bump + freelist. Allocations return zeroed memory across
- * all live chunks; new threads get zeroed chunks via anonymous mmap, which
- * preserves the contract on subsequent allocations.
+ * all live chunks; a CPU coming online gets a zeroed chunk via anonymous
+ * mmap, which preserves the contract on subsequent allocations.
  */
 
 const GRAIN: usize = 8;
@@ -141,30 +135,13 @@ const GRAIN: usize = 8;
  * thousands of those.
  *
  * On 64 bit we can be generous - but a 32 bit process has ~3G of address space
- * to share between every thread's chunk and everything else, so it gets a much
+ * to share between every CPU's chunk and everything else, so it gets a much
  * smaller reservation.
  */
 const CHUNK_SIZE: usize = if size_of::<usize>() > 4 { 256 << 20 } else { 8 << 20 };
 
-/*
- * The thread's slot, given back when the thread exits: Rust runs its
- * destructor then, for every thread, however it was made. Only thread_init()
- * touches it; my_chunk() is MY_CHUNK alone.
- */
-struct Slot(Cell<Option<usize>>);
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some(id) = self.0.take() {
-            STATE.lock().free_slots.push(id);
-            MY_CHUNK.set(ptr::null_mut());
-        }
-    }
-}
-
 thread_local! {
     static MY_CHUNK: Cell<*mut u8> = const { Cell::new(ptr::null_mut()) };
-    static MY_SLOT:  Slot          = const { Slot(Cell::new(None)) };
 }
 
 struct FreeRun {
@@ -179,13 +156,6 @@ struct DynamicInit {
 }
 
 struct State {
-    /*
-     * Slots whose thread has exited. A slot is a CPU, not a thread: its chunk
-     * stays mapped and published, and what the old thread left in it - counter
-     * contributions, freelists - carries on for whichever thread takes the
-     * slot next, as a CPU's percpu state does across the tasks that run on it.
-     */
-    free_slots:    Vec<usize>,
     free_runs:     Vec<FreeRun>,
     dynamic_inits: Vec<DynamicInit>,
     dynamic_used:  usize,
@@ -206,7 +176,6 @@ unsafe impl Send for State {}
 
 /* Published: each slot's chunk, by slot */
 static STATE: Locked<ByteLock, State, RcuArray<AtomicPtr<u8>>> = Locked::new_const(State {
-    free_slots:    Vec::new(),
     free_runs:     Vec::new(),
     dynamic_inits: Vec::new(),
     dynamic_used:  GRAIN,
@@ -227,21 +196,19 @@ fn per_cpu_ptr<T>(pcp: *const T, chunk: *mut u8) -> *mut T {
     chunk.wrapping_add(pcp.addr()).cast()
 }
 
-/*
- * Lazy-init: any thread that takes a percpu pointer gets a chunk on first
- * access. Avoids having to remember to call thread_init() at the entry point
- * of every thread that might reach libbcachefs - Rust-spawned threads
- * (tiny_http workers, fuse workers, std::thread closures we don't directly
- * own) won't hit a NULL chunk and silently corrupt / SIGSEGV.
- */
 #[inline(always)]
 fn my_chunk() -> *mut u8 {
     let chunk = MY_CHUNK.get();
-    if !chunk.is_null() {
-        return chunk;
+    if chunk.is_null() {
+        no_cpu();
     }
-    thread_init();
-    MY_CHUNK.get()
+    chunk
+}
+
+#[cold]
+#[inline(never)]
+fn no_cpu() -> ! {
+    panic!("percpu access off a CPU: from an OS thread that isn't an executor");
 }
 
 #[inline(always)]
@@ -253,51 +220,8 @@ unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
     this_cpu(pcp)
 }
 
-/*
- * Thread locals drop in the reverse of their first use, so MY_SLOT's - first
- * used here - runs after those of any used since. One used before, whose
- * destructor touches percpu memory, would take a slot after MY_SLOT is gone:
- * the slot's never given back. Nothing does, so far.
- */
-fn claim_slot(id: usize, chunk: *mut u8) {
-    MY_CHUNK.set(chunk);
-    let _ = MY_SLOT.try_with(|s| s.0.set(Some(id)));
-}
-
-/*
- * Running out of address space for chunks means something made more threads
- * than expected; say which. Workqueue workers are named "<queue>/<n>", so
- * they're grouped by queue.
- */
-fn print_threads() {
-    let Ok(dir) = std::fs::read_dir("/proc/self/task") else { return };
-
-    let mut names = std::collections::BTreeMap::<String, u32>::new();
-    for task in dir.flatten() {
-        if let Ok(comm) = std::fs::read_to_string(task.path().join("comm")) {
-            let name = comm.split(['/', '\n']).next().unwrap_or_default();
-            *names.entry(name.to_owned()).or_default() += 1;
-        }
-    }
-
-    eprintln!("{} live threads:", names.values().sum::<u32>());
-    for (name, nr) in names {
-        eprintln!("  {name:<16} {nr}");
-    }
-}
-
-pub(crate) fn thread_init() {
-    if !MY_CHUNK.get().is_null() {
-        return;
-    }
-
+pub(crate) fn cpu_init() {
     let mut s = STATE.lock();
-
-    if let Some(id) = s.free_slots.pop() {
-        /* Already published and initialized - it carries on as it was: */
-        claim_slot(id, STATE.with(|chunks| chunks[id].load(Ordering::Relaxed)));
-        return;
-    }
 
     /* Address space, not memory - pages fault in as they're touched: */
     use rustix::mm::{mmap_anonymous, MapFlags, ProtFlags};
@@ -307,14 +231,13 @@ pub(crate) fn thread_init() {
     } {
         Ok(p) => p.cast::<u8>(),
         Err(e) => {
-            eprintln!("bch_percpu_thread_init: chunk mmap failed: {}", std::io::Error::from(e));
-            print_threads();
+            eprintln!("percpu: error mapping a CPU's chunk: {}", std::io::Error::from(e));
             std::process::abort();
         }
     };
 
     let id = STATE.with(|chunks| chunks.len());
-    claim_slot(id, chunk);
+    MY_CHUNK.set(chunk);
 
     for di in &s.dynamic_inits {
         unsafe { (di.init)(chunk.wrapping_add(di.pcv).cast(), di.ctx, id as u32) };
@@ -331,7 +254,7 @@ pub(crate) fn thread_init() {
         });
         *new[id].get_mut() = chunk;
     }).is_err() {
-        eprintln!("bch_percpu_thread_init: error allocating slot {id}");
+        eprintln!("percpu: error allocating slot {id}");
         std::process::abort();
     }
 }
@@ -371,9 +294,6 @@ fn alloc_percpu(size: usize, align: usize) -> *mut c_void {
     /* Honored implicitly: all offsets are grain-aligned */
     assert!(align <= GRAIN);
     let size = size.next_multiple_of(GRAIN);
-
-    /* A PerCpu always has a CPU, for sum() to start from: its allocator's */
-    thread_init();
 
     let mut s = STATE.lock();
 
@@ -578,7 +498,7 @@ pub type InitCopy<T, C> = unsafe extern "C" fn(copy: *mut T, ctx: *mut C, cpu: c
 
 impl<T> PerCpu<T> {
     /// Every possible CPU's copy, initialized by @init. In userspace a CPU is
-    /// a thread's slot, and a thread that starts later is a CPU coming
+    /// an executor's slot, and one that comes up later is a CPU coming
     /// online - @init runs on its copy then, until the PerCpu is freed.
     ///
     /// # Safety

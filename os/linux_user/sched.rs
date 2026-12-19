@@ -63,7 +63,7 @@ impl Drop for ThreadRef {
 }
 
 pub fn cpu_online() {
-    super::percpu::thread_init();
+    super::percpu::cpu_init();
 }
 
 pub fn run_in_kthread<R: Send>(name: &core::ffi::CStr, f: impl FnOnce() -> R + Send) -> R {
