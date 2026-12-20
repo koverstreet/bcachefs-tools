@@ -71,7 +71,7 @@ use crate::{new_lock, prt};
 use cstruct_macros::{bitfield, placed, BitfieldMembers, Fields, Init, MaybeZeroable, Publish, TypeInfo};
 use pin_init::pin_data;
 
-pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
+pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 18;
 
 const MEM_PREALLOC_MIN: u32 = 1 << 10;
 const MEM_RESTART_AVG_START: u32 = 256;
