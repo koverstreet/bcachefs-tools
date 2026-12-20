@@ -629,6 +629,13 @@ fn le64_at(bytes: &[u8], at: u32) -> u64 {
     u64::from_le_bytes(bytes[at as usize..][..8].try_into().unwrap())
 }
 
+#[inline(always)]
+fn le32_at(bytes: &[u8], at: u32) -> u32 {
+    invariant!(at as usize + 4 <= bytes.len());
+
+    u32::from_le_bytes(bytes[at as usize..][..4].try_into().unwrap())
+}
+
 /*
  * Pack-direction sibling of unpack_field_fast(): RMW into the same 8-byte
  * window the unpack constants describe, OR'ing @v in at the field's bit
@@ -720,30 +727,8 @@ impl NodeMeta {
     /// Just the key at @at in @buf, not the value: by the node's unpack
     /// constants, if it's packed and the format's byte aligned.
     pub fn unpack_key_at(&self, bytes: &[u8], at: usize) -> Bkey {
-        let k = packed_at(bytes, at);
-
-        if unlikely(!k.is_packed()) {
-            let Ok(u) = k.unpack(self);
-            return u;
-        }
-
-        /*
-         * Header trick below relies on the packed key's format byte being
-         * KEY_FORMAT_LOCAL_BTREE (0): the immediate add bumps it to
-         * KEY_FORMAT_CURRENT (1). Also assert that the u64s addition can't
-         * overflow byte 0 and corrupt the format byte (carry from u64s into
-         * format would silently break things).
-         */
-        ebug_assert!(k.format() as u32 == KEY_FORMAT_LOCAL_BTREE);
-        ebug_assert!(k.u64s() - self.format.key_u64s as usize + BKEY_U64S <= u8::MAX as usize);
-
-        /* fall back to slow path if format has fields that don't fit a single load */
-        if unlikely(!self.byte_aligned_fields) {
-            return self.format.unpack_key(k);
-        }
-
         let kb = at as u32;
-        invariant!(at >= 1, kb as usize + 8 <= bytes.len());
+        invariant!(kb as usize == at, kb >= 1, kb as usize + 8 <= bytes.len());
 
         /*
          * Header trick: the first 4 bytes of struct bkey are
@@ -759,12 +744,32 @@ impl NodeMeta {
          * is small (<= 16) and key_u64s <= BKEY_U64s, so the addition
          * to byte 0 stays within byte 0.
          */
-        let hdr = (u32::from_le_bytes(bytes[kb as usize - 1..][..4].try_into().unwrap()) >> 8)
-            .wrapping_add((BKEY_U64S as u32).wrapping_sub(self.format.key_u64s as u32) |
-                          ((KEY_FORMAT_CURRENT - KEY_FORMAT_LOCAL_BTREE) << 8));
+        let hdr = le32_at(bytes, kb - 1) >> 8;
 
-        let mut out = Bkey::default();
-        plain_bytes_mut(&mut out)[..4].copy_from_slice(&hdr.to_le_bytes());
+        /*
+         * An unpacked key, or a format with fields that don't fit a single
+         * load, takes the slow path:
+         */
+        if unlikely(BkeyFormatBits::from_bits((hdr >> 8) as u8).format() as u32 != KEY_FORMAT_LOCAL_BTREE ||
+                    !self.byte_aligned_fields) {
+            let Ok(u) = packed_at(bytes, at).unpack(self);
+            return u;
+        }
+
+        /*
+         * Header trick below relies on the packed key's format byte being
+         * KEY_FORMAT_LOCAL_BTREE (0): the immediate add bumps it to
+         * KEY_FORMAT_CURRENT (1). Also assert that the u64s addition can't
+         * overflow byte 0 and corrupt the format byte (carry from u64s into
+         * format would silently break things).
+         */
+        ebug_assert!(hdr as u8 as usize - self.format.key_u64s as usize + BKEY_U64S <= u8::MAX as usize);
+
+        let [u64s, format, type_, pad] = hdr
+            .wrapping_add((BKEY_U64S as u32).wrapping_sub(self.format.key_u64s as u32) |
+                          ((KEY_FORMAT_CURRENT - KEY_FORMAT_LOCAL_BTREE) << 8))
+            .to_le_bytes();
+        let mut out = Bkey { u64s, format_bits: BkeyFormatBits::from_bits(format), type_, pad: [pad], ..Bkey::default() };
 
         macro_rules! unpack_fields {
             ($( ($id:ident, $($field:ident).+) ),* $(,)?) => {
@@ -775,7 +780,7 @@ impl NodeMeta {
         bkey_fields!(unpack_fields);
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
-            let check = self.format.unpack_key(k);
+            let check = self.format.unpack_key(packed_at(bytes, at));
 
             assert!(plain_bytes(&out) == plain_bytes(&check),
                     "unpacked by the node's constants to {out}, by its format to {check}");
