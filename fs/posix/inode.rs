@@ -1780,7 +1780,7 @@ pub fn set_casefold(
 /// about and truncated, as C's bitfield assignments truncate: the write it's
 /// read for goes ahead, the one that corrects it too.
 pub fn reconcile_opts_get(fs: &Fs, inode: &InodeUnpacked) -> ExtentReconcile {
-    let opts = crate::posix::inode_opts::get_inode(fs, inode);
+    let opts = crate::posix::inode_opts::get_inode(fs, &inode.opts);
 
     for (name, v) in ExtentReconcile::too_big(&opts) {
         fs.log().warn(message!(

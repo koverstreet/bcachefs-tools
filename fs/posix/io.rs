@@ -286,7 +286,7 @@ pub fn write_and_wait<M: MapBuf + Send>(fs: &Fs, op: &WriteArgs, res: &mut DiskR
 pub fn read_and_wait(fs: &Fs, inum: SubvolInum, offset: u64, inode: &InodeUnpacked, buf: &mut [u8])
     -> Result<(), BchError>
 {
-    let opts = inode_opts::get_inode(fs, inode);
+    let opts = inode_opts::get_inode(fs, &inode.opts);
 
     let mut b = BioBox::new(Buffer::nr_vecs(&&mut *buf), c::req_op_REQ_OP_READ, |b| {
         let into = &mut *buf;

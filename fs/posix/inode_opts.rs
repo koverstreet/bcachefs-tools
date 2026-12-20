@@ -26,7 +26,7 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{IoOpts, Opt, OptValue, Opts};
+use crate::opts::{InodeOpts, IoOpts, Opt, OptValue, Opts};
 use crate::posix::inode::InodeUnpacked;
 use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms, InodeFlags};
 use crate::types::Biased;
@@ -256,12 +256,12 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &IoOpts) {
 // not inlined: its unpacked inode would be in its callers' frames, under their lookups
 #[inline(never)]
 pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> IoOpts {
-    get_inode(fs, &inode::unpack(fs, k))
+    get_inode(fs, &inode::unpack(fs, k).opts)
 }
 
 /// @inode's io options: its own where it sets them, the filesystem's where it
 /// doesn't, and for each which.
-pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
+pub fn get_inode(fs: &Fs, inode: &InodeOpts) -> IoOpts {
     let mut ret = IoOpts { change_cookie: fs.opt_change_cookie.get(), ..IoOpts::default() };
 
     /*
@@ -274,7 +274,7 @@ pub fn get_inode(fs: &Fs, inode: &InodeUnpacked) -> IoOpts {
      */
     macro_rules! get {
         ($(($name:tt, $($ty:tt)+)),* $(,)?) => { $(
-            let v = inode.opts.$name.get().and_then(opts::OptValueType::known);
+            let v = inode.$name.get().and_then(opts::OptValueType::known);
             ret.from_inode.set(InodeOptId::$name, v.is_some());
             ret.$name = v.unwrap_or_else(|| fs.opts.$name.get());
         )* };

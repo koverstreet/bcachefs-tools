@@ -415,10 +415,9 @@ impl<V: Vfs> InodeInfo<V> {
         self.ei_inode.get()
     }
 
-    // not inlined: its copy of the inode would be in every IO entry point's frame
     #[inline(never)]
     pub fn io_opts(&self) -> IoOpts {
-        inode_opts::get_inode(self.fs(), &self.inode())
+        inode_opts::get_inode(self.fs(), &self.ei_inode.opts.get())
     }
 
     /// Update the VFS inode to @bi, just committed in @trans - which still
