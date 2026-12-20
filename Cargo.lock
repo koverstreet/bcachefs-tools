@@ -197,6 +197,7 @@ name = "bcachefs-sched"
 version = "0.1.0"
 dependencies = [
  "bcachefs-errno",
+ "bcachefs-vstructs",
  "corosensei",
  "io-uring",
  "libc",
