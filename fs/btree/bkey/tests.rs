@@ -7,6 +7,7 @@ use crate::format::{Bkey, BkeyType};
 use crate::posix::inode_format::InodeGeneration;
 use crate::snapshots::format::{Snapshot, Subvolume};
 use crate::types::Le32;
+use crate::util::thin::ThinRef;
 use crate::util::vstructs::{len_at, plain_bytes, plain_bytes_mut, ArmRef, Unvalidated, VStructError};
 
 /// A snapshot key from before depth, skip and btime - 24 bytes of its 64 -
@@ -133,4 +134,36 @@ fn bkey_len_short() {
 
     assert!(matches!(len_at::<BkeyI<Lru>>(plain_bytes(&b), Bkey::bytes),
                      Err(VStructError::Short { len: 40, min: 48, .. })));
+}
+
+/// A packed compare orders keys as their positions do: positions clustered so
+/// a format packs them in fields of every width, a few bits to whole words.
+#[test]
+fn packed_cmp_is_position_order() {
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+
+    for round in 0..64u32 {
+        let spread = |r: u64, bits: u32| if bits >= 64 { r } else { r & ((1u64 << bits) - 1) };
+        let (inode, offset, snapshot) = (rand(), rand(), rand() as u32);
+        let keys: [Bkey; 24] = core::array::from_fn(|_| {
+            let mut k = Bkey::default();
+            k.p = Bpos::new(inode.wrapping_add(spread(rand(), round % 3)),
+                            offset.wrapping_add(spread(rand(), round)),
+                            snapshot.wrapping_add(spread(rand(), round % 33) as u32)).into();
+            k
+        });
+
+        let mut st = BkeyFormatState::new();
+        keys.iter().for_each(|k| st.add_key(k));
+        let f = st.done();
+        let packed = keys.each_ref().map(|k| f.pack_key(k).expect("a key packs in its own format"));
+
+        for (l, lp) in keys.iter().zip(&packed) {
+            for (r, rp) in keys.iter().zip(&packed) {
+                let c = f.try_cmp_bits::<Unvalidated>(f.key_bits(), ThinRef::from(&**lp), ThinRef::from(&**rp));
+                assert_eq!(c, Ok(Bpos::from(l.p).cmp(&Bpos::from(r.p))), "{} vs {}, round {round}", l.p, r.p);
+            }
+        }
+    }
 }

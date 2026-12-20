@@ -104,6 +104,13 @@ fn prev_word(p: u32) -> u32 {
     if cfg!(target_endian = "little") { p.wrapping_add(1) } else { p.wrapping_sub(1) }
 }
 
+fn words_high_first(k: &[u64]) -> impl Iterator<Item = &u64> {
+    #[cfg(target_endian = "little")]
+    return k.iter().rev();
+    #[cfg(target_endian = "big")]
+    return k.iter();
+}
+
 /// The walks over a key's words read the one past its last before they stop.
 fn word(k: &[u64], p: u32) -> u64 {
     k.get(p as usize).copied().unwrap_or(0)
@@ -481,43 +488,36 @@ impl BkeyFormat {
     pub(super) fn try_cmp_bits<S: State>(&self, mut nr_key_bits: u32, l: ThinRef<'_, BkeyP<S>>, r: ThinRef<'_, BkeyP<S>>)
         -> Result<Ordering, S::Err<BadU64s>>
     {
+        let n = self.key_u64s as usize;
         let (l, r) = (l.as_slice(), r.as_slice());
-        let mut p = high_word_offset(self);
 
         if nr_key_bits == 0 {
             return Ok(Ordering::Equal);
         }
 
-        S::check((p as usize) < l.len(), || BadU64s)?;
-        S::check((p as usize) < r.len(), || BadU64s)?;
+        S::check(n <= l.len() && n <= r.len(), || BadU64s)?;
 
         /* for big endian, skip past header */
         nr_key_bits += HIGH_BIT_OFFSET;
-        let mut l_v = l[p as usize] & (!0u64 >> HIGH_BIT_OFFSET);
-        let mut r_v = r[p as usize] & (!0u64 >> HIGH_BIT_OFFSET);
+        let mut mask = !0u64 >> HIGH_BIT_OFFSET;
 
-        loop {
+        for (&l_v, &r_v) in words_high_first(&l[..n]).zip(words_high_first(&r[..n])) {
+            let (mut l_v, mut r_v) = (l_v & mask, r_v & mask);
+            mask = !0;
+
             if nr_key_bits < 64 {
                 l_v >>= 64 - nr_key_bits;
                 r_v >>= 64 - nr_key_bits;
-                nr_key_bits = 0;
-            } else {
-                nr_key_bits -= 64;
+                return Ok(l_v.cmp(&r_v));
             }
+            nr_key_bits -= 64;
 
             if nr_key_bits == 0 || l_v != r_v {
-                break;
+                return Ok(l_v.cmp(&r_v));
             }
-
-            p = next_word(p);
-            S::check((p as usize) < l.len(), || BadU64s)?;
-            S::check((p as usize) < r.len(), || BadU64s)?;
-
-            l_v = l[p as usize];
-            r_v = r[p as usize];
         }
 
-        Ok(l_v.cmp(&r_v))
+        Ok(Ordering::Equal)
     }
 }
 
