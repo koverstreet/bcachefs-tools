@@ -198,6 +198,11 @@ fn atomic_read(lock: &SixLock) -> u32 {
 }
 
 #[inline(always)]
+fn atomic_read_acquire(lock: &SixLock) -> u32 {
+    lock.state.load(Acquire) as u32
+}
+
+#[inline(always)]
 fn six_set_bitmask(lock: &SixLock, mask: u32) {
     if atomic_read(lock) & mask != mask {
         lock.state.fetch_or(mask as i32, Relaxed);
@@ -323,7 +328,7 @@ fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: ThreadId, try_: bool)
 
         fence(SeqCst);
 
-        old = atomic_read(lock);
+        old = atomic_read_acquire(lock);
         if old & l.lock_fail == 0 {
             Trylock::Acquired
         } else {
@@ -362,6 +367,7 @@ fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: ThreadId, try_: bool)
                 Trylock::Failed
             }
         } else if ret {
+            fence(Acquire);
             Trylock::Acquired
         } else {
             Trylock::Failed
