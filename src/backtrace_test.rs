@@ -13,15 +13,17 @@ use bcachefs_kernel::os::time::Duration;
 use bcachefs_kernel::util::backtrace::{prt_current_backtrace, prt_task_backtrace};
 use bcachefs_kernel::util::Printbuf;
 
-#[test]
 #[inline(never)]
+fn backtrace_here() -> String {
+    let mut out = Printbuf::new();
+    prt_current_backtrace(&mut out, 0).expect("a backtrace");
+    out.as_str().to_owned()
+}
+
+#[test]
 fn backtrace_current() {
-    let out = run_in_kthread(c"test", || {
-        let mut out = Printbuf::new();
-        prt_current_backtrace(&mut out, 0).expect("a backtrace");
-        out.as_str().to_owned()
-    });
-    assert!(out.contains("backtrace_current"), "no backtrace_current in:\n{out}");
+    let out = run_in_kthread(c"test", backtrace_here);
+    assert!(out.contains("backtrace_test::backtrace_here"), "no backtrace_test::backtrace_here in:\n{out}");
 }
 
 static PARKED: Mutex<Option<ThreadRef>> = Mutex::new(None);

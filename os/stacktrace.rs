@@ -9,6 +9,7 @@ use crate::util::alloc::{AllocError, Vec};
 
 /// @thread's stack, @skipnr frames in - and the frame saving it, for current -
 /// into @stack, grown till it fits: an error if it can't be, what fit kept.
+#[inline(never)]
 pub fn save(stack: &mut Vec<usize>, thread: LiveThread<'_>, skipnr: u32) -> Result<(), AllocError> {
     #[cfg(CONFIG_STACKTRACE)]
     {

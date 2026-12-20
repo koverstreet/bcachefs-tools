@@ -153,6 +153,7 @@ pub fn prt_backtrace(out: &mut Printbuf, stack: &[usize]) {
 
 /// @thread's stack, @skipnr frames in, to @out: what fit, if growing to fit
 /// failed.
+#[inline(never)]
 pub fn prt_task_backtrace(out: &mut Printbuf, thread: LiveThread<'_>, skipnr: u32) -> Result<(), AllocError> {
     let skipnr = skipnr + (thread.id() == ThreadId::current()) as u32;
 
