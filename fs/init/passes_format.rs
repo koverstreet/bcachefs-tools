@@ -262,6 +262,10 @@ pub enum RecoveryPass {
     /// btree node pointers
     #[stable(46)] #[when(ONLINE)]
     btree_bitmap_gc,
+    /// Delete accounting keys that have gone to zero and are out of the
+    /// journal's replay window
+    #[stable(52)] #[when(ONLINE, FSCK)]
+    delete_zeroed_accounting,
     /// Verify root inode is readable before completing recovery
     #[stable(42)] #[when(ALWAYS, SILENT)]
     lookup_root_inode,

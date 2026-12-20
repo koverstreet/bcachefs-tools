@@ -25,17 +25,23 @@
 //! runs when a journal write moves last_seq_ondisk, and in stop_rw(). Keys
 //! zeroed while going read-only would wait for a journal write that never
 //! comes, so stop_rw() makes one when nothing else is left to flush.
+//!
+//! The list is lost in a crash, and keys that went to zero before this existed
+//! were never noted. The delete_zeroed_accounting recovery pass walks the btree
+//! for them: it deletes the ones past last_seq_ondisk and notes the rest. It
+//! runs in fsck.
 
 use core::ptr::NonNull;
 use crate::alloc::accounting::{self, Accounting};
 use crate::alloc::accounting_mem::bversion_journal_seq;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::BkeySC;
+use crate::btree::bkey::{BkeySC, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
 use crate::errcode::BchError;
 use crate::format::{Bpos, Btree};
 use crate::fs::Fs;
+use crate::init::progress::Progress;
 use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::os::workqueue::ReffedWork;
 use crate::util::alloc::{flags, AllocError, Vec};
@@ -86,18 +92,42 @@ fn zeroed_since(k: BkeySC<'_>) -> Option<u64> {
         .then(|| bversion_journal_seq(k.k.bversion))
 }
 
+fn delete_or_note(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, since: Option<u64>, last_seq: u64)
+    -> Result<(), BchError>
+{
+    match since {
+        Some(seq) if seq < last_seq => t.delete_at(iter, UpdateTriggerFlags::NOJOURNAL),
+        Some(_)                     => {
+            t.fs().accounting_zeroed_note(iter.pos());
+            Ok(())
+        }
+        None                        => Ok(()),
+    }
+}
+
 fn delete_zeroed(t: &TransAttempt<'_>, batch: &[ZeroedBox], last_seq: u64) -> Result<(), BchError> {
     for z in batch {
         let mut iter = BtreeIter::new(t, Btree::accounting, z.pos, BtreeIterFlags::INTENT);
         let Some(k) = iter.peek_slot(t)? else { continue };
-        match zeroed_since(k) {
-            Some(seq) if seq < last_seq => t.delete_at(&iter, UpdateTriggerFlags::NOJOURNAL)?,
-            Some(_)                     => t.fs().accounting_zeroed_note(z.pos),
-            None                        => {}
-        }
+        let since = zeroed_since(k);
+        delete_or_note(t, &iter, since, last_seq)?;
     }
     Ok(())
 }
+
+fn delete_zeroed_accounting(fs: &Fs) -> Result<(), BchError> {
+    let progress = Progress::recovery(fs, c"delete_zeroed_accounting", &[Btree::accounting], &[]);
+    let last_seq = fs.journal.lock.last_seq_ondisk.get();
+    let trans = crate::btree_trans!(fs);
+
+    let mut iter = BtreeIter::new(&trans, Btree::accounting, POS_MIN, BtreeIterFlags::PREFETCH);
+    iter.for_each_commit(&trans, None, CommitFlags::NO_ENOSPC, |t, iter, k| {
+        progress.update(t, iter)?;
+        delete_or_note(t, iter, zeroed_since(k), last_seq)
+    })
+}
+
+crate::recovery_pass!(delete_zeroed_accounting => delete_zeroed_accounting);
 
 impl Fs {
     pub(crate) fn accounting_zeroed_note(&self, pos: Bpos) {
