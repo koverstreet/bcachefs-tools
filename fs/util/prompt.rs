@@ -7,7 +7,7 @@
 //! the redirect's other end, src/thread_with_file.rs's relay, shows it as the
 //! tools would and writes back what was said, for the kernel to parse.
 
-use core::time::Duration;
+use crate::os::time::{Coarse, Duration};
 
 use crate::prt;
 use crate::util::Printbuf;
@@ -21,7 +21,7 @@ mod userspace;
 #[cfg(not(kernel))]
 pub use userspace::*;
 
-pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const PROMPT_TIMEOUT: Duration<Coarse> = Duration::from_secs(60);
 
 /// The only place an answer is written down: both rendered forms and the parse
 /// derive from this, so a question cannot offer a letter it will not accept.
@@ -57,7 +57,7 @@ pub struct Question<'a, A> {
     pub uuid: &'a str,
     /// `None` waits indefinitely - what `--timeout=0` means to
     /// systemd-ask-password.
-    pub timeout: Option<Duration>,
+    pub timeout: Option<Duration<Coarse>>,
 }
 
 /// What came of a question. A reply that's none of its answers is never one:

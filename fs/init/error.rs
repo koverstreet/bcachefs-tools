@@ -389,6 +389,7 @@ const CHOICES: &[Choice<Answer>] = &[
 /// without one: with @trans unlocked, and after two seconds, unlocked long.
 #[cfg(kernel)]
 fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_>>, q: &Question<'_, Answer>) -> Answer {
+    use crate::os::time::Duration;
     use crate::util::prompt::Slow;
 
     let Some(p) = Prompt::for_fs(fs) else {
@@ -401,7 +402,7 @@ fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_>>, q: &Question<'_, Answer
     }
     let mut unlock_long = trans.map(|t| move || t.unlock_long());
     let slow = unlock_long.as_mut()
-        .map(|then| Slow { after: core::time::Duration::from_secs(2), then });
+        .map(|then| Slow { after: Duration::from_secs(2), then });
 
     match p.put(q, slow) {
         Reply::Answer(a) => a,

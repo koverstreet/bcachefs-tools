@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use crate::os::time::{Coarse, Duration, Instant};
 use zeroize::Zeroizing;
 
 const ASK_PASSWORD_DIR: &str = "/run/systemd/ask-password";
@@ -83,7 +83,7 @@ struct Ask<'a> {
     brief:   &'a str,
     alarm:   bool,
     uuid:    &'a str,
-    timeout: Option<Duration>,
+    timeout: Option<Duration<Coarse>>,
 }
 
 /// Something that can settle a question by happening.
@@ -260,13 +260,13 @@ fn stdin_is_dev_null() -> bool {
 /// whole line has been typed, and the read that follows will not block either.
 fn wait(
     fd: BorrowedFd<'_>,
-    timeout: Option<Duration>,
+    timeout: Option<Duration<Coarse>>,
     mut watch: Option<&mut dyn Watch>,
 ) -> Result<Waited> {
-    let start = Instant::now();
+    let end = timeout.map(|t| Instant::now() + t);
 
     loop {
-        let deadline = timeout.map(|t| t.checked_sub(start.elapsed()).unwrap_or_default());
+        let deadline = end.map(|end| end - Instant::now());
 
         let watched = watch.as_ref().map(|w| w.as_fd());
 
@@ -304,7 +304,7 @@ fn wait(
 
 /// systemd-ask-password, as every question is put through it: the message is
 /// the caller's, last.
-fn ask_password(id: &str, timeout: Option<Duration>) -> Command {
+fn ask_password(id: &str, timeout: Option<Duration<Coarse>>) -> Command {
     let mut command = Command::new(ask_password_path().unwrap_or_else(|| "systemd-ask-password".into()));
     command
         // Reached either with no tty, where this is a no-op (measured:

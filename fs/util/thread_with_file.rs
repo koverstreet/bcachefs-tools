@@ -33,7 +33,6 @@
 use core::ops::Deref;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use core::time::Duration;
 use crate::c;
 use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::locking::{Locked, SpinLockIrq};
@@ -41,7 +40,7 @@ use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
     UserBuf};
 use crate::os::kernel::current_comm;
-use crate::os::time;
+use crate::os::time::{Coarse, Duration};
 use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
@@ -260,9 +259,9 @@ impl StdioRedirect {
 
     /// A line of input, newline and all, into @line - waiting at most @timeout,
     /// None being forever: ETIME if it runs out, EPIPE if the file's closed.
-    pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration>) -> Result<(), Errno> {
+    pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration<Coarse>>) -> Result<(), Errno> {
         let input = &self.input;
-        let how = Sleep::IDLE.timeout(timeout.map_or(time::Duration::MAX, Into::into));
+        let how = Sleep::IDLE.timeout(timeout.unwrap_or(Duration::MAX));
         loop {
             let n = input.events.wait_until(how, || {
                 if self.done() {
