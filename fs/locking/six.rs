@@ -322,7 +322,7 @@ fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: ThreadId, try_: bool)
 
         fence(SeqCst);
 
-        old = atomic_read(lock);
+        old = lock.state.load(Acquire) as u32;
         if old & l.lock_fail == 0 {
             Trylock::Acquired
         } else {
@@ -361,6 +361,7 @@ fn __do_six_trylock(lock: &SixLock, ty: SixLockType, task: ThreadId, try_: bool)
                 Trylock::Failed
             }
         } else if ret {
+            fence(Acquire);
             Trylock::Acquired
         } else {
             Trylock::Failed
