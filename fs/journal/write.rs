@@ -844,6 +844,7 @@ fn write_done(w: &JournalBuf, written: Written) {
     if done.last_seq_ondisk_moved {
         fs.reset_alloc_cursors();
         fs.do_discards_async();
+        fs.accounting_zeroed_kick();
     }
 
     if done.any {

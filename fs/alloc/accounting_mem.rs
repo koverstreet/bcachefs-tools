@@ -234,8 +234,11 @@ fn insert_locked(fs: &Fs, a: Delta<'_>, mark: &mut MarkWrite<'_>) -> Result<(), 
 
 /// A write buffer flush has left @k's position at zero: its replicas entry, if
 /// it has one, dies once the journal is durable through the newest key
-/// coalesced into @k - its version.
+/// coalesced into @k - its version. The key is deleted once journal replay is
+/// past it.
 pub fn flushed_zero(fs: &Fs, k: &BkeyI) {
+    fs.accounting_zeroed_note(k.k.p.into());
+
     let pos = DiskAccountingPos::from_bpos(k.k.p);
     let Some(e) = replicas_entry(&pos) else { return };
 

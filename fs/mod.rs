@@ -132,6 +132,7 @@ pub mod alloc {
     pub mod accounting;
     pub mod accounting_format;
     pub mod accounting_mem;
+    pub mod accounting_zeroed;
     pub mod background;
     pub mod backpointers;
     pub mod bucket_alloc;

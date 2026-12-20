@@ -54,12 +54,14 @@ impl Fs {
             clean_passes += 1;
 
             self.do_discards_going_ro();
+            let zeroed_waiting = self.accounting_zeroed_delete();
 
             let progress = self.btree_write_buffer_flush_going_ro() ||
                 self.btree_key_cache_flush_going_ro().unwrap_or(true) ||
                 self.btree_interior_updates_flush() ||
                 self.journal_flush_all_pins() ||
-                self.btree_flush_all_writes();
+                self.btree_flush_all_writes() ||
+                (zeroed_waiting && self.journal.__meta().is_ok());
             if progress || seq != self.journal_cur_seq() {
                 seq = self.journal_cur_seq();
                 clean_passes = 0;

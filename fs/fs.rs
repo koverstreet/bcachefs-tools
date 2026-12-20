@@ -370,6 +370,8 @@ pub struct Fs {
     #[pin]
     #[init(LockedBy::new(crate::alloc::accounting_mem::Table::default(), ()))]
     pub(crate) accounting: LockedBy<crate::alloc::accounting_mem::Table, (), MarkLockAt>,
+    #[pin]
+    pub(crate) accounting_zeroed: crate::alloc::accounting_zeroed::AccountingZeroed,
     /// The replicas table, behind its own lock: alloc/replicas.rs's alone.
     #[pin]
     #[init(crate::new_lock!(crate::alloc::replicas::ReplicasCpu::new(), "Fs::replicas"))]
