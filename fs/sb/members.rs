@@ -59,7 +59,7 @@ use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{AsLockedBy, MemallocFlags};
 use crate::os::blkdev::{self, BlockDevice};
 use crate::os::kernel::{READ, WRITE};
-use crate::os::time::{Coarse, Duration, Instant, Local, UNIX_EPOCH};
+use crate::os::time::{Coarse, Deadline, Duration, Instant, Local, Slack, UNIX_EPOCH};
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
@@ -872,7 +872,8 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
                                      RunRecoveryPassFlags::ratelimit);
     }
 
-    fs.maybe_schedule_btree_bitmap_gc.queue(Queue::system_long(), Duration::from_secs(24 * 60 * 60));
+    fs.maybe_schedule_btree_bitmap_gc.queue(Queue::system_long(),
+                                            Deadline::after(Duration::from_secs(24 * 60 * 60), Slack::Quarter));
 }
 
 impl Fs {

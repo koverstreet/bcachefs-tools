@@ -10,7 +10,7 @@ use crate::util::late::{Late, LateLock};
 use crate::util::place::{Contained, Enclosing, OnePath, Path, Place, Within};
 use crate::util::refcount::{RefGuard, TryRefcount};
 use cstruct_macros::Fields;
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 use core::marker::PhantomData;
 use pin_init::{pin_data, pin_init, pinned_drop};
 
@@ -383,26 +383,25 @@ impl<F: WorkFunc, Refs: WorkRefs<Parent<F>>> DelayedWork<F, Refs>
 where
     F::At: Place<Type = Self>,
 {
-    /// Run F on @on's queue after @delay, holding its Refs:
-    /// queue_delayed_work(). False if they can't all be had, as ReffedWork's.
-    /// Queued already, that run, and its refs, are the ones there'll be.
-    pub fn queue<'a>(&'a self, on: Refs::On<'a>, delay: Duration<Coarse>) -> bool {
+    /// Run F on @on's queue at @at, holding its Refs: queue_delayed_work().
+    /// False if they can't all be had, as ReffedWork's. Queued already, that
+    /// run, and its refs, are the ones there'll be.
+    pub fn queue<'a>(&'a self, on: Refs::On<'a>, at: Deadline<Coarse>) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };
-        if unsafe { self.work.queue(wq, delay) } {
+        if unsafe { self.work.queue(wq, at) } {
             core::mem::forget(r);
         }
         true
     }
 
-    /// queue(), re-armed for @delay from now if it was queued:
-    /// mod_delayed_work().
-    pub fn modify<'a>(&'a self, on: Refs::On<'a>, delay: Duration<Coarse>) -> bool {
+    /// queue(), re-armed for @at if it was queued: mod_delayed_work().
+    pub fn modify<'a>(&'a self, on: Refs::On<'a>, at: Deadline<Coarse>) -> bool {
         let p = self.container();
         let wq = Refs::queue_of(p, on);
         let Some(r) = Refs::tryget(p) else { return false };
-        if !unsafe { self.work.modify(wq, delay) } {
+        if !unsafe { self.work.modify(wq, at) } {
             // queued anew: the run's
             core::mem::forget(r);
         }

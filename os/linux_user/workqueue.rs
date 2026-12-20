@@ -37,7 +37,7 @@ use crate::util::ffi::Opaque;
 use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
@@ -314,22 +314,22 @@ impl RawDelayedWork {
         self.work.get()
     }
 
-    /// Run on @wq after @delay: queue_delayed_work(). False if it was
-    /// already queued - then that run is the one there'll be.
+    /// Run on @wq at @at: queue_delayed_work(). False if it was already
+    /// queued - then that run is the one there'll be.
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn queue(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
-        unsafe { queues::queue_delayed_work(wq.as_ptr(), self.as_ptr(), delay) }
+    pub unsafe fn queue(&self, wq: &Queue, at: Deadline<Coarse>) -> bool {
+        unsafe { queues::queue_delayed_work(wq.as_ptr(), self.as_ptr(), at) }
     }
 
-    /// Run on @wq after @delay, from now - re-armed if it was already
-    /// queued: mod_delayed_work().
+    /// Run on @wq at @at - re-armed if it was already queued:
+    /// mod_delayed_work().
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn modify(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
-        unsafe { queues::mod_delayed_work(wq.as_ptr(), self.as_ptr(), delay) }
+    pub unsafe fn modify(&self, wq: &Queue, at: Deadline<Coarse>) -> bool {
+        unsafe { queues::mod_delayed_work(wq.as_ptr(), self.as_ptr(), at) }
     }
 
     /// Not queued any more - a run under way still runs: cancel_delayed_work().

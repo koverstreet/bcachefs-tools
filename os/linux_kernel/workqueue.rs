@@ -33,7 +33,7 @@ use cstruct_macros::stable_enum;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use crate::util::ffi::c_ulong;
-use super::time::{Coarse, Duration};
+use super::time::{Coarse, Deadline, Instant};
 use core::marker::PhantomPinned;
 use core::ptr::NonNull;
 
@@ -329,9 +329,10 @@ pub struct RawDelayedWork {
 unsafe impl Send for RawDelayedWork {}
 unsafe impl Sync for RawDelayedWork {}
 
-/// Clamped to MAX_JIFFY_OFFSET, as msecs_to_jiffies() clamps.
-fn jiffies_arg(d: Duration<Coarse>) -> usize {
-    d.ticks().min((isize::MAX >> 1) as u64 - 1) as usize
+/// The jiffies from now till @at, clamped to MAX_JIFFY_OFFSET, as
+/// msecs_to_jiffies() clamps; its slack is the timer wheel's.
+fn jiffies_arg(at: Deadline<Coarse>) -> usize {
+    (at.until - Instant::now()).ticks().min((isize::MAX >> 1) as u64 - 1) as usize
 }
 
 impl RawDelayedWork {
@@ -362,24 +363,24 @@ impl RawDelayedWork {
         self.work.get()
     }
 
-    /// Run on @wq after @delay: queue_delayed_work(). False if it was
-    /// already queued - then that run is the one there'll be.
+    /// Run on @wq at @at: queue_delayed_work(). False if it was already
+    /// queued - then that run is the one there'll be.
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn queue(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
-        unsafe { c::queue_delayed_work(wq.as_ptr(), self.as_ptr(), jiffies_arg(delay) as c_ulong) }
+    pub unsafe fn queue(&self, wq: &Queue, at: Deadline<Coarse>) -> bool {
+        unsafe { c::queue_delayed_work(wq.as_ptr(), self.as_ptr(), jiffies_arg(at) as c_ulong) }
     }
 
-    /// Run on @wq after @delay, from now - re-armed if it was already
-    /// queued: mod_delayed_work().
+    /// Run on @wq at @at - re-armed if it was already queued:
+    /// mod_delayed_work().
     ///
     /// # Safety
     /// As RawWork::queue()'s.
-    pub unsafe fn modify(&self, wq: &Queue, delay: Duration<Coarse>) -> bool {
+    pub unsafe fn modify(&self, wq: &Queue, at: Deadline<Coarse>) -> bool {
         unsafe {
             kernel::bindings::mod_delayed_work_on(kernel::bindings::wq_misc_consts_WORK_CPU_UNBOUND as i32,
-                                                  wq.as_ptr().cast(), self.as_ptr().cast(), jiffies_arg(delay))
+                                                  wq.as_ptr().cast(), self.as_ptr().cast(), jiffies_arg(at))
         }
     }
 

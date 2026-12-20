@@ -40,7 +40,7 @@ use crate::journal::validate::jset_validate;
 use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
 use crate::os::bio::{BioHead, BioRange, MappedPages};
 use crate::os::kernel::{unlikely, WRITE};
-use crate::os::time::{Duration, Instant, UNIX_EPOCH};
+use crate::os::time::{Deadline, Duration, Instant, Slack, UNIX_EPOCH};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
 use crate::sb::{members::{DevIoRef, DevWriteRefKind}, members_format::MEMBERS_MAX};
@@ -1579,7 +1579,8 @@ impl Journal {
              * journal_flush_delay.
              */
             if seq != fs.journal_cur_seq() {
-                self.write_work.modify(Own, Duration::from_millis(fs.opts().journal_flush_delay.get().into()));
+                let delay = Duration::from_millis(fs.opts().journal_flush_delay.get().into());
+                self.write_work.modify(Own, Deadline::after(delay, Slack::Quarter));
             } else {
                 self.write_work.cancel();
             }

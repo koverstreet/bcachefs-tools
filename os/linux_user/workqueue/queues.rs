@@ -30,7 +30,7 @@
 use crate::c;
 use crate::os::kthread::kthread_create_name;
 use crate::os::sched::{kthread_should_stop, kthread_stop};
-use crate::os::time::{Coarse, Deadline, Duration, Instant};
+use crate::os::time::{Coarse, Deadline};
 use crate::os::timer::TimerList;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::ptr::null_mut;
@@ -99,7 +99,7 @@ impl Workqueue {
 
 /// A delayed work, till @at: queued on @wq then.
 struct Delayed {
-    at:    Instant<Coarse>,
+    at:    Deadline<Coarse>,
     dwork: *mut delayed_work,
     wq:    *mut Workqueue,
 }
@@ -339,18 +339,17 @@ pub(super) unsafe fn queue_work(wq: *mut Workqueue, work: *mut work_struct) -> b
 }
 
 fn arm_delayed_timer(st: &State) {
-    if let Some(at) = st.delayed.iter().map(|d| d.at).min() {
-        st.delayed_timer.modify(Deadline::at(at, Duration::ZERO));
+    if let Some(at) = st.delayed.iter().map(|d| d.at).reduce(Deadline::min) {
+        st.delayed_timer.modify(at);
     }
 }
 
 unsafe fn delayed_work_timer_fn(_timer: *mut TimerList) {
     let mut st = WQ_LOCK.lock();
-    let now = Instant::now();
 
     let mut i = 0;
     while i < st.delayed.len() {
-        if st.delayed[i].at <= now {
+        if st.delayed[i].at.passed() {
             let d = st.delayed.swap_remove(i);
             __queue_work(&mut st, d.wq, unsafe { &raw mut (*d.dwork).work });
         } else {
@@ -360,22 +359,21 @@ unsafe fn delayed_work_timer_fn(_timer: *mut TimerList) {
     arm_delayed_timer(&st);
 }
 
-fn __queue_delayed_work(st: &mut State, wq: *mut Workqueue, dwork: *mut delayed_work, delay: Duration<Coarse>) {
-    if delay.is_zero() {
+fn __queue_delayed_work(st: &mut State, wq: *mut Workqueue, dwork: *mut delayed_work, at: Deadline<Coarse>) {
+    if at.passed() {
         __queue_work(st, wq, unsafe { &raw mut (*dwork).work });
         return;
     }
 
-    st.delayed.push(Delayed { at: Instant::now() + delay, dwork, wq });
+    st.delayed.push(Delayed { at, dwork, wq });
     arm_delayed_timer(st);
 }
 
-pub unsafe fn queue_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work,
-                                 delay: Duration<Coarse>) -> bool {
+pub unsafe fn queue_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work, at: Deadline<Coarse>) -> bool {
     let mut st = WQ_LOCK.lock();
     let ret = set_work_pending(unsafe { &raw mut (*dwork).work });
     if ret {
-        __queue_delayed_work(&mut st, wq, dwork, delay);
+        __queue_delayed_work(&mut st, wq, dwork, at);
     }
     ret
 }
@@ -432,12 +430,11 @@ pub unsafe fn cancel_work_sync(work: *mut work_struct) -> bool {
     ret
 }
 
-pub unsafe fn mod_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work,
-                               delay: Duration<Coarse>) -> bool {
+pub unsafe fn mod_delayed_work(wq: *mut Workqueue, dwork: *mut delayed_work, at: Deadline<Coarse>) -> bool {
     let mut st = WQ_LOCK.lock();
     let ret = grab_pending(&mut st, unsafe { &raw mut (*dwork).work }, true);
 
-    __queue_delayed_work(&mut st, wq, dwork, delay);
+    __queue_delayed_work(&mut st, wq, dwork, at);
     ret
 }
 

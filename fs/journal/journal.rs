@@ -1502,7 +1502,8 @@ impl Journal {
 
         drop(early);
 
-        self.write_work.queue(Own, Duration::from_millis(fs.opts().journal_flush_delay.get().into()));
+        self.write_work.queue(Own, Deadline::after(Duration::from_millis(fs.opts().journal_flush_delay.get().into()),
+                                                   Slack::Quarter));
 
         Ok(())
     }
