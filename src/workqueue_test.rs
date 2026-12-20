@@ -23,6 +23,8 @@
 use bcachefs_kernel::util::task::{waiter, Completion, Done, Resumable};
 use bcachefs_kernel::util::task::{self, TASKS};
 use bcachefs_kernel::os::workqueue::Queue;
+use bcachefs_kernel::util::futex::EventCount;
+use bcachefs_kernel::util::sleep::Sleep;
 
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
@@ -58,25 +60,28 @@ fn within(secs: u64, f: impl FnOnce() + Send + 'static) {
 
 /// Two tasks on one queue, the first blocking until the second runs.
 ///
-/// What one worker per queue cannot serve: the worker blocks inside task A,
+/// What one worker per queue cannot serve: the worker sleeps inside task A,
 /// and task B - the thing that would release it - is queued behind A on the
 /// same queue. par's workqueue jobs block like A.
 #[test]
 fn a_blocking_task_does_not_own_the_queue() {
+    static RELEASED: AtomicBool = AtomicBool::new(false);
+    static EV: EventCount = EventCount::new();
+
     within(30, || {
         let q = Queue::system_dfl();
-        let (release, blocked) = mpsc::channel::<()>();
         let (finish, finished) = mpsc::channel::<()>();
 
-        // A synchronous wait inside the poll, deliberately: work items are
-        // allowed to block, and this executor's tasks are work items.
+        // A sleeping wait inside the poll, deliberately: work items may
+        // sleep, and this executor's tasks are work items.
         spawn(q, async move {
-            blocked.recv().unwrap();
+            let _ = EV.wait_until(Sleep::UNINTERRUPTIBLE, || RELEASED.load(Ordering::SeqCst).then_some(()));
             finish.send(()).unwrap();
         });
 
         spawn(q, async move {
-            release.send(()).unwrap();
+            RELEASED.store(true, Ordering::SeqCst);
+            EV.wake();
         });
 
         finished.recv().unwrap();
