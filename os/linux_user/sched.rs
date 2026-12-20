@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The scheduler is bcachefs-sched's, RCU with it; here is what of it is the
-//! os's: a CPU's bring-up, its percpu slot, which run_in_kthread() and
-//! kthread_create_name() give the executors; and ThreadRef, and PreemptOff.
+//! The scheduler is bcachefs-sched's, RCU with it; here are ThreadRef and
+//! PreemptOff.
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -60,13 +59,4 @@ impl Drop for ThreadRef {
     fn drop(&mut self) {
         unsafe { put_task_struct(self.0.as_ptr()) };
     }
-}
-
-pub fn cpu_online() {
-    super::percpu::cpu_init();
-}
-
-pub fn run_in_kthread<R: Send>(name: &core::ffi::CStr, f: impl FnOnce() -> R + Send) -> R {
-    set_cpu_online(cpu_online);
-    bcachefs_sched::user::run_in_kthread(name, f)
 }

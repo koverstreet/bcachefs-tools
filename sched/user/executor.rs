@@ -5,16 +5,16 @@
 //! each until it sleeps, or until its slice is up and it calls cond_resched().
 //! Nothing preempts a coroutine.
 //!
-//! An executor's thread first runs set_cpu_online()'s function - the
-//! kernel's CPU bring-up: what the os keeps per CPU, its percpu memory -
-//! before any coroutine; and, as at boot, the CPUs come up one at a time,
-//! before there's any kthread: nothing it takes is contended, and it sleeps
-//! on nothing. Then it runs nothing of its own, and it's no task: it runs the
-//! next coroutine queued, or reaps its CPU's IO and fires its timers - its
-//! interrupts, with no current - or sleeps on its ring till there's one to
-//! run: on @state, IDLE, which a wake from another thread swaps back and
-//! futex-wakes. A wake queues a coroutine - on @incoming from another thread,
-//! on the run queue from its own CPU - then wakes the executor.
+//! The CPUs are the ones online at startup, by their numbers: possible_cpus(),
+//! smp_processor_id(). All the executors start together, the first time one
+//! is needed.
+//!
+//! An executor has no current task of its own. Its loop runs the next queued
+//! coroutine, reaps its CPU's completed IO and fires its due timers - its
+//! interrupts - and when there's nothing to run, sleeps on its ring. It sleeps
+//! with @state IDLE; a wake from another thread swaps @state back and
+//! futex-wakes it. A wake queues the coroutine - on @incoming from another
+//! thread, on the run queue from the executor's own - then kicks the executor.
 //!
 //! kthread_create() builds a coroutine unstarted, so nothing is on its stack
 //! yet and it can be made on any thread. It goes on the creating thread's
@@ -60,6 +60,7 @@ const RUNNING: u32 = 0;
 const IDLE: u32 = 1;
 
 pub struct Executor {
+    cpu:      u32,
     state:    AtomicU32,
     incoming: AtomicPtr<Thread>,
     rcu:      RcuCpu,
@@ -76,50 +77,49 @@ thread_local! {
     static LOCAL:       RefCell<Local> = const { RefCell::new(Local { runq: VecDeque::new(), timers: Vec::new() }) };
 }
 
+static CPUS: OnceLock<Box<[u32]>> = OnceLock::new();
 static EXECUTORS: OnceLock<&'static [Executor]> = OnceLock::new();
 static NEXT: AtomicUsize = AtomicUsize::new(0);
-static CPU_ONLINE: OnceLock<fn()> = OnceLock::new();
 
-pub fn set_cpu_online(f: fn()) {
-    let _ = CPU_ONLINE.set(f);
+pub fn possible_cpus() -> &'static [u32] {
+    CPUS.get_or_init(|| {
+        const STAT: &str = "/proc/stat";
+
+        let stat = std::fs::read_to_string(STAT).unwrap_or_else(|e| panic!("reading {STAT}: {e}"));
+        let cpus: Box<[u32]> = stat.lines()
+            .filter_map(|l| l.strip_prefix("cpu")?.split_once(' ')?.0.parse().ok())
+            .collect();
+        assert!(!cpus.is_empty(), "no cpuN lines in {STAT}");
+        cpus
+    })
 }
 
-fn online_cpus() -> Vec<usize> {
-    const STAT: &str = "/proc/stat";
+pub fn nr_cpus() -> u32 {
+    possible_cpus().len() as u32
+}
 
-    let stat = std::fs::read_to_string(STAT).unwrap_or_else(|e| panic!("reading {STAT}: {e}"));
-    let cpus: Vec<usize> = stat.lines()
-        .filter_map(|l| l.strip_prefix("cpu")?.split_once(' ')?.0.parse().ok())
-        .collect();
-    assert!(!cpus.is_empty(), "no cpuN lines in {STAT}");
-    cpus
+pub fn smp_processor_id() -> u32 {
+    this().expect("smp_processor_id() off an executor: an OS thread runs no fs code").cpu
 }
 
 fn executors() -> &'static [Executor] {
     EXECUTORS.get_or_init(|| {
-        let cpus = online_cpus();
-
-        let all: &'static [Executor] = Box::leak(cpus.iter().map(|_| Executor {
+        let all: &'static [Executor] = Box::leak(possible_cpus().iter().map(|&cpu| Executor {
+            cpu,
             state:    AtomicU32::new(RUNNING),
             incoming: AtomicPtr::new(null_mut()),
             rcu:      RcuCpu::new(),
         }).collect());
 
-        for (e, &cpu) in all.iter().zip(&cpus) {
-            let (online, is_online) = std::sync::mpsc::channel();
+        for e in all {
             std::thread::Builder::new()
-                .name(format!("executor/{cpu}"))
-                .spawn(move || executor_main(e, cpu, online))
+                .name(format!("executor/{}", e.cpu))
+                .spawn(move || executor_main(e))
                 .expect("spawning an executor thread");
-            is_online.recv().expect("an executor coming online");
         }
         super::rcu::start_driver(&all[0]);
         all
     })
-}
-
-pub fn nr_cpus() -> u32 {
-    executors().len() as u32
 }
 
 pub(super) fn this() -> Option<&'static Executor> {
@@ -241,14 +241,12 @@ pub(super) fn need_resched() -> bool {
     e.queued() && SWITCHED_IN.get().is_some_and(|t| t.elapsed() >= SLICE)
 }
 
-fn executor_main(e: &'static Executor, cpu: usize, online: std::sync::mpsc::Sender<()>) {
+fn executor_main(e: &'static Executor) {
     let mut set = CpuSet::new();
-    set.set(cpu);
+    set.set(e.cpu as usize);
     let _ = sched_setaffinity(None, &set);
 
     THIS.set(e);
-    CPU_ONLINE.get().expect("an executor started before set_cpu_online()")();
-    let _ = online.send(());
 
     loop {
         e.rcu.quiescent();

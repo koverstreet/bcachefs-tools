@@ -76,13 +76,13 @@ use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::c;
-use super::sched::PreemptOff;
+use super::sched::{possible_cpus, smp_processor_id, PreemptOff};
 use crate::locking::{ByteLock, Locked, MemallocFlags};
-use crate::util::rcu::{read_lock, RcuArray};
 use crate::util::alloc::{init_at, AllocError};
+use std::sync::OnceLock;
 use crate::util::ffi::Opaque;
 use crate::util::vstructs::Plain;
 use crate::util::projections::{FakePlaceRef, FakePlaceWrite, FakePlaceRead, Volatile};
@@ -95,9 +95,8 @@ pub fn migrate_disable() {}
 
 pub fn migrate_enable() {}
 
-/// 0, as the shim's cpumask.h had it.
 pub fn raw_smp_processor_id() -> u32 {
-    0
+    super::sched::smp_processor_id()
 }
 
 // ── The per-CPU areas: a chunk per CPU ──────────────────────────────────
@@ -108,22 +107,16 @@ pub fn raw_smp_processor_id() -> u32 {
  * __addr_to_pcpu_ptr() in mm/percpu.c. Offset 0 is never handed out: a null
  * PerCpu is an unallocated one.
  *
- * A slot is a CPU: an executor takes one as it comes online, in cpu_init(),
- * and holds it for good, and its kthreads use it. Nothing else has one, so a
- * percpu access off an executor - from an OS thread that isn't one - is a
- * bug, and panics. alloc_with()'s initializers are a registry, run for every
- * chunk plus future ones.
- *
- * Chunks are never unmapped, and a published slot never changes: readers
- * walk the slots unlocked, as the kernel walks its possible CPUs - an RCU
- * array, copied to add one.
- * Nothing is torn down at exit either - exit() runs destructors while the
+ * The chunks are one mapping, CPU c's at c * CHUNK_SIZE, made at the first
+ * use of any: the CPUs are fixed at startup, so every chunk is there from the
+ * start. A CPU is an executor's - this CPU is smp_processor_id() - so a
+ * percpu access off an executor, from an OS thread, is a bug, and panics.
+ * Nothing is unmapped, at exit either - exit() runs destructors while the
  * executors are still running and may still touch percpu memory, and the
  * process's memory goes away with it anyway.
  *
  * The allocator is bump + freelist. Allocations return zeroed memory across
- * all live chunks; a CPU coming online gets a zeroed chunk via anonymous
- * mmap, which preserves the contract on subsequent allocations.
+ * all chunks.
  */
 
 const GRAIN: usize = 8;
@@ -150,14 +143,8 @@ struct FreeRun {
     size: usize,
 }
 
-struct DynamicInit {
-    pcv:  usize,
-    init: Box<dyn Fn(*mut u8, u32)>,
-}
-
 struct State {
     free_runs:     Vec<FreeRun>,
-    dynamic_inits: Vec<DynamicInit>,
     dynamic_used:  usize,
     /*
      * Map from grain index to allocation size in grains, so free_percpu()
@@ -171,24 +158,37 @@ struct State {
     size_at_grain: Vec<u32>,
 }
 
-// A DynamicInit's init may run on any CPU: alloc_with()'s caller's
-unsafe impl Send for State {}
-
-/* Published: each slot's chunk, by slot */
-static STATE: Locked<ByteLock, State, RcuArray<AtomicPtr<u8>>> = Locked::new_const(State {
+static STATE: Locked<ByteLock, State> = Locked::new_const(State {
     free_runs:     Vec::new(),
-    dynamic_inits: Vec::new(),
     dynamic_used:  GRAIN,
     size_at_grain: Vec::new(),
-}, RcuArray::new());
+}, ());
 
-/*
- * Each possible CPU's chunk, each read in a read-side section of its own - a
- * caller's loop may sleep: a chunk's never freed, and a rebuild keeps a
- * slot's index.
- */
-fn possible_cpus() -> impl Iterator<Item = *mut u8> {
-    (0..).map_while(|cpu| STATE.read(&read_lock()).get(cpu).map(|chunk| chunk.load(Ordering::Relaxed)))
+fn chunk(cpu: u32) -> *mut u8 {
+    static BASE: OnceLock<usize> = OnceLock::new();
+
+    let base = *BASE.get_or_init(|| {
+        let nr = possible_cpus().iter().max().map_or(0, |&max| max as usize + 1);
+        let size = nr.checked_mul(CHUNK_SIZE).expect("percpu: chunks for every CPU overflow the address space");
+
+        /* Address space, not memory - pages fault in as they're touched: */
+        use rustix::mm::{mmap_anonymous, MapFlags, ProtFlags};
+        match unsafe {
+            mmap_anonymous(ptr::null_mut(), size, ProtFlags::READ | ProtFlags::WRITE,
+                           MapFlags::PRIVATE | MapFlags::NORESERVE)
+        } {
+            Ok(p) => p.expose_provenance(),
+            Err(e) => {
+                eprintln!("percpu: error mapping {nr} CPUs' chunks: {}", std::io::Error::from(e));
+                std::process::abort();
+            }
+        }
+    });
+    ptr::with_exposed_provenance_mut::<u8>(base).wrapping_add(cpu as usize * CHUNK_SIZE)
+}
+
+fn chunks() -> impl Iterator<Item = *mut u8> {
+    possible_cpus().iter().map(|&cpu| chunk(cpu))
 }
 
 #[inline(always)]
@@ -200,15 +200,17 @@ fn per_cpu_ptr<T>(pcp: *const T, chunk: *mut u8) -> *mut T {
 fn my_chunk() -> *mut u8 {
     let chunk = MY_CHUNK.get();
     if chunk.is_null() {
-        no_cpu();
+        return my_chunk_first();
     }
     chunk
 }
 
 #[cold]
 #[inline(never)]
-fn no_cpu() -> ! {
-    panic!("percpu access off a CPU: from an OS thread that isn't an executor");
+fn my_chunk_first() -> *mut u8 {
+    let chunk = chunk(smp_processor_id());
+    MY_CHUNK.set(chunk);
+    chunk
 }
 
 #[inline(always)]
@@ -218,45 +220,6 @@ fn this_cpu<T>(pcp: *const T) -> *mut T {
 
 unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
     this_cpu(pcp)
-}
-
-pub(crate) fn cpu_init() {
-    let mut s = STATE.lock();
-
-    /* Address space, not memory - pages fault in as they're touched: */
-    use rustix::mm::{mmap_anonymous, MapFlags, ProtFlags};
-    let chunk = match unsafe {
-        mmap_anonymous(ptr::null_mut(), CHUNK_SIZE, ProtFlags::READ | ProtFlags::WRITE,
-                       MapFlags::PRIVATE | MapFlags::NORESERVE)
-    } {
-        Ok(p) => p.cast::<u8>(),
-        Err(e) => {
-            eprintln!("percpu: error mapping a CPU's chunk: {}", std::io::Error::from(e));
-            std::process::abort();
-        }
-    };
-
-    let id = STATE.with(|chunks| chunks.len());
-    MY_CHUNK.set(chunk);
-
-    for di in &s.dynamic_inits {
-        (di.init)(chunk.wrapping_add(di.pcv), id as u32);
-    }
-
-    /*
-     * Published last, initialized: readers walk the slots unlocked, and
-     * mustn't see a chunk whose counters haven't been zeroed yet.
-     */
-    let chunks = s.published();
-    if chunks.rebuild(id + 1, |new| {
-        chunks.with(|old| for (n, o) in new.iter_mut().zip(old) {
-            *n.get_mut() = o.load(Ordering::Relaxed);
-        });
-        *new[id].get_mut() = chunk;
-    }).is_err() {
-        eprintln!("percpu: error allocating slot {id}");
-        std::process::abort();
-    }
 }
 
 impl State {
@@ -305,13 +268,9 @@ fn alloc_percpu(size: usize, align: usize) -> *mut c_void {
 
     s.size_at_grain[off / GRAIN] = (size / GRAIN) as u32;
 
-    /*
-     * Zero across all live chunks (covers reuse from free list; new threads
-     * get zero-filled mmap'd chunks so the slot is already zero in chunks
-     * created later).
-     */
+    /* Zero across all chunks: covers reuse from the free list */
     let p = ptr::without_provenance_mut::<u8>(off);
-    for chunk in possible_cpus() {
+    for chunk in chunks() {
         unsafe { per_cpu_ptr(p, chunk).write_bytes(0, size) };
     }
     p.cast()
@@ -340,8 +299,6 @@ pub unsafe fn free_percpu(p: *mut c_void) {
         _ => panic!("free_percpu: {p:p} isn't allocated"),
     };
 
-    /* Its init is its own: run on threads after, it writes freed memory */
-    s.dynamic_inits.retain(|di| di.pcv != off);
     s.free_runs.push(FreeRun { off, size });
 }
 
@@ -505,28 +462,18 @@ impl<T: ::pin_init::Zeroable> PerCpu<T> {
 
 
 impl<T> PerCpu<T> {
-    /// Every possible CPU's copy, made by @init(cpu). A CPU is an executor's
-    /// slot, and one that comes up later is a CPU coming online - @init makes
-    /// its copy then, until the PerCpu is freed.
+    /// Every possible CPU's copy, made by @init(cpu).
     ///
     /// # Safety
     /// @init, and what it borrows, live until the PerCpu is freed, and it may
     /// be run on any CPU till then.
-    pub unsafe fn alloc_with<'a, I: ::pin_init::PinInit<T, core::convert::Infallible>>(
-        init: impl Fn(u32) -> I + 'a,
-    ) -> Result<Self, AllocError> {
+    pub unsafe fn alloc_with<I: ::pin_init::PinInit<T, core::convert::Infallible>>(init: impl Fn(u32) -> I)
+        -> Result<Self, AllocError>
+    {
         let p = PerCpu::<MaybeUninit<T>>::alloc()?.into_raw().cast::<T>();
-        let init: Box<dyn Fn(*mut u8, u32) + 'a> = Box::new(move |copy: *mut u8, cpu| {
-            let Ok(()) = unsafe { init_at(init(cpu), copy.cast()) };
-        });
-        // SAFETY: the caller's - it's dropped by free_percpu()
-        let init = unsafe { core::mem::transmute::<_, Box<dyn Fn(*mut u8, u32)>>(init) };
-
-        let mut s = STATE.lock();
-        for (cpu, chunk) in possible_cpus().enumerate() {
-            init(per_cpu_ptr(p, chunk).cast(), cpu as u32);
+        for &cpu in possible_cpus() {
+            let Ok(()) = unsafe { init_at(init(cpu), per_cpu_ptr(p, chunk(cpu))) };
         }
-        s.dynamic_inits.push(DynamicInit { pcv: p.addr(), init });
         Ok(PerCpu(p))
     }
 }
@@ -653,7 +600,7 @@ impl<'a, T> PerCpuRef<'a, T> {
     /// Each possible CPU's copy.
     #[inline]
     pub fn cpus(self) -> impl Iterator<Item = CpuCopy<'a, T>> {
-        possible_cpus().map(move |chunk| CpuCopy(per_cpu_ptr(self.0, chunk), PhantomData))
+        chunks().map(move |chunk| CpuCopy(per_cpu_ptr(self.0, chunk), PhantomData))
     }
 
     pub fn this_cpu<'g>(self, g: &'g impl Pinned) -> ThisCpu<'g, T>
@@ -769,7 +716,7 @@ impl<T: PerCpuWord + From<u8>> PerCpuRef<'_, T> {
     /// count: whether that matters is up to what the variable is for - or
     /// there are no adders yet.
     pub fn set(&self, v: T) {
-        for chunk in possible_cpus() {
+        for chunk in chunks() {
             // SAFETY: a live CPU's copy; another CPU's, written as read
             unsafe { core::ptr::write_volatile(per_cpu_ptr(self.0, chunk), T::from(0)) };
         }
@@ -816,7 +763,7 @@ impl<'a, T: CpuShared> PerCpuRef<'a, T> {
     pub fn each_cpu(self) -> impl Iterator<Item = &'a T> {
         // SAFETY: a live CPU's copy, for 'a; CpuShared, so a shared
         // reference races nothing
-        possible_cpus().map(move |chunk| unsafe { &*per_cpu_ptr(self.0, chunk) })
+        chunks().map(move |chunk| unsafe { &*per_cpu_ptr(self.0, chunk) })
     }
 
     /// This CPU's copy - or by the time it's used, the one this was on:

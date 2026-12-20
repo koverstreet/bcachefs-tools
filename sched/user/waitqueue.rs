@@ -169,11 +169,10 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
 mod test {
     use crate::{futex_wait, futex_wake, Sleep, SleepError};
     use crate::time::Duration;
-    use crate::user::{run_in_kthread, set_cpu_online};
+    use crate::user::run_in_kthread;
     use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}};
 
     fn in_kthread<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-        set_cpu_online(|| {});
         run_in_kthread(c"test", f)
     }
 
