@@ -19,7 +19,7 @@ use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_T
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, totalram_bytes};
-use crate::os::time::{Coarse, Duration, Instant, Slack};
+use crate::os::time::{Coarse, Deadline, Duration, Instant, Slack};
 use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
@@ -28,10 +28,8 @@ use crate::util::backtrace::prt_thread_backtrace;
 use crate::util::place::Contained;
 use crate::util::rcu::read_lock;
 use crate::util::sleep::{Sleep, SleepError};
-use crate::util::task::{waiter, Select, WaitSync};
-use crate::util::timer::Timer;
+use crate::util::task::{waiter, Select};
 use core::pin::pin;
-use pin_init::stack_pin_init;
 use crate::util::time_stats::{TimeStat, TimeStats};
 use crate::util::{Nsecs, Printbuf};
 use crate::{message, prt};
@@ -1005,36 +1003,25 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
         };
         let timeout = j.next_reclaim.get() - Instant::now();
 
-        let timeout = match (journal_empty, timeout) {
+        let deadline = match (journal_empty, timeout) {
             (true, _)                  => None,
-            (false, t) if !t.is_zero() => Some(t),
+            (false, t) if !t.is_zero() => Some(Deadline::after(t, Slack::Quarter)),
             (false, _)                 => return,
         };
 
-        reclaim_wait(j, me, kicks, seen, timeout);
+        reclaim_wait(j, me, kicks, seen, deadline);
     }
 }
 
-/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @timeout */
-fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, timeout: Option<Duration<Coarse>>) {
+/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @deadline */
+fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, deadline: Option<Deadline<Coarse>>) {
     let mut select = pin!(None);
-    let (mut wait, [kicked, stopped, woken, timed_out]) = Select::new(select.as_mut(), waiter::Sync::current());
+    let (mut wait, [kicked, stopped, woken]) = Select::new(select.as_mut(), waiter::Sync::current());
     let (mut kick, mut stop, mut wake) = (pin!(None), pin!(None), pin!(None));
     me.on_kick(kick.as_mut(), kicks, kicked);
     me.on_stop(stop.as_mut(), stopped);
     j.reclaim_events.input(wake.as_mut(), seen, woken);
 
-    let how = Sleep::IDLE.freezable();
-    match timeout {
-        Some(t) => {
-            stack_pin_init!(let _timer = Timer::new(timed_out, t));
-            (&mut wait).wait_sync(how);
-        }
-        // completed as it drops, after the wait
-        None => {
-            let _never = timed_out;
-            (&mut wait).wait_sync(how);
-        }
-    }
+    let _ = wait.wait(Sleep::IDLE.freezable().until(deadline));
 }
 

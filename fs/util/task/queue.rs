@@ -39,7 +39,7 @@ use crate::os::workqueue::{CancelledWork, Queue};
 use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
 use crate::util::rcu;
-use crate::util::sleep::{sleep_until, Sleep};
+use crate::util::sleep::{sleep_until, Sleep, SleepEnd};
 use crate::util::task::{Header, Resume, Target, TaskRef};
 use cstruct_macros::Init;
 use pin_init::{pin_data, pinned_drop};
@@ -251,12 +251,11 @@ impl CallerQueue {
 
     /// Run by its owner till @cond: what's ready run, asleep as @how only
     /// with nothing ready.
-    pub fn run_until<T>(&self, how: Sleep, mut cond: impl FnMut() -> Option<T>) -> T {
+    pub fn run_until<T, E: SleepEnd>(&self, how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
         loop {
             self.run_ready();
-            let Ok(v) = sleep_until(how, || if self.has_ready() { Some(None) } else { cond().map(Some) });
-            if let Some(v) = v {
-                return v;
+            if let Some(v) = sleep_until(how, || if self.has_ready() { Some(None) } else { cond().map(Some) })? {
+                return Ok(v);
             }
         }
     }
@@ -273,7 +272,7 @@ impl TaskQueue for CallerQueue {
 #[pinned_drop]
 impl PinnedDrop for CallerQueue {
     fn drop(self: Pin<&mut Self>) {
-        self.run_until(Sleep::UNINTERRUPTIBLE, || (self.leases.load(Acquire) == 0).then_some(()));
+        let Ok(()) = self.run_until(Sleep::UNINTERRUPTIBLE, || (self.leases.load(Acquire) == 0).then_some(()));
     }
 }
 

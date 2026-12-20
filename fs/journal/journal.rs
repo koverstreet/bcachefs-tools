@@ -158,13 +158,12 @@ use crate::util::refcount::{AtomicRef, TryRefcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, RunqLease, Select, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::timer::Timer;
 use crate::util::vstructs::{plain_bytes, Head};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{at, field, new_lock, prt, warn_once};
 use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable, Publish};
 use nestify::nest;
-use pin_init::{init_zeroed, pin_data, stack_pin_init, zeroed};
+use pin_init::{init_zeroed, pin_data, zeroed};
 use self::JournalCycleFlags as Cycle;
 use crate::init::dev::DevsMask;
 
@@ -2037,12 +2036,11 @@ impl Journal {
         //
         // XXX: not in userspace, where a Sync waiter's Done wakes its word and
         // a CallerQueue's owner sleeps on its task: wait_running() misses the
-        // flush, and the timer
+        // flush
         #[cfg(kernel)]
-        stack_pin_init!(let runq = crate::util::task::CallerQueue::init());
-        const FLUSHED: u32 = 1 << 0;
+        pin_init::stack_pin_init!(let runq = crate::util::task::CallerQueue::init());
         let mut sel = core::pin::pin!(None);
-        let (mut wait, [flushed, timed_out]) = Select::new(sel.as_mut(), waiter::Sync::current());
+        let (mut wait, [flushed]) = Select::new(sel.as_mut(), waiter::Sync::current());
         let mut slot = core::pin::pin!(None);
         let flush = ChainedFlushWait::new(slot.as_mut(), waiter::Sync::current(), flushed);
         #[cfg(kernel)]
@@ -2069,12 +2067,12 @@ impl Journal {
         let total_wait = (fs.dev_latency_max(&online, WRITE as i32) * 5).max(Duration::from_secs(10));
 
         if slot.as_ref().as_pin_ref().expect("just made").armed() {
-            stack_pin_init!(let _timer = Timer::new(timed_out, total_wait));
+            let how = Sleep::UNINTERRUPTIBLE.timeout(total_wait, Slack::Quarter);
             #[cfg(kernel)]
-            let done = wait.wait_running(&runq, Sleep::UNINTERRUPTIBLE);
+            let done = wait.wait_running(&runq, how);
             #[cfg(not(kernel))]
-            let done = (&mut wait).wait_sync(Sleep::UNINTERRUPTIBLE);
-            if done & FLUSHED == 0 {
+            let done = wait.wait(how);
+            if done.is_err() {
                 let mut msg = fs.log().msg();
                 prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", total_wait.as_secs());
                 self.to_text(&mut msg);

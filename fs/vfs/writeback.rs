@@ -108,7 +108,7 @@ struct WritepageState<'s> {
 /// A sync's ios run till one in flight is done, or none are.
 fn sync_run_one(q: &CallerQueue) {
     let ios = q.leases();
-    q.run_until(Sleep::UNINTERRUPTIBLE, || {
+    let Ok(()) = q.run_until(Sleep::UNINTERRUPTIBLE, || {
         let now = q.leases();
         (now == 0 || now < ios).then_some(())
     });

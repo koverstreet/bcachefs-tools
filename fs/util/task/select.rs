@@ -33,7 +33,7 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll};
-use crate::util::sleep::Sleep;
+use crate::util::sleep::{Sleep, SleepEnd};
 use crate::util::task::{park_on, waiter, CallerQueue, Done, DynDone, Resumable, Resume, ResumeAt, Resumed, WaitSync, Waiter};
 
 pub struct Select<W: Waiter, const N: usize> {
@@ -93,31 +93,31 @@ impl<W: Waiter, const N: usize> SelectWait<'_, W, N> {
     }
 }
 
-/// The inputs done since the last wait, by bit: one at least, sleeping as
-/// @how says until there is.
 impl<const N: usize> WaitSync for &mut SelectWait<'_, waiter::Sync, N> {
     type Output = u32;
 
     fn wait_sync(self, how: Sleep) -> u32 {
-        loop {
-            if let Some(done) = self.poll_next() {
-                return done;
-            }
-            let Ok(()) = self.s.done.sleep_until_done(how);
-        }
+        let Ok(done) = self.wait(how);
+        done
     }
 }
 
 impl<const N: usize> SelectWait<'_, waiter::Sync, N> {
-    /// wait_sync(), running @q's tasks meanwhile: its owner's, waiting on
-    /// what they do.
-    pub fn wait_running(&mut self, q: &CallerQueue, how: Sleep) -> u32 {
-        let mut done = None;
-        q.run_until(how, || {
-            done = self.poll_next();
-            done.map(|_| ())
-        });
-        done.expect("run_until() returns once its condition's met")
+    /// The inputs done since the last wait, by bit: one at least, sleeping as
+    /// @how says until there is - or none, if it ends early.
+    pub fn wait<E: SleepEnd>(&mut self, how: Sleep<E>) -> Result<u32, E> {
+        loop {
+            if let Some(done) = self.poll_next() {
+                return Ok(done);
+            }
+            self.s.done.sleep_until_done(how)?;
+        }
+    }
+
+    /// wait(), running @q's tasks meanwhile: its owner's, waiting on what
+    /// they do.
+    pub fn wait_running<E: SleepEnd>(&mut self, q: &CallerQueue, how: Sleep<E>) -> Result<u32, E> {
+        q.run_until(how, || self.poll_next())
     }
 }
 
