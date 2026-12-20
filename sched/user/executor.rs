@@ -106,6 +106,10 @@ fn executors() -> &'static [Executor] {
     })
 }
 
+pub fn nr_cpus() -> u32 {
+    executors().len() as u32
+}
+
 pub(super) fn on_executor() -> bool {
     !THIS.get().is_null()
 }

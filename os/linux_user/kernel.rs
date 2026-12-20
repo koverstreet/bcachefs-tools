@@ -74,7 +74,7 @@ pub fn current_id() -> usize {
     crate::os::sched::current() as usize
 }
 
-/// How many threads can run at once.
+/// The executors': a thread's own affinity is one CPU, on an executor.
 pub fn num_online_cpus() -> u32 {
-    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+    crate::os::sched::nr_cpus()
 }

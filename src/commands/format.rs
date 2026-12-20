@@ -395,9 +395,7 @@ fn cmd_format(m: ArgMatches) -> Result<()> {
     // which superblock validate's rewrite of legacy bits=0 filesystems uses
     // too, so the two can't diverge.
     if fs_opts.shard_inode_numbers_bits.is_none() {
-        let nr_cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1) as u32;
+        let nr_cpus = bcachefs_kernel::os::kernel::num_online_cpus();
 
         // Total fs size in bytes, populating per-device sizes from fd if the
         // user didn't specify them.

@@ -26,7 +26,7 @@ mod ring;
 mod rcu;
 
 pub(crate) use waitqueue::{wait, wake};
-pub use executor::set_cpu_online;
+pub use executor::{nr_cpus, set_cpu_online};
 pub use rcu::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_head,
               rcu_read_lock, rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu};
 pub use ring::{ring_accept, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};

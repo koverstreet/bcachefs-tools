@@ -1630,7 +1630,7 @@ fn fuse_serve(
     // setattr, so write()'s partial-block read-modify-write and
     // fuse_truncate() never race on one inode. (So do direct writes, as long
     // as we don't ask for FOPEN_PARALLEL_DIRECT_WRITES.)
-    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let cpus = bcachefs_kernel::os::kernel::num_online_cpus() as usize;
     let mut config = config.clone();
     config.n_threads = Some(cpus * LOOPS_PER_CPU);
     config.clone_fd = true;
