@@ -8,7 +8,7 @@
 //!   user/waitqueue.rs in userspace.
 //! - Sleep: how to sleep - the task state, whether it counts as IO wait, and
 //!   an optional timeout.
-//! - time: clocks, instants and durations.
+//! - time: clocks, instants, durations, and Deadline.
 //! - heap: heap order on a slice.
 //! - user: the userspace scheduler - executors, kthreads, timers, RCU and
 //!   io_uring. The module uses the kernel's.

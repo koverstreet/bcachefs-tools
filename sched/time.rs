@@ -20,6 +20,13 @@
 //! Each port reads it: in the kernel it's the timer interrupt's count, and in
 //! userspace the coarse monotonic clock in milliseconds. The nanosecond clocks
 //! are the filesystem's, in os/time.rs.
+//!
+//! A Deadline is when a wait ends: any time from until to until + slack. The
+//! slack, how late it may fire, is what lets wakeups coalesce, and every
+//! deadline states one. A deadline is made once, from the whole delay, when
+//! the wait starts. A wait that sleeps more than once sleeps on the same
+//! window each time; a fresh window from the time left would tighten with
+//! every pass.
 
 use core::fmt::Debug;
 use core::hash::Hash;
@@ -92,6 +99,10 @@ impl<C: Clock> Instant<C> {
             Some(ticks) => Some(Instant { ticks, _c: PhantomData }),
             None        => None,
         }
+    }
+
+    pub const fn saturating_add(self, d: Duration<C>) -> Self {
+        Instant { ticks: self.ticks.saturating_add(d.ticks), _c: PhantomData }
     }
 }
 
@@ -213,6 +224,48 @@ impl<C: Clock> Mul<u32> for Duration<C> {
 impl<C: Clock> From<Duration<C>> for core::time::Duration {
     fn from(d: Duration<C>) -> Self {
         core::time::Duration::from_nanos(d.as_nanos())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Deadline<C: Clock> {
+    pub until: Instant<C>,
+    pub slack: Duration<C>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Slack<C: Clock> {
+    Quarter,
+    Within(Duration<C>),
+    Exact,
+}
+
+impl<C: Clock> Deadline<C> {
+    pub fn after(delay: Duration<C>, slack: Slack<C>) -> Self {
+        let slack = match slack {
+            Slack::Quarter   => Duration::from_ticks(delay.ticks / 4),
+            Slack::Within(d) => d,
+            Slack::Exact     => Duration::ZERO,
+        };
+        Self::at(Instant::now().saturating_add(delay), slack)
+    }
+
+    pub const fn at(until: Instant<C>, slack: Duration<C>) -> Self {
+        Deadline { until, slack }
+    }
+
+    pub fn passed(&self) -> bool {
+        Instant::now() >= self.until
+    }
+
+    pub fn latest(&self) -> Instant<C> {
+        self.until.saturating_add(self.slack)
+    }
+
+    /// The window both allow: from the earlier until to the earlier latest.
+    pub fn min(self, other: Self) -> Self {
+        let until = self.until.min(other.until);
+        Deadline { until, slack: self.latest().min(other.latest()) - until }
     }
 }
 

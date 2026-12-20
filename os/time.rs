@@ -10,7 +10,7 @@
 
 use crate::c;
 
-pub use bcachefs_sched::time::{AtomicInstant, Clock, Coarse, Duration, EpochClock, Instant};
+pub use bcachefs_sched::time::{AtomicInstant, Clock, Coarse, Deadline, Duration, EpochClock, Instant, Slack};
 
 crate::volatile_word!(impl<C: Clock> Instant<C>);
 crate::volatile_word!(impl<C: Clock> Duration<C>);
