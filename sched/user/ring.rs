@@ -25,12 +25,14 @@
 
 use super::{current, schedule, set_current_state, set_current_state_running, Thread, wake_up_process,
             TASK_UNINTERRUPTIBLE};
+use crate::time::{Coarse, Instant};
 use core::cell::{Cell, RefCell};
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::AtomicU32;
 use io_uring::{opcode, squeue, types, IoUring, Probe};
 use rustix::event::epoll::EventFlags;
 use rustix::io::Errno;
+use rustix::thread::futex;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -134,11 +136,7 @@ pub(super) fn reap() {
 pub unsafe fn ring_submit(sqes: &[squeue::Entry]) {
     loop {
         let full = RING.with_borrow_mut(|r| {
-            let r = r.get_or_insert_with(|| Ring {
-                uring:             IoUring::new(256).expect("an io_uring, which ring_supported() made one of"),
-                in_flight:         0,
-                state_wait_queued: false,
-            });
+            let r = r.as_mut().expect("ring_submit() off an executor, or without io_uring");
             if r.in_flight + sqes.len() > r.uring.params().cq_entries() as usize {
                 enter(r, 1, None);
                 return true;
@@ -220,8 +218,18 @@ pub fn ring_send(fd: BorrowedFd<'_>, buf: &[u8]) -> Result<usize, Errno> {
     unsafe { ring_op(send) }.map(|n| n as usize)
 }
 
-pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bool {
-    with_ring(|r| {
+pub(super) fn ring_init() {
+    if ring_supported() {
+        let uring = IoUring::new(256).expect("an io_uring, which ring_supported() made one of");
+        RING.set(Some(Ring { uring, in_flight: 0, state_wait_queued: false }));
+    }
+}
+
+/// An executor asleep till @s isn't @v - or @wake_by: on its ring, which its
+/// IO's completions end too, or on the futex with no ring.
+pub(super) fn idle_sleep(s: &AtomicU32, v: u32, wake_by: Option<Instant<Coarse>>) {
+    let timeout = wake_by.map(|at| Duration::from(at - Instant::now()));
+    let on_ring = with_ring(|r| {
         if !r.state_wait_queued {
             let wait = opcode::FutexWait::new(s.as_ptr(), v.into(), FUTEX_BITSET_MATCH_ANY,
                                               FUTEX2_SIZE_U32 | FUTEX2_PRIVATE)
@@ -231,6 +239,10 @@ pub(super) fn ring_sleep(s: &AtomicU32, v: u32, timeout: Option<Duration>) -> bo
             r.state_wait_queued = true;
         }
         enter(r, 1, timeout);
-    }).is_some()
+    }).is_some();
+
+    if !on_ring {
+        let _ = futex::wait(s, futex::Flags::PRIVATE, v, timeout.and_then(|t| t.try_into().ok()).as_ref());
+    }
 }
 

@@ -37,7 +37,7 @@
 //! 32K in one.
 
 use super::rcu::RcuCpu;
-use super::ring::{reap, ring_sleep};
+use super::ring::{idle_sleep, reap, ring_init};
 use super::timer::TimerBase;
 use super::{put_task_struct, set_current, Thread, TASK_RUNNING};
 use crate::time::{Coarse, Duration, Instant};
@@ -228,6 +228,7 @@ fn executor_main(e: &'static Executor) {
     let _ = sched_setaffinity(None, &set);
 
     THIS.set(e);
+    ring_init();
 
     loop {
         e.rcu.quiescent();
@@ -244,13 +245,8 @@ fn executor_main(e: &'static Executor) {
             e.state.store(RUNNING, Relaxed);
             continue;
         }
-        let timeout = e.timers.wake_by().map(|at| core::time::Duration::from(at - Instant::now()));
-        e.rcu.idle(|| {
-            if !ring_sleep(&e.state, IDLE, timeout) {
-                let to = timeout.map(|t| futex::Timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ });
-                let _ = futex::wait(&e.state, futex::Flags::PRIVATE, IDLE, to.as_ref());
-            }
-        });
+        let wake_by = e.timers.wake_by();
+        e.rcu.idle(|| idle_sleep(&e.state, IDLE, wake_by));
         e.state.store(RUNNING, Relaxed);
     }
 }
