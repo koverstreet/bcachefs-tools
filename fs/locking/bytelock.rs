@@ -12,7 +12,7 @@
 //!   get 0 - and when it does, it's ours, as 2, as there may be others.
 //! - unlock: swap in 0, and futex_wake() one waiter if it was 2. Uncontended,
 //!   lock and unlock are one atomic each.
-//! - try_lock_timeout: lock, given up at the deadline. It leaves the byte 2,
+//! - try_lock_until: lock, given up at the deadline. It leaves the byte 2,
 //!   so a wake it took on its way out is passed on by the next unlock.
 //!
 //! It sleeps, where a spinlock would do for how briefly it's held: holders
@@ -31,7 +31,7 @@ use core::convert::Infallible;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU8, Ordering};
 use crate::locking::{Locked, NoInit, RawLock, RawLockBase, RawTimedLock, RawTryLock};
-use crate::os::{lockdep::LockClass, sched::might_sleep, time::{Coarse, Duration, Instant}};
+use crate::os::{lockdep::LockClass, sched::might_sleep, time::{Coarse, Deadline}};
 use crate::util::futex::{futex_wait, futex_wake};
 use crate::util::sleep::Sleep;
 use pin_init::Zeroable;
@@ -74,13 +74,12 @@ impl ByteLock {
     }
 
     #[cold]
-    fn take_contended_until(&self, end: Instant<Coarse>) -> bool {
+    fn take_contended_until(&self, deadline: Deadline<Coarse>) -> bool {
         while self.0.swap(CONTENDED, Ordering::Acquire) != UNLOCKED {
-            let left = end - Instant::now();
-            if left.is_zero() {
+            if deadline.passed() {
                 return false;
             }
-            let _ = futex_wait(&self.0, CONTENDED, Sleep::UNINTERRUPTIBLE.timeout(left));
+            let _ = futex_wait(&self.0, CONTENDED, Sleep::UNINTERRUPTIBLE.until(deadline));
         }
         true
     }
@@ -123,9 +122,9 @@ impl RawTryLock for ByteLock {
 }
 
 impl RawTimedLock for ByteLock {
-    fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<()> {
+    fn try_lock_until(&self, deadline: Deadline<Coarse>) -> Option<()> {
         might_sleep();
 
-        (self.try_take() || self.take_contended_until(Instant::now() + timeout)).then_some(())
+        (self.try_take() || self.take_contended_until(deadline)).then_some(())
     }
 }

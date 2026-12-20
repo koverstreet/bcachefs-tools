@@ -13,9 +13,8 @@
 //! only to link and unlink, never across a sleep, so a thread waits on it,
 //! not a task.
 
-use super::{current, schedule_timeout, set_current_state, set_current_state_running, Thread, wake_up_process};
+use super::{current, set_current_state, set_current_state_running, Thread, wake_up_process};
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
-use crate::time::Duration;
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Mutex, MutexGuard};
@@ -104,13 +103,13 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
 
     let ret = if w.load(Relaxed) != expected {
         Ok(())
-    } else if how.time_left().is_some_and(Duration::is_zero) {
+    } else if how.timed_out() {
         Err(E::early(SleepError::Timeout))
     } else {
-        let left = schedule_timeout(how.time_left());
+        how.schedule();
         // run out, but the word's moved: a wake taken for one is a wake
         // reported, or a wake of one would be lost
-        if left.is_some_and(Duration::is_zero) && w.load(Relaxed) == expected {
+        if how.timed_out() && w.load(Relaxed) == expected {
             Err(E::early(SleepError::Timeout))
         } else {
             Ok(())
@@ -155,7 +154,7 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
 #[cfg(test)]
 mod test {
     use crate::{futex_wait, futex_wake, Sleep, SleepError};
-    use crate::time::Duration;
+    use crate::time::{Duration, Slack};
     use crate::user::run_in_kthread;
     use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering::{Acquire, Relaxed, Release}};
 
@@ -195,8 +194,8 @@ mod test {
         in_kthread(|| {
             let w = AtomicU32::new(0);
             let ten = Duration::from_millis(10);
-            assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(ten)), Err(SleepError::Timeout));
-            assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(ten)), Ok(()));
+            assert_eq!(futex_wait(&w, 0, Sleep::UNINTERRUPTIBLE.timeout(ten, Slack::Exact)), Err(SleepError::Timeout));
+            assert_eq!(futex_wait(&w, 1, Sleep::UNINTERRUPTIBLE.timeout(ten, Slack::Exact)), Ok(()));
         });
     }
 }

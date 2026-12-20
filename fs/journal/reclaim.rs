@@ -19,7 +19,7 @@ use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_T
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, totalram_bytes};
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::time::{Coarse, Duration, Instant, Slack};
 use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
@@ -676,7 +676,7 @@ impl Journal {
             None
         };
 
-        match self.reclaim_wait.wait_until(Sleep::INTERRUPTIBLE.freezable().timeout(Duration::from_secs(1)), &mut done) {
+        match self.reclaim_wait.wait_until(Sleep::INTERRUPTIBLE.freezable().timeout(Duration::from_secs(1), Slack::Quarter), &mut done) {
             Ok(r) => r,
             Err(SleepError::Timeout) => {
                 unlock_long();

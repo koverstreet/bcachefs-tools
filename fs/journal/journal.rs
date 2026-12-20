@@ -142,7 +142,7 @@ use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, Jo
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
     Mutex, MutexNoio, PercpuRwSem, SpinLockIrq};
 use crate::os::kernel::{unlikely, WRITE};
-use crate::os::time::{Coarse, Duration, Instant, Local};
+use crate::os::time::{Coarse, Deadline, Duration, Instant, Local, Slack};
 use crate::os::kthread::Daemon;
 use crate::os::workqueue::{DelayedWork, OnQueue, Own, ReffedWork, Workqueue, WqFlags};
 use crate::types::CacheAligned;
@@ -1153,17 +1153,17 @@ impl Journal {
                    trans: Option<&TransAttempt<'_>>)
         -> Result<(), BchError>
     {
-        self.res_get_waiting(res, u64s, watermark, flags, |ev, cond, timeout| match trans {
-            Some(trans) => trans.wait_until_timeout(ev, || cond().then_some(()), timeout).is_some(),
-            None => ev.wait_until(Sleep::UNINTERRUPTIBLE.timeout(timeout), || cond().then_some(())).is_ok(),
+        self.res_get_waiting(res, u64s, watermark, flags, |ev, cond, deadline| match trans {
+            Some(trans) => trans.wait_until_deadline(ev, || cond().then_some(()), deadline).is_some(),
+            None => ev.wait_until(Sleep::UNINTERRUPTIBLE.until(deadline), || cond().then_some(())).is_ok(),
         })
     }
 
-    /// res_get(), blocking with @wait: wait_until_timeout() as the caller's
+    /// res_get(), blocking with @wait: wait_until_deadline() as the caller's
     /// transaction does it.
     #[inline(always)]
     pub fn res_get_waiting(&self, res: &mut JournalRes, u64s: u32, watermark: Watermark, flags: JournalResFlags,
-                           mut wait: impl FnMut(&EventCount, &mut dyn FnMut() -> bool, Duration<Coarse>) -> bool)
+                           mut wait: impl FnMut(&EventCount, &mut dyn FnMut() -> bool, Option<Deadline<Coarse>>) -> bool)
         -> Result<(), BchError>
     {
         ebug_assert!(!res.ref_, "journal reservation taken while holding one");
@@ -1823,7 +1823,7 @@ impl Journal {
      */
     #[inline(never)]
     fn res_get_slowpath(&self, res: &mut JournalRes, watermark: Watermark, flags: JournalResFlags,
-                        wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, Duration<Coarse>) -> bool)
+                        wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, Option<Deadline<Coarse>>) -> bool)
         -> Result<(), BchError>
     {
         if flags.contains(JournalResFlags::NONBLOCK) {
@@ -1846,9 +1846,9 @@ impl Journal {
             ret.set(self.__res_get(res, watermark, flags));
             !ret.get().is_err_and(|e| e.matches(Errcode::operation_blocked))
         };
-        let mut wait = |timeout| wait_on(&self.async_wait, &mut got, timeout);
+        let mut wait = |deadline| wait_on(&self.async_wait, &mut got, deadline);
 
-        if wait(total_wait) {
+        if wait(Some(Deadline::after(total_wait, Slack::Quarter))) {
             return ret.get();
         }
 
@@ -1860,7 +1860,7 @@ impl Journal {
             self.to_text(&mut msg);
         }
 
-        wait(Duration::MAX);
+        wait(None);
         self.flags.set(JournalFlag::stuck_reported, false);
         ret.get()
     }

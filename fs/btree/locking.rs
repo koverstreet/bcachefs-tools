@@ -26,7 +26,7 @@ use crate::locking::six::{__six_lock_init, six_lock_counts, SixHold, SixLock, Si
 use crate::locking::{memalloc_flags_restore, memalloc_flags_save, AsLocked, Exclusive,
     ExclusiveGuard, Held, Locked, Mutex, PF_MEMALLOC_NOIO, RawTimedLock};
 use crate::os::kernel::{likely, race_fault, READ};
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::time::{Coarse, Deadline, Duration, Instant};
 use crate::os::percpu::{migrate_disable, migrate_enable, raw_smp_processor_id};
 use crate::prt;
 use crate::util::alloc::Flags;
@@ -1185,18 +1185,17 @@ impl BtreeTrans<'_> {
      * elapsed >= max branch and drop SRCU here.
      */
     /// None for no cap: SRCU isn't held, or it's just been dropped.
-    fn srcu_wait_budget(&self, paths: &mut Paths<'_>) -> Option<Duration<Coarse>> {
+    fn srcu_wait_budget(&self, paths: &mut Paths<'_>) -> Option<Deadline<Coarse>> {
         if !self.srcu_held() {
             return None;
         }
 
-        let elapsed = self.srcu_lock_time.get().elapsed();
-        let max = Duration::from_secs(1);
-        if elapsed >= max {
+        let budget = Deadline::at(self.srcu_lock_time.get() + Duration::from_secs(1), Duration::from_millis(250));
+        if budget.passed() {
             self.unlock_long_from(paths, crate::ret_ip!());
             return None;
         }
-        Some(max - elapsed)
+        Some(budget)
     }
 
     /// Waits on @ev until @cond. For up to a second it keeps the SRCU lock
@@ -1209,11 +1208,10 @@ impl BtreeTrans<'_> {
             .expect("an untimed wait timed out")
     }
 
-    /// wait_until(), for up to @timeout - Duration::MAX for no limit: None if
-    /// it timed out.
-    pub fn wait_until_timeout<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>,
-                                 timeout: Duration<Coarse>) -> Option<T> {
-        self.wait_until_by(ev, cond, Instant::now().checked_add(timeout), || self.srcu_wait_budget(&mut self.paths()))
+    /// wait_until(), till @deadline - None for no limit: None if it passed.
+    pub fn wait_until_deadline<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>,
+                                  deadline: Option<Deadline<Coarse>>) -> Option<T> {
+        self.wait_until_by(ev, cond, deadline, || self.srcu_wait_budget(&mut self.paths()))
     }
 
     /// wait_until(), under the caller's borrow of the path table: @cond
@@ -1223,30 +1221,28 @@ impl BtreeTrans<'_> {
         self.wait_until_by(ev, cond, None, || self.srcu_wait_budget(paths)).expect("an untimed wait timed out")
     }
 
-    pub(in crate::btree) fn wait_until_timeout_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
-                                                     cond: impl FnMut() -> Option<T>, timeout: Duration<Coarse>)
+    pub(in crate::btree) fn wait_until_deadline_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
+                                                      cond: impl FnMut() -> Option<T>,
+                                                      deadline: Option<Deadline<Coarse>>)
         -> Option<T>
     {
-        self.wait_until_by(ev, cond, Instant::now().checked_add(timeout), || self.srcu_wait_budget(paths))
+        self.wait_until_by(ev, cond, deadline, || self.srcu_wait_budget(paths))
     }
 
     fn wait_until_by<T>(&self, ev: &EventCount, mut cond: impl FnMut() -> Option<T>,
-                        deadline: Option<Instant<Coarse>>,
-                        mut srcu_budget: impl FnMut() -> Option<Duration<Coarse>>) -> Option<T> {
+                        deadline: Option<Deadline<Coarse>>,
+                        mut srcu_budget: impl FnMut() -> Option<Deadline<Coarse>>) -> Option<T> {
         loop {
             let seen = ev.snapshot();
             if let Some(v) = cond() {
                 return Some(v);
             }
-            let left = deadline.map(|d| d - Instant::now());
-            if left.is_some_and(Duration::is_zero) {
+            if deadline.is_some_and(|d| d.passed()) {
                 return None;
             }
             // timing out is the budget or @deadline running out: both rechecked above
-            match left.into_iter().chain(srcu_budget()).min() {
-                Some(left) => { let _ = ev.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(left)); }
-                None       => { let Ok(()) = ev.wait(seen, Sleep::UNINTERRUPTIBLE); }
-            }
+            let until = deadline.into_iter().chain(srcu_budget()).reduce(Deadline::min);
+            let _ = ev.wait(seen, Sleep::UNINTERRUPTIBLE.until(until));
         }
     }
 
@@ -1256,10 +1252,7 @@ impl BtreeTrans<'_> {
         let clear = |f: BtreeNodeFlags| !flag(&f);
 
         while !clear(b.flags.load(Relaxed)) {
-            match self.srcu_wait_budget(paths) {
-                Some(left) => { let _ = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io().timeout(left), clear); }
-                None       => { let Ok(()) = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io(), clear); }
-            }
+            let _ = b.flags.wait_until(Sleep::UNINTERRUPTIBLE.io().until(self.srcu_wait_budget(paths)), clear);
         }
         fence(Acquire);
     }
@@ -1269,8 +1262,8 @@ impl BtreeTrans<'_> {
     pub fn lock_timed<'l, R: RawTimedLock, G, P>(&self, l: &'l Locked<R, G, P>) -> ExclusiveGuard<'l, R, G, P> {
         loop {
             match self.srcu_wait_budget(&mut self.paths()) {
-                Some(left) => if let Some(g) = l.try_lock_timeout(left) { return g },
-                None       => return l.lock(),
+                Some(budget) => if let Some(g) = l.try_lock_until(budget) { return g },
+                None         => return l.lock(),
             }
         }
     }

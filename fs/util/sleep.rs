@@ -15,7 +15,7 @@
 //! one with a condition that's never true.
 
 use crate::os::sched;
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Duration, Slack};
 
 pub use bcachefs_sched::{Sleep, SleepEnd, SleepError};
 
@@ -23,23 +23,18 @@ pub use bcachefs_sched::{Sleep, SleepEnd, SleepError};
 pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
     sched::might_sleep();
 
-    let mut left = how.time_left();
     let ret = loop {
         sched::set_current_state(how.task_state());
         if let Some(v) = cond() {
             break Ok(v);
         }
-        if left.is_some_and(Duration::is_zero) {
+        if how.timed_out() {
             break Err(E::early(SleepError::Timeout));
         }
         if sched::signal_pending_state(how.task_state()) {
             break Err(E::early(SleepError::Signal));
         }
-        left = if how.is_io() {
-            sched::io_schedule_timeout(left)
-        } else {
-            sched::schedule_timeout(left)
-        };
+        how.schedule();
     };
     sched::set_current_state_running();
     ret
@@ -47,6 +42,6 @@ pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Opti
 
 /// Asleep for @d, uninterruptibly - at least @d: the tick it starts in is
 /// part gone, so it's one more. std's thread::sleep().
-pub fn sleep(d: Duration<Coarse>) {
-    let _ = sleep_until(Sleep::UNINTERRUPTIBLE.timeout(d + Duration::from_ticks(1)), || None::<()>);
+pub fn sleep(d: Duration<Coarse>, slack: Slack<Coarse>) {
+    let _ = sleep_until(Sleep::UNINTERRUPTIBLE.timeout(d + Duration::from_ticks(1), slack), || None::<()>);
 }

@@ -40,7 +40,7 @@ use crate::util::{alloc::Vec, maybe_rcu_alloc::MaybeRcuAlloc, place::{PlacedSum,
                   rcu::{read_lock, RcuMember, ReadGuard}, siphash::SipHash13Key, Printbuf, ToText};
 use crate::util::refcount::TryRefcount;
 use crate::util::{futex::EventCount, sleep::Sleep};
-use crate::os::time::Duration;
+use crate::os::time::{Duration, Slack};
 use crate::prt;
 use core::ptr::NonNull;
 use core::pin::Pin;
@@ -146,7 +146,7 @@ impl InodeCache {
                     matches!(self.get(&inum, &g), Some(CachedTyped::Inode(i)) if NonNull::from(i) == freeing)
                 };
                 if still {
-                    let _ = self.removed.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(Duration::from_secs(10)));
+                    let _ = self.removed.wait(seen, Sleep::UNINTERRUPTIBLE.timeout(Duration::from_secs(10), Slack::Quarter));
                 }
                 Ok(())
             };

@@ -20,7 +20,7 @@ use bcachefs_shim as kernel;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use crate::os::time::{Duration, Instant, Local};
+use crate::os::time::{Duration, Instant, Local, Slack};
 use crate::debug::tests::TestRet;
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
@@ -41,7 +41,7 @@ fn wait_for(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
         if Instant::now() > end {
             return false;
         }
-        sleep(Duration::from_millis(1));
+        sleep(Duration::from_millis(1), Slack::Quarter);
     }
     true
 }
@@ -104,7 +104,7 @@ fn readers(a: &Srcu, b: &Srcu) -> TestRet {
     if !wait_for(10, || b.domain().poll(cb)) {
         return failed(format_args!("a reader of another domain held off a grace period for 10s"));
     }
-    sleep(Duration::from_millis(100));
+    sleep(Duration::from_millis(100), Slack::Quarter);
     if a.domain().poll(ca) {
         return failed(format_args!("a grace period ended under a reader asleep in it"));
     }
@@ -125,7 +125,7 @@ fn callbacks(a: &Srcu) -> TestRet {
     let g = a.read_lock();
     // neither queued yet; both live past barrier()
     unsafe { first.call(a.domain()) };
-    sleep(Duration::from_millis(100));
+    sleep(Duration::from_millis(100), Slack::Quarter);
     if first.ran.load(Acquire) {
         return failed(format_args!("a callback ran under a reader that began before it"));
     }
@@ -214,7 +214,7 @@ impl<'a> Torture<'a> {
             let p = self.cur.load(Acquire);
             if p.is_null() {
                 drop(g);
-                sleep(Duration::from_millis(1));
+                sleep(Duration::from_millis(1), Slack::Quarter);
                 continue;
             }
             let o = unsafe { &*p };
@@ -230,7 +230,7 @@ impl<'a> Torture<'a> {
                         if check == 0 { "as read" } else { "after sleeping" }));
                 }
                 if random_u64_below(16) == 0 {
-                    sleep(Duration::from_millis(random_u64_below(3)));
+                    sleep(Duration::from_millis(random_u64_below(3)), Slack::Quarter);
                 }
             }
             drop(g);
@@ -268,7 +268,7 @@ impl<'a> Torture<'a> {
             }
             n += 1;
             if random_u64_below(4) == 0 {
-                sleep(Duration::from_millis(1));
+                sleep(Duration::from_millis(1), Slack::Quarter);
             }
         }
         self.swaps.fetch_add(n, Relaxed);

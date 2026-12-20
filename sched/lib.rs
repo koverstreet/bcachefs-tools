@@ -7,7 +7,7 @@
 //!   by address: the kernel's own in the module (kernel.rs), and
 //!   user/waitqueue.rs in userspace.
 //! - Sleep: how to sleep - the task state, whether it counts as IO wait, and
-//!   an optional timeout.
+//!   an optional Deadline.
 //! - time: clocks, instants, durations, and Deadline.
 //! - heap: heap order on a slice.
 //! - user: the userspace scheduler - executors, kthreads, timers, RCU and
@@ -26,7 +26,7 @@
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
-use time::{Coarse, Duration, Instant};
+use time::{Coarse, Deadline, Duration, Slack};
 
 #[cfg(kernel)]
 #[path = "kernel.rs"]
@@ -40,7 +40,6 @@ use user as port;
 pub mod heap;
 pub mod time;
 
-pub use port::{io_schedule_timeout, schedule_timeout};
 pub use port::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
 
@@ -87,22 +86,20 @@ pub enum SleepError {
     Timeout,
 }
 
-/// How to sleep: the task state, and whether it's counted as waiting on IO.
+/// How to sleep: the task state, whether it's counted as waiting on IO, and
+/// its deadline, the same for every pass of a wait that sleeps more than once.
 /// E is what ending without the condition true is: Infallible when it can't.
-///
-/// A timeout is for the whole sleep, not each pass: what schedule_timeout()
-/// returns, the time left, is the next pass's.
 #[derive(Clone, Copy)]
 pub struct Sleep<E = Infallible> {
-    state:   u32,
-    io:      bool,
-    timeout: Option<Duration<Coarse>>,
-    _e:      PhantomData<E>,
+    state:    u32,
+    io:       bool,
+    deadline: Option<Deadline<Coarse>>,
+    _e:       PhantomData<E>,
 }
 
 impl<E> Sleep<E> {
     const fn state(state: u32) -> Self {
-        Sleep { state, io: false, timeout: None, _e: PhantomData }
+        Sleep { state, io: false, deadline: None, _e: PhantomData }
     }
 
     pub const fn freezable(self) -> Self {
@@ -114,28 +111,29 @@ impl<E> Sleep<E> {
         Sleep { io: true, ..self }
     }
 
-    pub const fn timeout(self, timeout: Duration<Coarse>) -> Sleep<SleepError> {
-        Sleep { state: self.state, io: self.io, timeout: Some(timeout), _e: PhantomData }
+    pub fn until(self, deadline: impl Into<Option<Deadline<Coarse>>>) -> Sleep<SleepError> {
+        Sleep { state: self.state, io: self.io, deadline: deadline.into(), _e: PhantomData }
     }
 
-    /// What's left of this sleep's timeout, started at @start: for a wait
-    /// that sleeps more than once.
-    pub fn since(self, start: Instant<Coarse>) -> Self {
-        Sleep { timeout: self.timeout.map(|t| t.saturating_sub(start.elapsed())), ..self }
+    pub fn timeout(self, delay: Duration<Coarse>, slack: Slack<Coarse>) -> Sleep<SleepError> {
+        self.until(Deadline::after(delay, slack))
     }
 
-    /// The task state it sleeps in.
     pub fn task_state(&self) -> u32 {
         self.state
     }
 
-    pub fn is_io(&self) -> bool {
-        self.io
+    pub fn timed_out(&self) -> bool {
+        self.deadline.is_some_and(|d| d.passed())
     }
 
-    /// What schedule_timeout() is given.
-    pub fn time_left(&self) -> Option<Duration<Coarse>> {
-        self.timeout
+    /// schedule(), as this sleep says: till woken, or its deadline.
+    pub fn schedule(&self) {
+        if self.io {
+            port::io_schedule_deadline(self.deadline)
+        } else {
+            port::schedule_deadline(self.deadline)
+        }
     }
 }
 

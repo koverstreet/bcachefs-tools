@@ -1,5 +1,5 @@
 use crate::fs::Fs;
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::time::{Coarse, Deadline};
 use crate::util::alloc::{Arc, Vec};
 use crate::util::prompt::{Question, Reply, UNANSWERED};
 use crate::util::errno::Errno;
@@ -9,10 +9,10 @@ use crate::util::Printbuf;
 /// A question for whoever's at the redirect.
 pub struct Prompt(Arc<StdioRedirect>);
 
-/// What to do if the answer's slow coming: @then, once, after @after.
+/// What to do if the answer's slow coming: @then, once, at @at.
 pub struct Slow<'a> {
-    pub after: Duration<Coarse>,
-    pub then:  &'a mut dyn FnMut(),
+    pub at:   Deadline<Coarse>,
+    pub then: &'a mut dyn FnMut(),
 }
 
 impl Prompt {
@@ -25,7 +25,7 @@ impl Prompt {
         let mut rec = Printbuf::new();
         q.record(&mut rec);
 
-        let mut slow = slow.map(|s| (Instant::now() + s.after, s.then));
+        let mut slow = slow.map(|s| (s.at, s.then));
         let mut line = Vec::new();
 
         loop {
@@ -34,8 +34,7 @@ impl Prompt {
             }
 
             loop {
-                let timeout = slow.as_ref().map(|&(at, _)| at - Instant::now());
-                match self.0.readline(&mut line, timeout) {
+                match self.0.readline(&mut line, slow.as_ref().map(|&(at, _)| at)) {
                     Ok(()) => break,
                     Err(Errno::ETIME) => {
                         if let Some((_, then)) = slow.take() {

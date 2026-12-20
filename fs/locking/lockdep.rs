@@ -11,7 +11,7 @@
 use core::ffi::CStr;
 use crate::locking::{RawLock, RawLockBase, RawTimedLock, RawTryLock};
 use crate::os::lockdep::{LockClass, LockdepMap};
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 
 /// A LockdepMap's initializer, its class the call site's, named @name:
 /// lockdep_init_map().
@@ -84,11 +84,11 @@ impl<R: RawTryLock> RawTryLock for Lockdep<R> {
 }
 
 impl<R: RawTimedLock> RawTimedLock for Lockdep<R> {
-    fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<R::GuardState> {
+    fn try_lock_until(&self, deadline: Deadline<Coarse>) -> Option<R::GuardState> {
         self.dep_map.acquire(false, false, 0);
         let g = self.raw.try_lock().or_else(|| {
             self.dep_map.contended(0);
-            self.raw.try_lock_timeout(timeout)
+            self.raw.try_lock_until(deadline)
         });
         match g {
             Some(_) => self.dep_map.acquired(0),

@@ -77,7 +77,7 @@ use crate::init::dev::{AtomicDevsMask, DevsList, DevsMask};
 use crate::locking::{ByteLock, ExclusiveGuard, Lockdep, Locked, SpinLockIrq};
 use crate::opts::data_type_str;
 use crate::os::kernel::unlikely;
-use crate::os::time::{AtomicInstant, Coarse, Duration, Instant};
+use crate::os::time::{AtomicInstant, Coarse, Deadline, Duration, Instant, Slack};
 use crate::sb::members::data_types_to_text;
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::backref::BackRef;
@@ -1253,19 +1253,20 @@ impl TransAttempt<'_> {
 
         self.unlock();
 
-        let timeout = Duration::from_secs(fs.opts.allocator_stuck_timeout.get().into());
-        if !timeout.is_zero() {
-            if self.wait_until_timeout(ev, || retry(req), timeout).is_some() {
-                return;
-            }
-            fs.allocator_stuck(req, err);
+        if self.wait_until_deadline(ev, || retry(req), fs.allocator_stuck_deadline()).is_some() {
+            return;
         }
-
+        fs.allocator_stuck(req, err);
         self.wait_until(ev, || retry(req));
     }
 }
 
 impl Fs {
+    pub(crate) fn allocator_stuck_deadline(&self) -> Option<Deadline<Coarse>> {
+        let timeout = Duration::from_secs(self.opts.allocator_stuck_timeout.get().into());
+        (!timeout.is_zero()).then(|| Deadline::after(timeout, Slack::Quarter))
+    }
+
     /// @req's allocation, blocked with @err for allocator_stuck_timeout:
     /// counted, and dumped - once in two minutes.
     pub fn allocator_stuck(&self, req: &AllocRequest<'_, '_>, err: BchError) {

@@ -26,7 +26,7 @@ use crate::format::{Btree, Btrees};
 use crate::fs::Fs;
 use crate::init::passes;
 use crate::locking::SeqLock;
-use crate::os::time::{Duration, Instant, Local};
+use crate::os::time::{Duration, Instant, Local, Slack};
 use crate::util::{sleep::sleep, Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -66,7 +66,7 @@ crate::module_param! {
 fn maybe_delay() {
     let ms = recovery_progress_delay_ms.get();
     if ms != 0 {
-        sleep(Duration::from_millis(ms.into()));
+        sleep(Duration::from_millis(ms.into()), Slack::Quarter);
     }
 }
 

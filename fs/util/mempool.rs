@@ -21,7 +21,7 @@ use core::sync::atomic::{fence, Ordering};
 use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
-use crate::os::time::Duration;
+use crate::os::time::{Duration, Slack};
 use crate::util::alloc::{charges_itself, charges_itself_gfp, current_gfp_context, flags, kv_layout, Alloc,
     AllocError, AllocGfp, AllocTag, Allocator, Flags, Global, Vec};
 use crate::util::futex::EventCount;
@@ -208,7 +208,7 @@ impl<T: ?Sized, A: AllocGfp> Mempool<T, A> {
              * for the allocator to have memory again, which nothing wakes us
              * for.
              */
-            let _ = self.freed.wait(seen, Sleep::UNINTERRUPTIBLE.io().timeout(Duration::from_secs(5)));
+            let _ = self.freed.wait(seen, Sleep::UNINTERRUPTIBLE.io().timeout(Duration::from_secs(5), Slack::Quarter));
         }
     }
 

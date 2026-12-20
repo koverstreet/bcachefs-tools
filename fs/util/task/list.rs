@@ -11,7 +11,7 @@ use core::ptr::NonNull;
 use crate::data_structures::fast_list::{FastList, Listed};
 use crate::util::errno::Errno;
 use crate::locking::MemallocFlags;
-use crate::os::time::Duration;
+use crate::os::time::{Duration, Slack};
 use crate::prt;
 use crate::util::late::{Late, LateInit, ModuleInit};
 use crate::util::log::Log;
@@ -60,7 +60,7 @@ impl TaskList {
     pub fn drain(&self) {
         let mut waited = 0;
         while self.items_from(0, &rcu::read_lock()).next().is_some() {
-            sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1), Slack::Quarter);
             waited += 1;
             if waited == 10_000 {
                 Log::NO_FS.warn(&Msg(|out: &mut Printbuf| {

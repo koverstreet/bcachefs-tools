@@ -6,7 +6,7 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::mem::{offset_of, ManuallyDrop};
 use core::ops::{Deref, DerefMut};
 use crate::os::lockdep::LockClass;
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 use crate::typeinfo::{Shape, StructInfo, TypeInfo};
 use crate::util::alloc::init_at;
 use crate::util::place::{name, Contained, Field, FieldOf, Here, Path, PathField, Place, Placed,
@@ -64,9 +64,9 @@ pub trait RawTryLock: RawLock {
     fn try_lock(&self) -> Option<Self::GuardState>;
 }
 
-/// A RawTryLock that can be waited for, for up to @timeout.
+/// A RawTryLock that can be waited for, till a deadline.
 pub trait RawTimedLock: RawTryLock {
-    fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<Self::GuardState>;
+    fn try_lock_until(&self, deadline: Deadline<Coarse>) -> Option<Self::GuardState>;
 }
 
 /// A RawLock that can be taken as one of several of its lockdep class held
@@ -251,12 +251,12 @@ impl<R: RawLock, G: ?Sized, P> Locked<R, G, P> {
         Some(Held::new(self, self.raw.try_lock()?))
     }
 
-    /// lock(), if it's free within @timeout.
-    pub fn try_lock_timeout(&self, timeout: Duration<Coarse>) -> Option<ExclusiveGuard<'_, R, G, P>>
+    /// lock(), if it's free by @deadline.
+    pub fn try_lock_until(&self, deadline: Deadline<Coarse>) -> Option<ExclusiveGuard<'_, R, G, P>>
     where
         R: RawTimedLock,
     {
-        Some(Held::new(self, self.raw.try_lock_timeout(timeout)?))
+        Some(Held::new(self, self.raw.try_lock_until(deadline)?))
     }
 
     /// Held exclusively - by the writer, for a lock readers share.

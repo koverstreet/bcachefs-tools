@@ -30,7 +30,7 @@ use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLock};
 use crate::new_lock;
 use crate::os::lockdep::LockClass;
-use crate::os::time::Duration;
+use crate::os::time::{Duration, Slack};
 use crate::util::{alloc::init_at, futex::EventCount, projections::Volatile, sleep::{sleep, Sleep}};
 
 /// counts[LOCKS + idx], counts[UNLOCKS + idx]
@@ -167,7 +167,7 @@ impl Srcu {
 
         let mut backoff = Duration::from_millis(1);
         while !self.readers_gone(old) {
-            sleep(backoff);
+            sleep(backoff, Slack::Quarter);
             backoff = (backoff * 2).min(Duration::from_millis(100));
         }
 
@@ -208,7 +208,7 @@ impl Srcu {
             s.done.fetch_add(n, Release);
             s.event.wake();
 
-            sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1), Slack::Quarter);
         }
     }
 

@@ -6,7 +6,7 @@
 
 use core::pin::{pin, Pin};
 use core::sync::atomic::{AtomicU32, Ordering};
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::time::{Coarse, Duration};
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
 use crate::util::timer::Timer;
@@ -64,12 +64,11 @@ impl EventCount {
 
     /// Sleep until a wake() after @seen - or at once, if there's been one.
     pub fn wait<E: SleepEnd>(&self, seen: u32, how: Sleep<E>) -> Result<(), E> {
-        let start = Instant::now();
         while self.waiting(seen) {
             let mut slot = pin!(None);
             let wait = WaitLlistCompletion::waiter(slot.as_mut(), &self.waiters, waiter::Sync::current(),
                                                    || !self.waiting(seen));
-            wait.sleep_until_done(how.since(start))?;
+            wait.sleep_until_done(how)?;
         }
         Ok(())
     }
@@ -77,13 +76,12 @@ impl EventCount {
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
     /// change to it must wake() this. @how's timeout is for the whole wait.
     pub fn wait_until<T, E: SleepEnd>(&self, how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
-        let start = Instant::now();
         loop {
             let seen = self.snapshot();
             if let Some(v) = cond() {
                 return Ok(v);
             }
-            self.wait(seen, how.since(start))?;
+            self.wait(seen, how)?;
         }
     }
 
@@ -163,7 +161,6 @@ impl RareWaitEventCount {
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
     /// change to it must wake() this. @how's timeout is for the whole wait.
     pub fn wait_until<T, E: SleepEnd>(&self, how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
-        let start = Instant::now();
         loop {
             if let Some(v) = cond() {
                 return Ok(v);
@@ -178,7 +175,7 @@ impl RareWaitEventCount {
             if let Some(v) = v {
                 return Ok(v);
             }
-            wait.sleep_until_done(how.since(start))?;
+            wait.sleep_until_done(how)?;
         }
     }
 

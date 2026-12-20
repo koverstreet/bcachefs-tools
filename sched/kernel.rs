@@ -12,8 +12,10 @@ use core::ptr;
 use core::sync::atomic::{fence, Ordering};
 use bcachefs_errno::Errno;
 use kernel::bindings as c;
+use kernel::ffi::c_long;
+use kernel::task::MAX_SCHEDULE_TIMEOUT;
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
-use crate::time::{Clock, Coarse, Duration};
+use crate::time::{Clock, Coarse, Deadline, Instant};
 
 pub use kernel::bindings::{TASK_FREEZABLE, TASK_IDLE, TASK_INTERRUPTIBLE, TASK_KILLABLE, TASK_NOLOAD,
                            TASK_RUNNING, TASK_UNINTERRUPTIBLE, TASK_WAKEKILL};
@@ -34,21 +36,26 @@ impl Clock for Coarse {
     }
 }
 
-/// None, no timeout, is MAX_SCHEDULE_TIMEOUT; a span is short of it.
-fn jiffies_arg(timeout: Option<Duration<Coarse>>) -> isize {
-    timeout.map_or(isize::MAX, |t| t.ticks().min(isize::MAX as u64 - 1) as isize)
+/// Asleep till woken, or @deadline - None, never - passes: an hrtimer over
+/// its window, absolute, as the window is the same every pass.
+pub(crate) fn schedule_deadline(deadline: Option<Deadline<Coarse>>) {
+    let Some(d) = deadline else {
+        unsafe { c::schedule() };
+        return;
+    };
+    let left = d.until - Instant::now();
+    let mut expires = unsafe { c::ktime_get() }.saturating_add(left.as_nanos().min(i64::MAX as u64) as i64);
+    unsafe { c::schedule_hrtimeout_range(&mut expires, d.slack.as_nanos(), c::hrtimer_mode_HRTIMER_MODE_ABS) };
 }
 
-/// Asleep till woken, or @timeout - None, never - runs out: what's left of it.
-pub fn schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
-    let left = unsafe { c::schedule_timeout(jiffies_arg(timeout)) };
-    timeout.map(|_| Duration::from_ticks(left as u64))
-}
-
-/// schedule_timeout(), counted as iowait.
-pub fn io_schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
-    let left = unsafe { c::io_schedule_timeout(jiffies_arg(timeout)) };
-    timeout.map(|_| Duration::from_ticks(left as u64))
+/// schedule_deadline(), counted as iowait: io_schedule_timeout(), as the iowait
+/// accounting around an hrtimer sleep isn't exported. Its slack is the timer
+/// wheel's, up to an eighth of the delay.
+pub(crate) fn io_schedule_deadline(deadline: Option<Deadline<Coarse>>) {
+    let left = deadline.map_or(MAX_SCHEDULE_TIMEOUT, |d| {
+        (d.until - Instant::now()).ticks().min(MAX_SCHEDULE_TIMEOUT as u64 - 1) as c_long
+    });
+    unsafe { c::io_schedule_timeout(left) };
 }
 
 /// A sleep that ended early, as its syscall returns it: a signal's is
@@ -74,17 +81,13 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
         Ok(())
     } else if signal {
         Err(E::early(SleepError::Signal))
-    } else if how.time_left().is_some_and(Duration::is_zero) {
+    } else if how.timed_out() {
         Err(E::early(SleepError::Timeout))
     } else {
-        let left = if how.is_io() {
-            io_schedule_timeout(how.time_left())
-        } else {
-            schedule_timeout(how.time_left())
-        };
+        how.schedule();
         // run out, but the word's moved: a wake taken for one is a wake
         // reported, or a wake of one would be lost
-        if left.is_some_and(Duration::is_zero) && w.load(Ordering::Relaxed) == expected {
+        if how.timed_out() && w.load(Ordering::Relaxed) == expected {
             Err(E::early(SleepError::Timeout))
         } else {
             Ok(())

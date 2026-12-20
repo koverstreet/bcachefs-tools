@@ -40,7 +40,7 @@ use crate::new_lock;
 use crate::os::file::{Any, File, FileData, FileOps, NewFile, PollQueue, PollTable,
     UserBuf};
 use crate::os::kernel::current_comm;
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
@@ -257,11 +257,11 @@ impl StdioRedirect {
         }
     }
 
-    /// A line of input, newline and all, into @line - waiting at most @timeout,
-    /// None being forever: ETIME if it runs out, EPIPE if the file's closed.
-    pub fn readline(&self, line: &mut Vec<u8>, timeout: Option<Duration<Coarse>>) -> Result<(), Errno> {
+    /// A line of input, newline and all, into @line - waiting till @deadline,
+    /// None being forever: ETIME if it passes, EPIPE if the file's closed.
+    pub fn readline(&self, line: &mut Vec<u8>, deadline: Option<Deadline<Coarse>>) -> Result<(), Errno> {
         let input = &self.input;
-        let how = Sleep::IDLE.timeout(timeout.unwrap_or(Duration::MAX));
+        let how = Sleep::IDLE.until(deadline);
         loop {
             let n = input.events.wait_until(how, || {
                 if self.done() {

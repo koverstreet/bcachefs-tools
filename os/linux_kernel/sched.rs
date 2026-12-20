@@ -45,8 +45,6 @@ pub fn schedule() {
     unsafe { c::schedule() }
 }
 
-pub use bcachefs_sched::{io_schedule_timeout, schedule_timeout};
-
 /* TIF_NEED_RESCHED in current's thread_info, the head of its task_struct */
 #[inline(always)]
 pub fn need_resched() -> bool {

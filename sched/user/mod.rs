@@ -47,7 +47,7 @@ use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use crate::time::{Clock, Coarse, Deadline, Duration, Instant, Slack};
+use crate::time::{Clock, Coarse, Deadline};
 
 pub const TASK_RUNNING:         u32 = 0;
 pub const TASK_INTERRUPTIBLE:   u32 = 1;
@@ -420,22 +420,16 @@ unsafe fn wake_sleeper(timer: *mut Timer) {
     unsafe { wake_up_process((*timer.byte_sub(offset_of!(Sleeper, timer)).cast::<Sleeper>()).task) };
 }
 
-/// Asleep till woken, or @timeout - None, never - runs out: what's left of it.
-/// A timer on the stack wakes it, as the kernel's.
-pub fn schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
-    let Some(t) = timeout else {
-        schedule();
-        return None;
-    };
-    let d = Deadline::after(t, Slack::Exact);
+/// Asleep till woken, or @deadline - None, never - passes: a timer on the
+/// stack that wakes it, as the kernel's schedule_timeout().
+pub(crate) fn schedule_deadline(deadline: Option<Deadline<Coarse>>) {
+    let Some(d) = deadline else { return schedule() };
     let s = Sleeper { timer: Timer::new(wake_sleeper), task: current() };
     s.timer.modify(d);
     schedule();
-    drop(s);
-    Some(d.until - Instant::now())
 }
 
-pub fn io_schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
-    schedule_timeout(timeout)
+pub(crate) fn io_schedule_deadline(deadline: Option<Deadline<Coarse>>) {
+    schedule_deadline(deadline)
 }
 

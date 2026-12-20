@@ -11,7 +11,6 @@
 //! waiter's futex_wait() does between its queueing and its read.
 
 use core::sync::atomic::Ordering;
-use crate::os::time::Instant;
 use crate::util::futex::{futex_wait, futex_wake, FutexWord};
 use crate::util::sleep::{Sleep, SleepEnd};
 
@@ -20,13 +19,12 @@ use crate::util::sleep::{Sleep, SleepEnd};
 pub fn wait_until<W: FutexWord, E: SleepEnd>(word: &W, how: Sleep<E>, mut cond: impl FnMut(W::Val) -> bool)
     -> Result<(), E>
 {
-    let start = Instant::now();
     loop {
         let v = word.load(Ordering::Acquire);
         if cond(v) {
             return Ok(());
         }
-        futex_wait(word, v, how.since(start))?;
+        futex_wait(word, v, how)?;
     }
 }
 
