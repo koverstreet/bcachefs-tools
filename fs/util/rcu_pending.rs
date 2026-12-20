@@ -251,8 +251,9 @@ struct PcpuState {
      */
     objs:     Vec<Seq>,
 
-    /* Third entry is for expired objects: */
-    lists:    [List; ACTIVE + 1],
+    /* by the grace period each waits for, and what's past its own */
+    lists:    [List; ACTIVE],
+    expired:  List,
 
     cb_armed: bool,
 }
@@ -273,14 +274,14 @@ impl PcpuState {
     /// with nothing armed to process it, which counting it would wait on
     /// forever. take_expired() drops it once it's first and expired.
     fn has_pending(&self) -> bool {
-        self.objs.iter().any(|o| o.nr != 0) || self.lists.iter().any(|l| l.head.is_some())
+        self.objs.iter().any(|o| o.nr != 0) ||
+            self.lists.iter().any(|l| l.head.is_some()) || self.expired.head.is_some()
     }
 
     fn merge_expired_lists(&mut self, srcu: GraceDomain<'_>) {
-        let (active, expired) = self.lists.split_at_mut(ACTIVE);
-        for i in active {
-            if i.head.is_some() && srcu.poll(i.seq) {
-                expired[0].merge(i);
+        for l in &mut self.lists {
+            if l.head.is_some() && srcu.poll(l.seq) {
+                self.expired.merge(l);
             }
         }
     }
@@ -295,20 +296,15 @@ impl PcpuState {
          */
         let first = self.objs.first().is_some_and(|o| srcu.poll(o.seq));
         if !first &&
-           !self.lists[..ACTIVE].iter().any(|l| l.head.is_some() && srcu.poll(l.seq)) &&
-           self.lists[ACTIVE].head.is_none() {
+           !self.lists.iter().any(|l| l.head.is_some() && srcu.poll(l.seq)) &&
+           self.expired.head.is_none() {
             return None;
         }
 
-        let objs = if first {
-            self.objs.rotate_left(1);
-            self.objs.pop()
-        } else {
-            None
-        };
+        let objs = if first { self.objs.pop_at(0) } else { None };
 
         self.merge_expired_lists(srcu);
-        Some(Expired { objs, list: self.lists[ACTIVE].drain() })
+        Some(Expired { objs, list: self.expired.drain() })
     }
 
     fn get_object_radix(&mut self, seq: GpCookie) -> Option<&mut Seq> {
@@ -456,11 +452,11 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
     /// over, for it to be processed with the lock dropped.
     fn enqueue_list(&self, s: &mut PcpuState, seq: GpCookie, raw: Raw) -> Option<bool> {
         let i = loop {
-            if let Some(i) = s.lists[..ACTIVE].iter().position(|l| l.seq == seq) {
+            if let Some(i) = s.lists.iter().position(|l| l.seq == seq) {
                 break i;
             }
 
-            if let Some(i) = s.lists[..ACTIVE].iter().position(|l| l.head.is_none()) {
+            if let Some(i) = s.lists.iter().position(|l| l.head.is_none()) {
                 break i;
             }
 
@@ -598,9 +594,10 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         };
         let mut s = p.lock.lock();
 
+        let s = &mut *s;
         let raw = match s.objs.iter_mut().find_map(|o| o.remove_where(&mut claimed)) {
             Some(raw) => raw,
-            None => s.lists.iter_mut().find_map(|l| l.remove_where(&mut claimed))?,
+            None => s.lists.iter_mut().chain([&mut s.expired]).find_map(|l| l.remove_where(&mut claimed))?,
         };
         p.nr.fetch_sub(1, Relaxed);
         Some(match claim {
@@ -674,6 +671,7 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         let lock = new_lock!(PcpuState {
             objs:     Vec::new(),
             lists:    Default::default(),
+            expired:  List::default(),
             cb_armed: false,
         }, "rcu_pending_pcpu.lock");
         let work = new_work!(Self::work_fn, "rcu_pending_pcpu.work");
@@ -733,10 +731,7 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
             let p = p.as_ptr().cast_mut();
             {
                 let s = unsafe { (*p).lock.lock() };
-                for i in &s.lists {
-                    warn_on!(i.head.is_some());
-                }
-                warn_on!(s.objs.iter().any(|o| o.nr != 0));
+                warn_on!(s.has_pending());
             }
             unsafe { ptr::drop_in_place(p) };
         }
