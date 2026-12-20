@@ -194,6 +194,11 @@ pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
     0
 }
 
+/// No queue in userspace, so no segment limit beyond the bvec table's own.
+pub fn max_segments(_bdev: &BlockDevice) -> u16 {
+    c::BIO_MAX_VECS as u16
+}
+
 /// Userspace has no zone reset, like no zone append.
 pub fn zone_reset(_bdev: &BlockDevice, _sector: u64) -> Result<(), BlkStatus> {
     Err(BlkStatus(NonZeroU8::new(c::BLK_STS_NOTSUPP).expect("an error status")))

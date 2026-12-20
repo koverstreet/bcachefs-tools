@@ -38,6 +38,7 @@ use crate::format::{Bkey, BkeyType, Bpos, DataType, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::opts::data_type_str;
+use crate::os::bio::pages;
 use crate::os::kernel::unlikely;
 use crate::sb::errors::SbErrorId;
 
@@ -389,12 +390,19 @@ impl<'f> LockedWritePoint<'f> {
     }
 
     /// The largest bio to its buckets, in sectors, if one is on a
-    /// sequential zone. An append can't be split, so this is the limit.
+    /// sequential zone. An append can't be split, so a bio must fit
+    /// the zone append limit and the queue's segment limit whole; a
+    /// bounce bvec is a POOL_LEN chunk, so segments convert to sectors
+    /// by POOL_LEN. Rounded down to whole blocks.
     pub fn append_limit(&self) -> Option<u32> {
+        let block_sectors = u32::from(self.fs.block_sectors());
         self.guard().ptrs.iter().map(|i| i.get(self.fs)).filter_map(|ob| {
             let ca = ob.ca();
-            ca.zone_is_seq(ob.id().bucket()).then(|| ca.zone_append_sectors.get())
-        }).min()
+            ca.zone_is_seq(ob.id().bucket()).then(|| {
+                let seg_sectors = u32::from(ca.zone_max_segments.get()) * (pages::POOL_LEN as u32 >> 9);
+                ca.zone_append_sectors.get().min(seg_sectors)
+            })
+        }).min().map(|s| s - s % block_sectors)
     }
 
     /// Where the next write to each open bucket goes: at the first sector it

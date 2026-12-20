@@ -28,7 +28,7 @@ use super::iter::page_address;
 use super::{reserve_bvecs, BioAlloc, BioVec, BioVecs, Pages};
 
 /// The bounce pool's element size
-const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
+pub(crate) const POOL_LEN: usize = PAGE_SIZE << c::PAGE_ALLOC_COSTLY_ORDER;
 
 /// The fallback that can't fail: enough elements for the largest allocation
 /// it's made for. They're handed out whole, to one allocator at a time, as two

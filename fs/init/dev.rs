@@ -390,6 +390,8 @@ pub struct Dev {
     /* most a zone append to it may be, in sectors (whole blocks):
        0 if no sequential zone */
     pub zone_append_sectors: Volatile<u32>,
+    /* its queue's segment limit, which an append bio must fit whole */
+    pub zone_max_segments: Volatile<u16>,
 
     #[pin]
     #[init(BucketBitmap::init())]

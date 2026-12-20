@@ -176,6 +176,13 @@ pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
     0
 }
 
+/// The queue's segment limit. An append bio must fit it whole: the
+/// block layer cannot split an append.
+pub fn max_segments(bdev: &BlockDevice) -> u16 {
+    // SAFETY: an open block device
+    unsafe { c::bdev_max_segments(core::ptr::from_ref(bdev).cast_mut()) as u16 }
+}
+
 /// Reset the zone at @sector, and wait. Its write pointer returns to
 /// the zone's start: the only way to empty a sequential zone.
 pub fn zone_reset(bdev: &BlockDevice, sector: u64) -> Result<(), BlkStatus> {

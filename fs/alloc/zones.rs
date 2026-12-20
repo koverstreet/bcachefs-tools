@@ -125,6 +125,7 @@ pub(crate) fn zones_attach(fs: &Fs, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu
         return Err(Errcode::dev_zones_invalid.into());
     }
     ca.zone_append_sectors.set(append);
+    ca.zone_max_segments.set(blkdev::max_segments(bdev));
 
     Ok(())
 }
