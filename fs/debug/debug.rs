@@ -286,6 +286,10 @@ fn transaction_stats_to_text(out: &mut Printbuf, fs: &Fs, idx: usize) {
 
     prt!(out, "Max mem used: {}\n", s.lock.max_mem.get());
     crate::btree::trans::kmalloc_trace_to_text(&mut out.indent(2), &locked.trans_kmalloc_trace);
+    prt!(out, "Mem prealloc: {}\n", s.lock.mem_prealloc.get());
+    let counts = fs.btree.trans.mem_counts.at(idx).sum();
+    prt!(out.indent(2), "fit in half: {}, didn't: {}, restarts for room: {}, transactions between them: {}\n",
+         counts.fit_half, counts.over_half, s.mem_restarts.load(Relaxed), locked.mem_restart_avg / 8);
 
     let t = &fs.btree.trans;
     prt!(out, "Transaction duration:\n");

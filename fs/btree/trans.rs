@@ -3,6 +3,23 @@
 //! The transaction: btree_trans!() and TransGuard, which own one from get to
 //! put; beginning again, its memory, and restarts; the filesystem's list of
 //! them, and their names.
+//!
+//! A transaction's memory is reserved at get: what its function's
+//! transactions mostly need - mem_prealloc, doubled while more than 2% of
+//! them restart for room, halved while under 1% would at half the size. A
+//! high water mark would make every transaction pay for one outlier; this way
+//! the outlier pays a restart. Each CPU counts a function's transactions as
+//! they're put, by whether their biggest attempt (mem_peak) would have fit in
+//! half of mem_prealloc - TransMemCounts.
+//!
+//! Growing is decided at each restart for room: the transactions since the
+//! last one, summed over the CPUs, go into a moving average
+//! (mem_restart_avg, in eighths, each new interval weighted 1/8), and under
+//! MEM_RESTART_AVG_GROW - more than 2% restarting - mem_prealloc doubles and
+//! the average starts over at MEM_RESTART_AVG_START. A single outlier moves
+//! it an eighth of the way. Shrinking is checked on a CPU's every
+//! MEM_SHRINK_CHECK transactions of the function, against the sums at the
+//! last check (mem_shrink_at).
 
 use core::alloc::Layout;
 use core::convert::Infallible;
@@ -31,7 +48,7 @@ use crate::journal::validate::journal_entry_to_text;
 use crate::locking::seqmutex::Seqmutex;
 use crate::locking::six::SixLockWaiter;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::os::kernel::{cond_resched, prefetch, LiveThread, SetOnce};
+use crate::os::kernel::{cond_resched, prefetch, unlikely, LiveThread, SetOnce};
 use crate::os::percpu::{Counters, CpuGuard, PerCpu};
 use crate::os::sched;
 use crate::os::time::{Coarse, Duration, Instant, Local};
@@ -55,6 +72,11 @@ use cstruct_macros::{bitfield, placed, BitfieldMembers, Fields, Init, MaybeZeroa
 use pin_init::pin_data;
 
 pub const BTREE_TRANS_MEM_MAX: u32 = 1 << 16;
+
+const MEM_PREALLOC_MIN: u32 = 1 << 10;
+const MEM_RESTART_AVG_START: u32 = 256;
+const MEM_RESTART_AVG_GROW: u32 = 50;
+const MEM_SHRINK_CHECK: u32 = 1 << 16;
 
 pub const BTREE_TRANS_MAX_LOCK_HOLD_TIME: Duration<Local> = Duration::from_millis(1);
 
@@ -160,9 +182,11 @@ pub struct BtreeTrans<'f> {
      * restarts_handled() took it */
     pub(in crate::btree) attempt_restart_count: Cell<u32>,
     /* Rust's: the current attempt's memory - mem's buffer, as its begin set
-     * it - and how much of it the attempt has handed out */
+     * it - and how much of it the attempt has handed out; and the most an
+     * earlier attempt did, in u64s */
     attempt_mem:     Cell<*mut [MaybeUninit<u64>]>,
     attempt_mem_top: Cell<u32>,
+    mem_peak:        Cell<u32>,
     #[cfg(CONFIG_BCACHEFS_INJECT_TRANSACTION_RESTARTS)]
     pub restart_count_this_trans: Cell<u32>,
     /*
@@ -275,15 +299,32 @@ pub struct BtreeTransBuf {
 pub struct TransStatsLocked {
     pub trans_kmalloc_trace: Vec<TransKmallocTrace>,
     pub max_paths_text: Printbuf,
+    pub mem_shrink_at: TransMemCounts,
+    pub mem_restart_at: u32,
+    pub mem_restart_avg: u32,
 }
 
-/// Its high water marks: raised under the lock, read without it - by
-/// btree_trans!(), sizing the transaction it gets.
+/// Set under the lock, read without it - by btree_trans!(), sizing the
+/// transaction it gets: its high water marks, and the memory it reserves.
 #[repr(C)]
 #[derive(MaybeZeroable, Publish)]
 pub struct TransStatsMax {
     pub nr_max_paths: u32,
     pub max_mem: u32,
+    pub mem_prealloc: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Counters)]
+pub struct TransMemCounts {
+    pub fit_half:  u32,
+    pub over_half: u32,
+}
+
+impl TransMemCounts {
+    fn nr(&self) -> u32 {
+        self.fit_half.wrapping_add(self.over_half)
+    }
 }
 
 #[pin_data]
@@ -292,6 +333,7 @@ pub struct BtreeTransactionStats {
     #[pin]
     #[init(crate::new_lock!(<- ::pin_init::init_zeroed(), ::pin_init::zeroed(), "BtreeTransactionStats::lock"))]
     pub lock: Locked<Mutex, TransStatsLocked, TransStatsMax>,
+    pub mem_restarts: AtomicU32,
 }
 
 pub const TRANSACTIONS_NR: u32 = 128;
@@ -313,6 +355,9 @@ pub struct FsBtreeTrans {
     #[pin]
     #[init(PerCpu::alloc(), ENOMEM_fs_other_alloc)]
     pub bufs: PerCpu<BtreeTransBuf>,
+    #[pin]
+    #[init(PerCpu::alloc(), ENOMEM_fs_other_alloc)]
+    pub mem_counts: PerCpu<[TransMemCounts; TRANSACTIONS_NR as usize]>,
 
     #[pin]
     #[init(crate::new_srcu!("btree_trans_barrier"))]
@@ -804,13 +849,11 @@ impl<'f> TransGuard<'f> {
         trans_paths_init(t);
 
         if let Some(s) = stats {
-            let max_mem = s.lock.max_mem.get();
-            if max_mem != 0 {
-                let expected_mem_bytes = max_mem.next_power_of_two();
-
+            let prealloc = s.lock.mem_prealloc.get() as usize;
+            t.mem_with(|m| if !m.fits(prealloc) {
                 let _nowarn = MemallocFlags::nowarn();
-                let _ = t.mem_with(|m| m.reserve(expected_mem_bytes as usize));
-            }
+                let _ = m.reserve(prealloc);
+            });
         }
 
         t.srcu_lock();
@@ -916,6 +959,23 @@ impl Drop for TransGuard<'_> {
 
         trans_paths_exit(t);
 
+        let fn_idx = t.fn_idx.get() as usize;
+        if fn_idx < TRANSACTIONS_NR as usize {
+            let half_u64s = c.btree.trans.stats[fn_idx].lock.mem_prealloc.get() / 2 / size_of::<u64>() as u32;
+            let peak = t.mem_peak.get().max(t.attempt_mem_top.get());
+            let counts = c.btree.trans.mem_counts.at(fn_idx);
+            let count = if peak > half_u64s {
+                crate::percpu_field!(counts, over_half)
+            } else {
+                crate::percpu_field!(counts, fit_half)
+            };
+            let n = count.read();
+            count.add(1);
+            if unlikely(n % MEM_SHRINK_CHECK == MEM_SHRINK_CHECK - 1) {
+                mem_prealloc_shrink_check(c, fn_idx);
+            }
+        }
+
         t.mem_with(|m| m.put(&c.btree.trans.malloc_pool));
 
         let trans = self.trans.as_ptr();
@@ -989,13 +1049,17 @@ unsafe impl Alloc for TransAlloc<'_, '_> {
 }
 
 impl TransMem {
+    fn fits(&self, bytes: usize) -> bool {
+        self.buf.as_ref().map_or(0, |b| b.len()) >= bytes.div_ceil(size_of::<u64>())
+    }
+
     /// Room for @bytes in all - the first buffer, or begin's: what's there is
     /// kept if it can't be had.
+    #[inline(never)]
     fn reserve(&mut self, bytes: usize) -> Result<(), AllocError> {
-        let u64s = bytes.div_ceil(size_of::<u64>());
-        if self.buf.as_ref().is_none_or(|b| b.len() < u64s) {
+        if !self.fits(bytes) {
             ebug_assert!(!self.used_mempool);
-            self.buf = Some(Box::<[u64]>::try_new_uninit_slice_in(u64s, Global)?);
+            self.buf = Some(Box::<[u64]>::try_new_uninit_slice_in(bytes.div_ceil(size_of::<u64>()), Global)?);
         }
         Ok(())
     }
@@ -1023,6 +1087,52 @@ impl TransMem {
     }
 }
 
+/// Transaction function @fn_idx restarted for room: into its average, and
+/// mem_prealloc doubled if it's under MEM_RESTART_AVG_GROW - unless another
+/// CPU has the lock.
+#[cold]
+#[inline(never)]
+fn mem_prealloc_restarted(c: &Fs, fn_idx: usize) {
+    let s = &c.btree.trans.stats[fn_idx];
+    let Some(mut l) = s.lock.try_lock() else { return };
+
+    let now = c.btree.trans.mem_counts.at(fn_idx).sum();
+    let (n, avg) = match l.mem_restart_avg {
+        0   => (MEM_RESTART_AVG_START, MEM_RESTART_AVG_START << 3),
+        avg => (now.nr().wrapping_sub(l.mem_restart_at), avg),
+    };
+    let avg = avg - avg / 8 + n.min(MEM_RESTART_AVG_START << 3);
+    l.mem_restart_at = now.nr();
+
+    let prealloc = s.lock.mem_prealloc.get();
+    if avg < MEM_RESTART_AVG_GROW << 3 && prealloc < BTREE_TRANS_MEM_MAX {
+        l.mem_restart_avg = MEM_RESTART_AVG_START << 3;
+        l.mem_shrink_at = now;
+        l.published().mem_prealloc.set((prealloc * 2).clamp(MEM_PREALLOC_MIN, BTREE_TRANS_MEM_MAX));
+    } else {
+        l.mem_restart_avg = avg;
+    }
+}
+
+/// mem_prealloc halved if under 1% of transaction function @fn_idx's
+/// transactions since the last check didn't fit in half of it.
+#[cold]
+#[inline(never)]
+fn mem_prealloc_shrink_check(c: &Fs, fn_idx: usize) {
+    let s = &c.btree.trans.stats[fn_idx];
+    let Some(mut l) = s.lock.try_lock() else { return };
+
+    let now = c.btree.trans.mem_counts.at(fn_idx).sum();
+    let over_half = now.over_half.wrapping_sub(l.mem_shrink_at.over_half);
+    let nr = now.nr().wrapping_sub(l.mem_shrink_at.nr());
+    l.mem_shrink_at = now;
+
+    let prealloc = s.lock.mem_prealloc.get();
+    if over_half < nr / 100 && prealloc > MEM_PREALLOC_MIN {
+        l.published().mem_prealloc.set(prealloc / 2);
+    }
+}
+
 impl BtreeTrans<'_> {
     /// @f on the transaction's memory, borrowed meanwhile.
     pub(crate) fn mem_with<R>(&self, f: impl FnOnce(&mut TransMem) -> R) -> R {
@@ -1033,6 +1143,7 @@ impl BtreeTrans<'_> {
     fn mem_attempt_begin(&self, _: AttemptKey) {
         let empty = ptr::slice_from_raw_parts_mut(NonNull::dangling().as_ptr(), 0);
         self.attempt_mem.set(self.mem_with(|m| m.buf.as_deref_mut().map_or(empty, ptr::from_mut)));
+        self.mem_peak.set(self.mem_peak.get().max(self.attempt_mem_top.get()));
         self.attempt_mem_top.set(0);
     }
 
@@ -1197,6 +1308,9 @@ impl BtreeTrans<'_> {
             ebug_assert!(old_bytes < new_bytes as usize);
             return Errcode::ENOMEM_trans_kmalloc.into();
         }
+
+        s.mem_restarts.fetch_add(1, Ordering::Relaxed);
+        mem_prealloc_restarted(c, self.fn_idx.get() as usize);
 
         self.mem_with(|m| m.realloc_bytes_required = new_bytes);
         c.event_inc_trace(events::trans_restart_mem_realloced, |out| {
