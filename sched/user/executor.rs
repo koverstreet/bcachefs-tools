@@ -43,7 +43,7 @@ use core::ptr::{self, null_mut};
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
 use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult};
-use rustix::thread::{futex, sched_getaffinity, sched_setaffinity, CpuSet};
+use rustix::thread::{futex, sched_setaffinity, CpuSet};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -82,10 +82,20 @@ pub fn set_cpu_online(f: fn()) {
     let _ = CPU_ONLINE.set(f);
 }
 
+fn online_cpus() -> Vec<usize> {
+    const STAT: &str = "/proc/stat";
+
+    let stat = std::fs::read_to_string(STAT).unwrap_or_else(|e| panic!("reading {STAT}: {e}"));
+    let cpus: Vec<usize> = stat.lines()
+        .filter_map(|l| l.strip_prefix("cpu")?.split_once(' ')?.0.parse().ok())
+        .collect();
+    assert!(!cpus.is_empty(), "no cpuN lines in {STAT}");
+    cpus
+}
+
 fn executors() -> &'static [Executor] {
     EXECUTORS.get_or_init(|| {
-        let set = sched_getaffinity(None).expect("sched_getaffinity() of this process");
-        let cpus: Vec<usize> = (0..CpuSet::MAX_CPU).filter(|&cpu| set.is_set(cpu)).collect();
+        let cpus = online_cpus();
 
         let all: &'static [Executor] = Box::leak(cpus.iter().map(|_| Executor {
             state:    AtomicU32::new(RUNNING),
