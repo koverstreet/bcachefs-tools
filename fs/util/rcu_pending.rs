@@ -55,15 +55,15 @@ pub unsafe trait RcuRealloc: HasRcuHead + Sized {
 }
 
 /// What alloc() gives: a T freed and claimed, still made - readers from before
-/// its free may be in it - with its claim, or memory for one. Either is had
-/// till it's freed.
+/// its free may be in it - with its claim, or fresh memory for one. Either is
+/// had till it's freed.
 pub enum Allocated<'p, T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
     Made(&'p T, T::Claim<'p>),
     Uninit(Uninit<'p, T, A, D>),
 }
 
-/// Memory for a T, from an RcuPending: back to its allocator if it's dropped
-/// with no T made in it.
+/// Fresh memory for a T, from an RcuPending's allocator - no reader has been
+/// in it - back to that allocator if it's dropped with no T made in it.
 pub struct Uninit<'p, T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
     pending: &'p RcuPending<T, A, D>,
     p:       NonNull<T>,
@@ -141,15 +141,15 @@ impl List {
         Drain(self.head.take())
     }
 
-    /// The first entry @f is true of, unlinked.
-    fn remove_where(&mut self, mut f: impl FnMut(NonNull<rcu_head>) -> bool) -> Option<NonNull<rcu_head>> {
+    /// The first entry @f maps to something, unlinked: what it mapped to.
+    fn take_map<R>(&mut self, f: &mut impl FnMut(NonNull<rcu_head>) -> Option<R>) -> Option<R> {
         let mut prev = None;
         let mut cur = self.head;
 
         while let Some(c) = cur {
             let next = unsafe { *link(c) };
 
-            if f(c) {
+            if let Some(r) = f(c) {
                 match prev {
                     Some(p) => unsafe { *link(p) = next },
                     None    => self.head = next,
@@ -157,7 +157,7 @@ impl List {
                 if self.tail == Some(c) {
                     self.tail = prev;
                 }
-                return Some(c);
+                return Some(r);
             }
 
             prev = cur;
@@ -218,10 +218,9 @@ impl Seq {
         }
     }
 
-    /// The newest entry @f is true of, taken out.
-    fn remove_where(&mut self, f: &mut impl FnMut(Raw) -> bool) -> Option<Raw> {
-        let i = (0..self.nr).rev().find(|&i| f(self.get(i)))?;
-        let ret = self.get(i);
+    /// The newest entry @f maps to something, taken out: what it mapped to.
+    fn take_map<R>(&mut self, f: &mut impl FnMut(Raw) -> Option<R>) -> Option<R> {
+        let (i, ret) = (0..self.nr).rev().find_map(|i| f(self.get(i)).map(|r| (i, r)))?;
 
         /* Shift later entries down to close the gap. */
         for j in i..self.nr - 1 {
@@ -579,50 +578,44 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         }
     }
 
-    /// The first of @p's items claimed, dequeued: most recent radix-tree
-    /// entries first, then oldstate lists. One dropped at its free is memory:
-    /// any is claimed; one still made is, if T::try_claim() claims it.
-    fn claim(&self, p: &Pcpu<T, A, D>) -> Option<Allocated<'_, T, A, D>> {
-        let mut claim = None;
-        let mut claimed = |raw: Raw| {
-            if <T as RcuFreeing>::drops_at_free() {
-                return true;
-            }
-            let t = unsafe { from_raw::<T>(raw).as_ref() };
-            claim = t.try_claim().map(|c| (t, c));
-            claim.is_some()
-        };
+    /// Radix-tree entries first, newest first, then oldstate lists.
+    fn take_map<R>(&self, p: &Pcpu<T, A, D>, mut f: impl FnMut(Raw) -> Option<R>) -> Option<R> {
         let mut s = p.lock.lock();
-
         let s = &mut *s;
-        let raw = match s.objs.iter_mut().find_map(|o| o.remove_where(&mut claimed)) {
-            Some(raw) => raw,
-            None => s.lists.iter_mut().chain([&mut s.expired]).find_map(|l| l.remove_where(&mut claimed))?,
-        };
+        let r = s.objs.iter_mut().find_map(|o| o.take_map(&mut f))
+            .or_else(|| s.lists.iter_mut().chain([&mut s.expired]).find_map(|l| l.take_map(&mut f)))?;
         p.nr.fetch_sub(1, Relaxed);
-        Some(match claim {
-            Some((t, claim)) => Allocated::Made(t, claim),
-            None => Allocated::Uninit(Uninit { pending: self, p: unsafe { from_raw(raw) } }),
+        Some(r)
+    }
+
+    fn claim_made(&self, p: &Pcpu<T, A, D>) -> Option<Allocated<'_, T, A, D>> {
+        self.take_map(p, |raw| {
+            let t = unsafe { from_raw::<T>(raw).as_ref() };
+            t.try_claim().map(|c| Allocated::Made(t, c))
         })
     }
 
-    /// A T, or memory for one: one freed and claimed from this CPU, else fresh
-    /// from A, else one claimed from any CPU.
-    pub fn alloc(&self) -> Result<Allocated<'_, T, A, D>, AllocError> {
-        self.alloc_from(|a| a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()))
+    fn claim_memory(&self, p: &Pcpu<T, A, D>) -> Option<NonNull<T>> {
+        self.take_map(p, |raw| Some(unsafe { from_raw::<T>(raw) }))
     }
 
-    /// alloc(), its fresh memory @fresh's.
-    fn alloc_from(&self, fresh: impl FnOnce(&A) -> Result<NonNull<[u8]>, AllocError>)
-        -> Result<Allocated<'_, T, A, D>, AllocError>
+    /// For a T still made at its free: one dropped at it is the Allocator's.
+    pub fn alloc(&self) -> Result<Allocated<'_, T, A, D>, AllocError> {
+        assert!(!<T as RcuFreeing>::drops_at_free(), "alloc() of a T dropped at its free: it's the Allocator's");
+
+        self.alloc_by(|p| self.claim_made(p), |a| {
+            let p = a.allocate_tagged(Layout::new::<T>(), AllocTag::of::<T>()).ok()?;
+            Some(Allocated::Uninit(Uninit { pending: self, p: p.cast() }))
+        })
+    }
+
+    fn alloc_by<R>(&self, claim: impl Fn(&Pcpu<T, A, D>) -> Option<R>, fresh: impl FnOnce(&A) -> Option<R>)
+        -> Result<R, AllocError>
     {
-        if let Some(a) = self.claim(self.pcpu().raw_this_cpu()) {
-            return Ok(a);
-        }
-        if let Ok(p) = fresh(self.backing()) {
-            return Ok(Allocated::Uninit(Uninit { pending: self, p: p.cast() }));
-        }
-        self.pcpu().each_cpu().find_map(|p| self.claim(p)).ok_or(AllocError)
+        claim(self.pcpu().raw_this_cpu())
+            .or_else(|| fresh(self.backing()))
+            .or_else(|| self.pcpu().each_cpu().find_map(claim))
+            .ok_or(AllocError)
     }
 
     /// The Allocator's alloc(): @layout, if it's within T's - memory, as T
@@ -636,10 +629,8 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         if layout.size() > t.size() || layout.align() > t.align() {
             return Err(AllocError);
         }
-        let Allocated::Uninit(u) = self.alloc_from(fresh)? else {
-            unreachable!("a T dropped at its free, claimed made")
-        };
-        Ok(NonNull::slice_from_raw_parts(u.into_raw().cast(), t.size()))
+        let p = self.alloc_by(|p| self.claim_memory(p), |a| fresh(a).ok().map(NonNull::cast))?;
+        Ok(NonNull::slice_from_raw_parts(p.cast(), t.size()))
     }
 
     /// @p freed: dropped now, if T is DropAnytime, else once its grace period
