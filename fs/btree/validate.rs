@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 use core::ops::RangeInclusive;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, AnyKeySC, BKEY_U64S, BkeyI, BkeyP, BkeySC,
+use crate::btree::bkey::{bkey_header_validate, bkey_val_validate, AnyKeySC, BKEY_U64S, BkeyI, BkeySC,
     BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::compat;
 use crate::btree::node::{BtreeNode, NodeMeta};
@@ -405,15 +405,10 @@ fn bset_key_validate<'k>(fs: &Fs, range: &RangeInclusive<Bpos>, k: impl Into<Any
 
 fn bkey_packed_valid(fs: &Fs, b: &BtreeNode, contents: &NodeMeta, i: &Bset<Unvalidated>,
                      at: usize) -> bool {
-    let Some(k) = i.start.at(at) else { return false };
-
-    if k.format() as u32 > KEY_FORMAT_CURRENT {
-        return false;
-    }
-
     let mut tmp = Bkey::default();
-    let Ok(u) = k.disassemble(contents, &mut tmp) else { return false };
-    bkey_header_validate(&BkeyValidate::new(fs, u, &validate_from(b, ValidateFlags::silent))).is_ok()
+    i.disassemble(contents, at, &mut tmp).is_some_and(|u| {
+        bkey_header_validate(&BkeyValidate::new(fs, u, &validate_from(b, ValidateFlags::silent))).is_ok()
+    })
 }
 
 fn btree_node_read_bkey_cmp(l: &Bkey, r: &Bkey) -> Ordering {
@@ -422,12 +417,13 @@ fn btree_node_read_bkey_cmp(l: &Bkey, r: &Bkey) -> Ordering {
     l.p.cmp(&r.p).then((deleted(r) - deleted(l)).cmp(&0))
 }
 
-fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, k: &mut BkeyP<Unvalidated>) {
+fn bkey_compat(v: &NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unvalidated>, at: usize) {
     if ks.version < MetadataVersion::CURRENT ||
        ks.big_endian != cfg!(target_endian = "big") ||
        cfg!(CONFIG_BCACHEFS_DEBUG) {
         compat::bkey_compat(Some(v.fs), v.b.c.btree(), ks.version, ks.big_endian,
-                            v.writing(), Some(ks.contents), k)
+                            v.writing(), Some(ks.contents),
+                            i.start.at_mut(at).expect("a key, its u64s checked against the bset's end"))
     }
 }
 
@@ -478,23 +474,20 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
         return Ok(KeyAction::Drop(u64s));
     }
 
-    let k = i.start.at_mut(at).expect("a key, its u64s checked against the bset's end");
-
     if !v.writing() {
-        bkey_compat(v, ks, k);
+        bkey_compat(v, ks, i, at);
     }
 
-    let mut tmp = Bkey::default();
-    let u = k.disassemble(contents, &mut tmp).expect("its u64s, checked above");
+    let mut key = Bkey::default();
+    let u = i.disassemble(contents, at, &mut key).expect("a key, its u64s checked above");
 
     match bset_key_validate(fs, &ks.range, u, ks.updated_range, &ks.from) {
         Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => return Ok(KeyAction::Drop(u64s)),
         r => r?,
     }
-    let key = *u.k;
 
     if v.writing() {
-        bkey_compat(v, ks, k);
+        bkey_compat(v, ks, i, at);
     }
 
     if let Some(p) = prev && btree_node_read_bkey_cmp(p, &key) != Ordering::Less {

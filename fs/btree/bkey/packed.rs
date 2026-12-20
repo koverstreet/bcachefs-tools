@@ -9,11 +9,11 @@ use crate::btree::bkey::{copy_key_words, AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY
 use crate::data_structures::dst_room::{DstInit, Slot};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
-use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
+use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, Bset, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
 use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast, cast_plain, cast_plain_slice, cast_plain_slice_mut, from_bytes_mut, get,
-    plain_bytes, plain_bytes_mut, ArmRef, Plain, State, Unvalidated, Validated};
+    plain_bytes, plain_bytes_mut, ArmRef, Plain, State, Unsized, Unvalidated, Validated};
 
 pub use crate::format::BkeyP;
 
@@ -170,6 +170,19 @@ impl BkeyP<Unvalidated> {
         }
         let at = self.key_bytes(&b.format);
         In::<K, Unvalidated>::arm_mut(&mut self.as_bytes_mut()[at..])
+    }
+}
+
+impl Bset<Unvalidated> {
+    /// The key at byte @at unpacked into @u by @b's unpack constants, the
+    /// value where it is: None if there's no key there, its format isn't one,
+    /// or its u64s don't hold it.
+    pub fn disassemble<'a>(&'a self, b: &NodeMeta, at: usize, u: &'a mut Bkey)
+        -> Option<AnyKeySC<'a, Unvalidated>>
+    {
+        let k = self.key(at).ok().filter(|k| k.format() as u32 <= KEY_FORMAT_CURRENT)?;
+        let val = k.try_val(&b.format).ok()?;
+        Some(k.split(val, b.unpack_key_at(self.as_bytes(), <Bset as Unsized>::TAIL + at), u))
     }
 }
 
