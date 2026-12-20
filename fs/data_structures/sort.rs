@@ -20,9 +20,9 @@ pub fn heapsort_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     }
 }
 
-/// heapsort_by(), bottom-up and by @is_less: for a hot sort whose compare is
-/// cheapest as a less-than.
-pub fn heapsort_by_lt<T>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
+/// heapsort_by(), bottom-up and by @is_less: for a hot sort of small elements
+/// whose compare is cheapest as a less-than.
+pub fn heapsort_by_lt<T: Copy>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
     let (mut n, mut a) = (v.len(), v.len() / 2);
 
     if a == 0 {
@@ -42,6 +42,7 @@ pub fn heapsort_by_lt<T>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
             /* Sorting: Extract root to --n */
             v.swap(0, n);
         }
+        let h = &mut v[..n];
 
         /*
          * Sift element at "a" down into heap.  This is the
@@ -56,29 +57,31 @@ pub fn heapsort_by_lt<T>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
          * average, 3/4 worst-case.)
          */
         let mut b = a;
-        let (mut c, mut d);
-        loop {
+        let mut c = 2 * b + 1;
+        while c + 1 < h.len() {
+            b = if is_less(&h[c], &h[c + 1]) { c + 1 } else { c };
             c = 2 * b + 1;
-            d = c + 1;
-            if d >= n {
-                break;
-            }
-            b = if is_less(&v[c], &v[d]) { d } else { c };
         }
-        if d == n {
+        if c + 1 == h.len() {
             /* Special case last leaf with no sibling */
             b = c;
         }
 
         /* Now backtrack from "b" to the correct location for "a" */
-        while b != a && !is_less(&v[a], &v[b]) {
+        while b > a && !is_less(&h[a], &h[b]) {
             b = (b - 1) / 2;
         }
-        c = b;                  /* Where "a" belongs */
-        while b != a {          /* Shift it into place */
-            b = (b - 1) / 2;
-            v.swap(b, c);
+
+        /* Shift it into place: each node on the path from "a" to "b" moves
+         * up a level - the one s levels above "b" is ((b + 1) >> s) - 1 */
+        let x = h[a];
+        let mut p = a;
+        for s in (0..(a + 1).leading_zeros() - (b + 1).leading_zeros()).rev() {
+            let q = (b + 1).wrapping_shr(s).wrapping_sub(1);
+            h[p] = h[q];
+            p = q;
         }
+        h[p] = x;
     }
 }
 
