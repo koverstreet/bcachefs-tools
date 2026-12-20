@@ -25,12 +25,14 @@ mod executor;
 mod waitqueue;
 mod ring;
 mod rcu;
+mod timer;
 
 pub(crate) use waitqueue::{wait, wake};
 pub use executor::{nr_cpus, possible_cpus, smp_processor_id};
 pub use rcu::{call_rcu, get_state_synchronize_rcu, poll_state_synchronize_rcu, rcu_barrier, rcu_head,
               rcu_read_lock, rcu_read_unlock, start_poll_synchronize_rcu, synchronize_rcu};
 pub use ring::{ring_accept, ring_poll, ring_recv, ring_send, ring_submit, ring_supported, RingIo};
+pub use timer::{Timer, TimerFn};
 use executor::{Coro, Executor, STACK_SIZE};
 
 use core::alloc::Layout;
@@ -45,7 +47,7 @@ use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, Yielder};
 use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
-use crate::time::{Clock, Coarse, Duration, Instant};
+use crate::time::{Clock, Coarse, Deadline, Duration, Instant, Slack};
 
 pub const TASK_RUNNING:         u32 = 0;
 pub const TASK_INTERRUPTIBLE:   u32 = 1;
@@ -409,14 +411,28 @@ pub fn schedule() {
     t.suspended_fp.store(0, Relaxed);
 }
 
+struct Sleeper {
+    timer: Timer,
+    task:  *mut Thread,
+}
+
+unsafe fn wake_sleeper(timer: *mut Timer) {
+    unsafe { wake_up_process((*timer.byte_sub(offset_of!(Sleeper, timer)).cast::<Sleeper>()).task) };
+}
+
 /// Asleep till woken, or @timeout - None, never - runs out: what's left of it.
+/// A timer on the stack wakes it, as the kernel's.
 pub fn schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {
-    let Some(expire) = timeout.and_then(|t| Instant::now().checked_add(t)) else {
+    let Some(t) = timeout else {
         schedule();
-        return timeout;
+        return None;
     };
-    current_kthread().executor.sleep_until(current(), expire);
-    Some(expire - Instant::now())
+    let d = Deadline::after(t, Slack::Exact);
+    let s = Sleeper { timer: Timer::new(wake_sleeper), task: current() };
+    s.timer.modify(d);
+    schedule();
+    drop(s);
+    Some(d.until - Instant::now())
 }
 
 pub fn io_schedule_timeout(timeout: Option<Duration<Coarse>>) -> Option<Duration<Coarse>> {

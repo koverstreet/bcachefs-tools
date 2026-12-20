@@ -1,47 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Timers: struct timer_list, in a struct Rust defines, run from the timer
-//! softirq - as an endio is, so it doesn't sleep. Its function is the
-//! struct's RawTimer::run(), from run_raw::<Self>, as a WorkAt's; made with
-//! new_timer!(), with a lockdep class per call site: timer_setup().
+//! softirq - as an endio is, so it doesn't sleep. C runs run(), which runs
+//! its TimerFn, as userspace's timers run theirs; made with new_timer!(),
+//! with a lockdep class per call site: timer_setup().
 
 use crate::c;
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use super::time::{Coarse, Instant};
+use super::time::{Coarse, Deadline};
 use core::marker::PhantomPinned;
 use core::pin::Pin;
-use core::ptr::NonNull;
 use kernel::sync::LockClassKey;
 
 /// Deleted as it drops, a run under way waited out: C has it by address only
 /// while it's pending.
-#[repr(transparent)]
+#[repr(C)]
 pub struct TimerList {
     timer: UnsafeCell<c::timer_list>,
+    func:  TimerFn,
     _pin:  PhantomPinned,
 }
 
-// the timer code's to synchronize, from any thread
+// its owner's, wherever it runs; C's timer code synchronizes with its run
 unsafe impl Send for TimerList {}
-unsafe impl Sync for TimerList {}
 
-pub type TimerFn = unsafe extern "C" fn(*mut c::timer_list);
+pub type TimerFn = unsafe fn(*mut TimerList);
 
-/// A TimerList at a fixed place in Self, running Self::run(): new_timer!()
-/// with run_raw::<Self>, the trampoline, which run() is inlined into.
-pub trait RawTimer {
-    /// offset_of!() the TimerList
-    const TIMER: usize;
-
-    /// # Safety
-    /// @this's timer expired.
-    unsafe fn run(this: NonNull<Self>);
-}
-
-#[doc(hidden)]
-pub unsafe extern "C" fn run_raw<T: RawTimer>(timer: *mut c::timer_list) {
-    unsafe { T::run(NonNull::new_unchecked(timer.byte_sub(T::TIMER).cast())) }
+unsafe extern "C" fn run(timer: *mut c::timer_list) {
+    let t = timer.cast::<TimerList>();
+    unsafe { ((*t).func)(t) }
 }
 
 impl TimerList {
@@ -50,16 +38,18 @@ impl TimerList {
             -> impl ::pin_init::PinInit<Self> {
         unsafe {
             ::pin_init::pin_init_from_closure(move |slot: *mut Self| {
-                c::timer_init_key(slot.cast(), Some(func), 0, name.as_ptr().cast(), key.as_ptr());
+                c::timer_init_key(slot.cast(), Some(run), 0, name.as_ptr().cast(), key.as_ptr());
+                (&raw mut (*slot).func).write(func);
                 Ok(())
             })
         }
     }
 
-    /// Run at @expires - moved there if it was pending: mod_timer(). Whether
-    /// it was. Its expires is jiffies, the low word of jiffies_64.
-    pub fn modify(&self, expires: Instant<Coarse>) -> bool {
-        unsafe { c::mod_timer(self.timer.get(), expires.ticks() as usize) != 0 }
+    /// Run at @deadline - moved there if it was pending: mod_timer(). Whether
+    /// it was. Its expires is jiffies, the low word of jiffies_64; its slack
+    /// the timer wheel's, up to an eighth of the delay.
+    pub fn modify(&self, deadline: Deadline<Coarse>) -> bool {
+        unsafe { c::mod_timer(self.timer.get(), deadline.until.ticks() as usize) != 0 }
     }
 
     /// Not pending any more, and not running - waiting out a run that is:

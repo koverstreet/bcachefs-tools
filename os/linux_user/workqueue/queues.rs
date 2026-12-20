@@ -22,7 +22,7 @@
 //! processes it twice. One worker per queue supplied that exclusion for free;
 //! find_runnable_work() is what supplies it now.
 //!
-//! Delayed work waits in WQ_LOCK's own list, for DELAYED_TIMER - one timer,
+//! Delayed work waits in WQ_LOCK's own list, for its delayed_timer - one timer,
 //! armed for the earliest, overdue first - to queue it when it's due: under
 //! the same lock as the queues, so a cancel finds it in one or the other -
 //! never between the two, as with a timer per work that's firing.
@@ -30,7 +30,7 @@
 use crate::c;
 use crate::os::kthread::kthread_create_name;
 use crate::os::sched::{kthread_should_stop, kthread_stop};
-use crate::os::time::{Coarse, Duration, Instant};
+use crate::os::time::{Coarse, Deadline, Duration, Instant};
 use crate::os::timer::TimerList;
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::ptr::null_mut;
@@ -108,6 +108,7 @@ struct State {
     /// Every queue but the system queues, which are always there
     queues:        Vec<*mut Workqueue>,
     delayed:       Vec<Delayed>,
+    delayed_timer: TimerList,
 }
 
 // SAFETY: what it points to is WQ_LOCK's
@@ -116,9 +117,9 @@ unsafe impl Send for State {}
 static WQ_LOCK: Locked<SpinLock, State> = Locked::new_const(State {
     queues:         Vec::new(),
     delayed:        Vec::new(),
+    delayed_timer:  TimerList::new(delayed_work_timer_fn),
 }, ());
 static WORK_FINISHED: EventCount = EventCount::new();
-static DELAYED_TIMER: TimerList = TimerList::new_static(delayed_work_timer_fn);
 
 /// INIT_WORK(): not pending, and to run @func.
 ///
@@ -339,7 +340,7 @@ pub(super) unsafe fn queue_work(wq: *mut Workqueue, work: *mut work_struct) -> b
 
 fn arm_delayed_timer(st: &State) {
     if let Some(at) = st.delayed.iter().map(|d| d.at).min() {
-        DELAYED_TIMER.modify(at);
+        st.delayed_timer.modify(Deadline::at(at, Duration::ZERO));
     }
 }
 

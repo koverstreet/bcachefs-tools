@@ -8,10 +8,9 @@ use core::cell::UnsafeCell;
 use core::convert::Infallible;
 use core::mem::offset_of;
 use core::pin::Pin;
-use core::ptr::NonNull;
 use crate::new_timer;
-use crate::os::time::{Coarse, Duration, Instant};
-use crate::os::timer::{run_raw, RawTimer, TimerList};
+use crate::os::time::{Coarse, Deadline, Duration, Slack};
+use crate::os::timer::TimerList;
 use crate::util::task::DynDone;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
@@ -30,21 +29,20 @@ impl<'a> Timer<'a> {
     /// @done completed in @delay.
     pub fn new(done: DynDone<'a>, delay: Duration<Coarse>) -> impl PinInit<Self> {
         pin_init!(Self {
-            timer <- new_timer!(run_raw::<Self>, "bcachefs timer"),
+            timer <- new_timer!(Self::run, "bcachefs timer"),
             done:  UnsafeCell::new(Some(done)),
         })
         .pin_chain(move |t| {
-            t.timer.modify(Instant::now() + delay);
+            t.timer.modify(Deadline::after(delay, Slack::Exact));
             Ok::<(), Infallible>(())
         })
     }
 }
 
-impl RawTimer for Timer<'_> {
-    const TIMER: usize = offset_of!(Self, timer);
-
-    unsafe fn run(t: NonNull<Self>) {
-        unsafe { (*t.as_ref().done.get()).take() }.expect("a timer run twice").complete();
+impl Timer<'_> {
+    unsafe fn run(timer: *mut TimerList) {
+        let t = unsafe { &*timer.byte_sub(offset_of!(Self, timer)).cast::<Self>() };
+        unsafe { (*t.done.get()).take() }.expect("a timer run twice").complete();
     }
 }
 

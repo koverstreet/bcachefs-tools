@@ -28,9 +28,9 @@
 //! on_rq, then reads the state. So a wake that came while the coroutine was
 //! still running is seen by one of them, and it's queued exactly once.
 //!
-//! A coroutine's schedule_timeout() is its executor's timer, fired by the
-//! loop, which sleeps no later than the next one's due. need_resched() is a
-//! slice of 4ms run, by the vDSO's coarse clock, with something else queued.
+//! The executor's timers are timer.rs's: its loop fires what's due, and sleeps
+//! no later than the next timer needs. need_resched() is true after a 4ms
+//! slice, by the coarse clock, if something else is queued.
 //!
 //! Stacks are 32K, or 256K in a debug build: debug frames are several times
 //! larger, and an interior update's commit, split and allocation overflowed
@@ -38,7 +38,8 @@
 
 use super::rcu::RcuCpu;
 use super::ring::{reap, ring_sleep};
-use super::{put_task_struct, schedule, set_current, Thread, wake_up_process, TASK_RUNNING};
+use super::timer::TimerBase;
+use super::{put_task_struct, set_current, Thread, TASK_RUNNING};
 use crate::time::{Coarse, Duration, Instant};
 use core::cell::{Cell, RefCell};
 use core::ptr::{self, null_mut};
@@ -60,21 +61,17 @@ const RUNNING: u32 = 0;
 const IDLE: u32 = 1;
 
 pub struct Executor {
-    cpu:      u32,
-    state:    AtomicU32,
-    incoming: AtomicPtr<Thread>,
-    rcu:      RcuCpu,
-}
-
-struct Local {
-    runq:   VecDeque<*mut Thread>,
-    timers: Vec<(Instant<Coarse>, *mut Thread)>,
+    cpu:               u32,
+    state:             AtomicU32,
+    incoming:          AtomicPtr<Thread>,
+    rcu:               RcuCpu,
+    pub(super) timers: TimerBase,
 }
 
 thread_local! {
     static THIS:        Cell<*const Executor> = const { Cell::new(ptr::null()) };
     static SWITCHED_IN: Cell<Option<Instant<Coarse>>> = const { Cell::new(None) };
-    static LOCAL:       RefCell<Local> = const { RefCell::new(Local { runq: VecDeque::new(), timers: Vec::new() }) };
+    static RUNQ:        RefCell<VecDeque<*mut Thread>> = const { RefCell::new(VecDeque::new()) };
 }
 
 static CPUS: OnceLock<Box<[u32]>> = OnceLock::new();
@@ -109,6 +106,7 @@ fn executors() -> &'static [Executor] {
             state:    AtomicU32::new(RUNNING),
             incoming: AtomicPtr::new(null_mut()),
             rcu:      RcuCpu::new(),
+            timers:   TimerBase::new(),
         }).collect());
 
         for e in all {
@@ -143,7 +141,7 @@ impl Executor {
     /// @p is a live coroutine of this executor's, its on_rq just set.
     pub(super) unsafe fn enqueue(&self, p: *mut Thread) {
         if ptr::eq(THIS.get(), self) {
-            LOCAL.with_borrow_mut(|l| l.runq.push_back(p));
+            RUNQ.with_borrow_mut(|q| q.push_back(p));
         } else {
             let mut head = self.incoming.load(Relaxed);
             loop {
@@ -154,33 +152,32 @@ impl Executor {
                 }
             }
         }
+        self.kick();
+    }
 
+    /// Out of its sleep, if it's asleep: from another thread, it may be
+    /// asleep past what it now has to do.
+    pub(super) fn kick(&self) {
         if self.state.swap(RUNNING, SeqCst) == IDLE && !ptr::eq(THIS.get(), self) {
             let _ = futex::wake(&self.state, futex::Flags::PRIVATE, 1);
         }
     }
 
     fn queued(&self) -> bool {
-        LOCAL.with_borrow(|l| !l.runq.is_empty()) || !self.incoming.load(SeqCst).is_null()
+        RUNQ.with_borrow(|q| !q.is_empty()) || !self.incoming.load(SeqCst).is_null()
     }
 
     fn pop(&self) -> Option<*mut Thread> {
-        LOCAL.with_borrow_mut(|l| {
-            if l.runq.is_empty() {
+        RUNQ.with_borrow_mut(|q| {
+            if q.is_empty() {
                 let mut p = self.incoming.swap(null_mut(), Acquire);
                 while !p.is_null() {
-                    l.runq.push_front(p);
+                    q.push_front(p);
                     p = unsafe { (*p).rq_next.load(Relaxed) };
                 }
             }
-            l.runq.pop_front()
+            q.pop_front()
         })
-    }
-
-    pub(super) fn sleep_until(&self, t: *mut Thread, expire: Instant<Coarse>) {
-        LOCAL.with_borrow_mut(|l| l.timers.push((expire, t)));
-        schedule();
-        LOCAL.with_borrow_mut(|l| l.timers.retain(|&(_, p)| p != t));
     }
 
     /// # Safety
@@ -209,7 +206,7 @@ impl Executor {
             Ok(CoroutineResult::Yield(())) => unsafe {
                 (*t).on_rq.store(false, SeqCst);
                 if super::state(t).load(SeqCst) == TASK_RUNNING && !(*t).on_rq.swap(true, SeqCst) {
-                    LOCAL.with_borrow_mut(|l| l.runq.push_back(t));
+                    RUNQ.with_borrow_mut(|q| q.push_back(t));
                 }
             },
             Ok(CoroutineResult::Return(())) => unsafe {
@@ -217,22 +214,6 @@ impl Executor {
                 put_task_struct(t);
             },
         }
-    }
-
-    fn fire_timers(&self) {
-        let now = Instant::now();
-        let due: Vec<_> = LOCAL.with_borrow_mut(|l| {
-            let mut due = Vec::new();
-            l.timers.retain(|&(at, t)| at > now || { due.push(t); false });
-            due
-        });
-        for t in due {
-            unsafe { wake_up_process(t) };
-        }
-    }
-
-    fn next_timer(&self) -> Option<Instant<Coarse>> {
-        LOCAL.with_borrow(|l| l.timers.iter().map(|&(at, _)| at).min())
     }
 }
 
@@ -251,7 +232,7 @@ fn executor_main(e: &'static Executor) {
     loop {
         e.rcu.quiescent();
         reap();
-        e.fire_timers();
+        e.timers.fire();
 
         if let Some(t) = e.pop() {
             unsafe { e.run(t) };
@@ -263,7 +244,7 @@ fn executor_main(e: &'static Executor) {
             e.state.store(RUNNING, Relaxed);
             continue;
         }
-        let timeout = e.next_timer().map(|at| core::time::Duration::from(at - Instant::now()));
+        let timeout = e.timers.wake_by().map(|at| core::time::Duration::from(at - Instant::now()));
         e.rcu.idle(|| {
             if !ring_sleep(&e.state, IDLE, timeout) {
                 let to = timeout.map(|t| futex::Timespec { tv_sec: t.as_secs() as _, tv_nsec: t.subsec_nanos() as _ });
