@@ -129,10 +129,9 @@ pub fn lookup(_path: &CStr) -> Result<dev_t, Errno> {
     Err(Errno::EINVAL)
 }
 
-/* BLKGETSIZE64: _IOR(0x12, 114, size_t) */
-type BlkGetSize64 = rustix::ioctl::Getter<{ rustix::ioctl::opcode::read::<usize>(0x12, 114) }, u64>;
-/* BLKROTATIONAL: _IO(0x12, 126), which writes an unsigned short */
-type BlkRotational = rustix::ioctl::Getter<{ rustix::ioctl::opcode::none(0x12, 126) }, u16>;
+type BlkGetSize64 = rustix::ioctl::Getter<{ linux_raw_sys::ioctl::BLKGETSIZE64 as rustix::ioctl::Opcode }, u64>;
+/* an _IO number, but it writes an unsigned short */
+type BlkRotational = rustix::ioctl::Getter<{ linux_raw_sys::ioctl::BLKROTATIONAL as rustix::ioctl::Opcode }, u16>;
 
 /// @fd's size, in bytes: a file's st_size, or a block device's BLKGETSIZE64.
 pub fn size(fd: BorrowedFd<'_>) -> rustix::io::Result<u64> {

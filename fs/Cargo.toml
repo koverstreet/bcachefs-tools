@@ -58,9 +58,9 @@ pin-init = { workspace = true }
 # std's legacy-mangled names, in backtraces. v0 names are util/demangle.rs's,
 # and in the kernel every Rust name is v0
 rustc-demangle = "0.1.27"
-# The target's ioctl number layout (util/ioctl.rs) and errnos (errcode.rs):
-# bindgen output of each architecture's own headers.
-linux-raw-sys = { version = "0.12", default-features = false, features = ["errno", "general", "no_std"] }
+# The target's ioctl number layout (util/ioctl.rs) and numbers, and errnos
+# (errcode.rs): bindgen output of each architecture's own headers.
+linux-raw-sys = { version = "0.12", default-features = false, features = ["errno", "general", "ioctl", "no_std"] }
 # Endian-typed integers for the on-disk format: byteorder::{little,big}_endian.
 zerocopy = "0.8"
 # Its derives, by their own crate's name, as the kernel has them: FromZeros
