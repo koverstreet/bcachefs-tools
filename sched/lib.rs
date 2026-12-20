@@ -9,6 +9,7 @@
 //! - Sleep: how to sleep - the task state, whether it counts as IO wait, and
 //!   an optional timeout.
 //! - time: clocks, instants and durations.
+//! - heap: heap order on a slice.
 //! - user: the userspace scheduler - executors, kthreads, timers, RCU and
 //!   io_uring. The module uses the kernel's.
 //!
@@ -36,6 +37,7 @@ pub mod user;
 #[cfg(not(kernel))]
 use user as port;
 
+pub mod heap;
 pub mod time;
 
 pub use port::{io_schedule_timeout, schedule_timeout};

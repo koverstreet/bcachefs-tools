@@ -1,31 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A min-heap over a Vec, ordered by a comparator, as the kernel's min_heap.
+//! A min-heap over a Vec, ordered by a comparator, as the kernel's min_heap;
+//! its sift is bcachefs-sched's.
 
 use core::cmp::Ordering;
 use core::ops::{Deref, DerefMut};
 use crate::util::alloc::Vec;
-
-/// @v[node] moved down until no child orders after it: a max-heap's sift, by
-/// @cmp.
-pub(crate) fn sift_down<T>(v: &mut [T], mut node: usize, cmp: &mut impl FnMut(&T, &T) -> Ordering) {
-    loop {
-        // the caller's, then a child checked below
-        invariant!(node < v.len());
-        let mut child = 2 * node + 1;
-        if child >= v.len() {
-            break;
-        }
-        if child + 1 < v.len() && cmp(&v[child], &v[child + 1]) == Ordering::Less {
-            child += 1;
-        }
-        if cmp(&v[node], &v[child]) != Ordering::Less {
-            break;
-        }
-        v.swap(node, child);
-        node = child;
-    }
-}
 
 pub struct MinHeap<T, F: FnMut(&T, &T) -> Ordering> {
     v:   Vec<T>,
@@ -72,7 +52,7 @@ impl<T, F: FnMut(&T, &T) -> Ordering> MinHeap<T, F> {
 
     fn sift_down(&mut self, node: usize) {
         let MinHeap { v, cmp } = self;
-        sift_down(v, node, &mut |l, r| cmp(r, l));
+        bcachefs_sched::heap::sift_down(v, node, &mut |l, r| cmp(l, r) == Ordering::Less, &mut |_, _| {});
     }
 }
 
