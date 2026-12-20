@@ -16,7 +16,8 @@
 //! ```ignore
 //! let mut slot = pin!(None);
 //! let (mut wait, [woken, timed_out]) = Select::new(slot.as_mut(), waiter::Async::current().await);
-//! stack_pin_init!(let t = Timer::new(timed_out, timeout));
+//! let mut t = Timer::new();
+//! let _armed = t.arm(timed_out, deadline);
 //! ...                                     // @woken to another completer
 //! let done = wait.next().resume_on(at).await;     // a thread: wait.wait_sync(how)
 //! ```

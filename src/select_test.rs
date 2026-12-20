@@ -42,7 +42,8 @@ fn timed_wait(ev: &'static EventCount, timeout: time::Duration<Coarse>)
     spawn(async move {
         let start = Instant::now();
         let seen = ev.snapshot();
-        let ret = ev.wait_async_timeout(seen, timeout, Resume::queue(Queue::system_dfl())).await;
+        let deadline = time::Deadline::after(timeout, time::Slack::Exact);
+        let ret = ev.wait_async_until(seen, Some(deadline), Resume::queue(Queue::system_dfl())).await;
         tx.send((ret, start.elapsed())).unwrap();
     });
     rx

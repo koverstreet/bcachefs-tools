@@ -384,13 +384,7 @@ impl Blocked {
     /// gone emergency read-only and won't allocate again.
     #[args_stored_once]
     pub async fn wait_async(self, fs: &Fs, seen: u32, at: Resume<'_>) -> Result<bool, BchError> {
-        let timeout = Duration::from_secs(fs.opts.allocator_stuck_timeout.get().into());
-        let stuck = if timeout.is_zero() {
-            self.events(fs).wait_async(seen, at).await;
-            false
-        } else {
-            self.events(fs).wait_async_timeout(seen, timeout, at).await.is_err()
-        };
+        let stuck = self.events(fs).wait_async_until(seen, fs.allocator_stuck_deadline(), at).await.is_err();
         if fs.flags.get(FsFlag::emergency_ro) {
             return fs.throw(Errcode::emergency_ro);
         }

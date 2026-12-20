@@ -6,12 +6,12 @@
 
 use core::pin::{pin, Pin};
 use core::sync::atomic::{AtomicU32, Ordering};
-use crate::os::time::{Coarse, Duration};
+use crate::os::time::{Coarse, Deadline};
 use crate::util::sleep::{Sleep, SleepEnd, SleepError};
 use crate::util::task::{waiter, DynComplete, DynDone, Resumable, Resume, Select, WaitLlist, WaitLlistCompletion};
 use crate::util::timer::Timer;
 use cstruct_macros::args_stored_once;
-use pin_init::{stack_pin_init, Zeroable};
+use pin_init::Zeroable;
 
 pub use bcachefs_sched::{futex_wait, futex_wake, FutexWord};
 
@@ -94,23 +94,29 @@ impl EventCount {
         wait.completion().resume_on(at).await;
     }
 
-    /// wait_async(), for at most @timeout: Err(Timeout) if it ran out.
-    /// A Select of the wait's input and a Timer: a wake that took the wait
-    /// before its cancel is waited for, to the Select's bit for it - the
+    /// wait_async(), till @deadline - None for no limit: Err(Timeout) if it
+    /// passed. A Select of the wait's input and a Timer: a wake that took the
+    /// wait before its cancel is waited for, to the Select's bit for it - the
     /// wake's last touch of the wait.
     #[args_stored_once]
-    pub async fn wait_async_timeout(&self, seen: u32, timeout: Duration<Coarse>, at: Resume<'_>)
+    pub async fn wait_async_until(&self, seen: u32, deadline: Option<Deadline<Coarse>>, at: Resume<'_>)
         -> Result<(), SleepError>
     {
         const WOKEN: u32 = 1 << 0;
+
+        let Some(deadline) = deadline else {
+            self.wait_async(seen, at).await;
+            return Ok(());
+        };
 
         let mut select = pin!(None);
         let (mut first, [woken, timed_out]) = Select::new(select.as_mut(), waiter::Async::current().await);
         let mut slot = pin!(None);
         let wait = self.input(slot.as_mut(), seen, woken);
 
+        let mut timer = Timer::new();
         let mut ended = {
-            stack_pin_init!(let _timer = Timer::new(timed_out, timeout));
+            let _armed = timer.arm(timed_out, deadline);
             first.next().resume_on(at).await
         };
         let woken = ended & WOKEN != 0 || !wait.cancel();
