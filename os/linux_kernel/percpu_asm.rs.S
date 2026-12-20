@@ -8,6 +8,10 @@
  */
 
 #include <linux/percpu.h>
+#ifdef CONFIG_X86_64
+#include <asm/alternative.h>
+#include <asm/cpufeatures.h>
+#endif
 #ifdef CONFIG_ARM64
 #include <asm/alternative-macros.h>
 #include <asm/lse.h>
@@ -57,6 +61,16 @@ macro_rules! this_cpu_cmpxchg_asm {
     ($w:literal) => { concat_literals!("cmpxchg {new" $w "}, %" __stringify(__percpu_seg) ":({ptr})") };
 }
 
+// this_cpu_cmpxchg128(), as percpu_cmpxchg128_op() is - but without
+// cmpxchg16b, {none} set, where C calls an emulation modules can't. %rbx is
+// LLVM's: the new low word is swapped into it for the instruction.
+macro_rules! this_cpu_cmpxchg128_asm {
+    () => { concat_literals!("xchg {lo}, %rbx\n\t"
+        ALTERNATIVE("mov $1, {none:e}",
+                    "cmpxchg16b %" __stringify(__percpu_seg) ":({ptr})", X86_FEATURE_CX16)
+        "\n\txchg {lo}, %rbx") };
+}
+
 // The kernel's own per-CPU variables, %rip relative, as 6.15+ address them
 
 macro_rules! current_task_asm {
@@ -96,6 +110,12 @@ macro_rules! this_cpu_add_asm {
 
 macro_rules! this_cpu_cmpxchg_asm {
     ($w:literal) => { concat_literals!("cmpxchg {new" $w "}, ({ptr})") };
+}
+
+macro_rules! this_cpu_cmpxchg128_asm {
+    () => { concat_literals!("xchg {lo}, %rbx\n\t"
+        ALTERNATIVE("mov $1, {none:e}", "cmpxchg16b ({ptr})", X86_FEATURE_CX16)
+        "\n\txchg {lo}, %rbx") };
 }
 
 macro_rules! current_task_asm {

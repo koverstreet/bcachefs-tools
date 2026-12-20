@@ -260,6 +260,26 @@ BCH2_THIS_CPU_OPS(u32)
 BCH2_THIS_CPU_OPS(u64)
 #undef BCH2_THIS_CPU_OPS
 
+/*
+ * this_cpu_cmpxchg128() of the two words at @pcp, @lo's first: 1 if it
+ * exchanged, 0 if not, -1 where there's none. Not x86's: that's Rust's own,
+ * as C's calls an emulation modules can't.
+ */
+int bch2_this_cpu_cmpxchg_double(u64 *pcp, u64 old_lo, u64 old_hi, u64 new_lo, u64 new_hi)
+{
+#if defined(system_has_cmpxchg128) && !defined(CONFIG_X86)
+	if (system_has_cmpxchg128()) {
+#ifdef __BIG_ENDIAN
+		u128 old = (u128) old_lo << 64 | old_hi, new = (u128) new_lo << 64 | new_hi;
+#else
+		u128 old = (u128) old_hi << 64 | old_lo, new = (u128) new_hi << 64 | new_lo;
+#endif
+		return this_cpu_cmpxchg128(*(u128 __percpu *) (unsigned long) pcp, old, new) == old;
+	}
+#endif
+	return -1;
+}
+
 /* ...per_cpu_ptr() */
 void *bch2_per_cpu_ptr(void *pcp, unsigned cpu)
 {

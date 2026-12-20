@@ -70,16 +70,21 @@
 //! that kernel's, never a copy falling behind it.
 //!
 //! A PerCpuWord - u32 or u64 - has three: read, add, cmpxchg. xchg is a
-//! cmpxchg loop over them, as x86's C is.
+//! cmpxchg loop over them, as x86's C is. A DoubleWord - two u64s - has
+//! cmpxchg_double(), this_cpu_cmpxchg128(): its words read one at a time.
 //!
-//! - x86_64: one %gs-relative instruction - mov, add, cmpxchg - none LOCKed.
+//! - x86_64: one %gs-relative instruction - mov, add, cmpxchg, cmpxchg16b -
+//!   none LOCKed; and no cmpxchg_double() without cmpxchg16b, the kernel's
+//!   emulation of it not being a module's to call.
 //! - arm64: this CPU's offset from tpidr, then a load, the kernel's add,
 //!   LSE's ldadd or LL/SC, or util/atomic.rs's cas for cmpxchg. The add
 //!   leaves preemption on, where C's disables it: a task moved between
 //!   reading the offset and adding adds, atomically, to the CPU it left -
 //!   right for a counter, which is only ever summed. The load likewise reads
-//!   the CPU it left. cmpxchg disables it, as C's does.
-//! - Elsewhere, C's, out of line.
+//!   the CPU it left. cmpxchg disables it, as C's does; cmpxchg_double() is
+//!   C's, out of line.
+//! - Elsewhere, C's, out of line - and no cmpxchg_double() without
+//!   system_has_cmpxchg128().
 //!
 //! Each arch's are written once, for every width: the asm takes the
 //! operand's register modifier, which sizes the instruction.
@@ -149,6 +154,25 @@ pub trait PerCpuWord: Copy + Eq {
     unsafe fn this_cpu_cmpxchg(pcp: *mut Self, old: Self, new: Self) -> Self;
 }
 
+/// Two words, exchanged together - this_cpu_cmpxchg128() - and read one at a
+/// time, as u64s.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, ::pin_init::Zeroable)]
+pub struct DoubleWord {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// this_cpu_cmpxchg128(), C's: Some(whether it exchanged), None where the
+/// arch has none.
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn cmpxchg_double_c(pcp: *mut DoubleWord, old: DoubleWord, new: DoubleWord) -> Option<bool> {
+    match unsafe { c::bch2_this_cpu_cmpxchg_double(pcp.cast(), old.lo, old.hi, new.lo, new.hi) } {
+        r if r < 0 => None,
+        r => Some(r != 0),
+    }
+}
+
 /* the preempt count only the count: debug and the preemptoff tracer make
  * preempt_count_add() and _sub() calls */
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -189,7 +213,7 @@ pub(crate) fn preempt_enable() {
 
 #[cfg(target_arch = "x86_64")]
 mod arch {
-    use super::{PerCpuWord, Pinned};
+    use super::{DoubleWord, PerCpuWord, Pinned};
     use crate::util::ffi::c_ulong;
 
     include!(concat!(env!("BCACHEFS_GEN_DIR"), "/percpu_asm.rs"));
@@ -233,6 +257,21 @@ mod arch {
         )* };
     }
     per_cpu_word!(u32, ":e"; u64, ""; usize, "");
+
+    /// Some(whether it exchanged), None without cmpxchg16b.
+    #[inline(always)]
+    pub(super) unsafe fn this_cpu_cmpxchg_double(pcp: *mut DoubleWord, old: DoubleWord, new: DoubleWord)
+        -> Option<bool>
+    {
+        let (lo, hi, none): (u64, u64, u32);
+        unsafe {
+            core::arch::asm!(this_cpu_cmpxchg128_asm!(), lo = inout(reg) new.lo => _, in("rcx") new.hi,
+                             ptr = in(reg) pcp, none = inout(reg) 0u32 => none,
+                             inout("rax") old.lo => lo, inout("rdx") old.hi => hi,
+                             options(att_syntax, nostack));
+        }
+        (none == 0).then_some(lo == old.lo && hi == old.hi)
+    }
 
     #[inline(always)]
     pub(super) unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
@@ -389,7 +428,7 @@ mod arch {
 
 #[cfg(target_arch = "aarch64")]
 mod arch {
-    use super::{CpuGuard, PerCpuWord, Pinned};
+    use super::{CpuGuard, DoubleWord, PerCpuWord, Pinned};
     use crate::util::ffi::c_ulong;
     use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -435,6 +474,13 @@ mod arch {
         )* };
     }
     per_cpu_word!(u32, AtomicU32, ":w"; u64, AtomicU64, ""; usize, AtomicUsize, "");
+
+    /// C's, out of line: Some(whether it exchanged), None where there's none.
+    pub(super) unsafe fn this_cpu_cmpxchg_double(pcp: *mut DoubleWord, old: DoubleWord, new: DoubleWord)
+        -> Option<bool>
+    {
+        super::cmpxchg_double_c(pcp, old, new)
+    }
 
     #[inline(always)]
     pub(super) unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
@@ -551,6 +597,8 @@ mod arch {
     per_cpu_word!(usize, bch2_this_cpu_add_u64, bch2_this_cpu_cmpxchg_u64);
     #[cfg(target_pointer_width = "32")]
     per_cpu_word!(usize, bch2_this_cpu_add_u32, bch2_this_cpu_cmpxchg_u32);
+
+    pub(super) use super::cmpxchg_double_c as this_cpu_cmpxchg_double;
 
     pub(super) unsafe fn this_cpu_ptr<T>(pcp: *mut T, _g: &impl Pinned) -> *mut T {
         unsafe { bch2_this_cpu_ptr(pcp.cast()).cast() }
@@ -952,6 +1000,18 @@ impl<T: Counters> PerCpuRef<'_, T> {
     pub fn sum_nonnegative_into(&self, out: &mut T) {
         self.sum_into(out);
         out.clamp_nonnegative();
+    }
+}
+
+impl PerCpuRef<'_, DoubleWord> {
+    /// This CPU's to @new if it's @old, both words at once: Some(whether it
+    /// was), None where the arch can't. Its words are read apart, each a
+    /// read(), and the task may move between them and this: so an exchange
+    /// that's to fail on another CPU's values needs a word they can't equal,
+    /// as SLUB's tid.
+    #[inline(always)]
+    pub fn cmpxchg_double(&self, old: DoubleWord, new: DoubleWord) -> Option<bool> {
+        unsafe { arch::this_cpu_cmpxchg_double(self.0, old, new) }
     }
 }
 

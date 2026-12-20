@@ -67,6 +67,7 @@ void bch2_this_cpu_add_u32(u32 *pcp, u32 val);
 void bch2_this_cpu_add_u64(u64 *pcp, u64 val);
 u32 bch2_this_cpu_cmpxchg_u32(u32 *pcp, u32 old, u32 new);
 u64 bch2_this_cpu_cmpxchg_u64(u64 *pcp, u64 old, u64 new);
+int bch2_this_cpu_cmpxchg_double(u64 *pcp, u64 old_lo, u64 old_hi, u64 new_lo, u64 new_hi);
 void *bch2_this_cpu_ptr(void *pcp);
 void *bch2_per_cpu_ptr(void *pcp, unsigned cpu);
 void bch2_preempt_disable(void);

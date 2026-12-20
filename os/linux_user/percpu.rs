@@ -68,7 +68,8 @@
 //! on the stack, and a CPU's copy is found by its CPU's chunk.
 //!
 //! A PerCpuWord - u32 or u64 - has three: read, add, cmpxchg. xchg is a
-//! cmpxchg loop over them, as x86's C is.
+//! cmpxchg loop over them, as x86's C is. A DoubleWord - two u64s - has
+//! cmpxchg_double(), this_cpu_cmpxchg128(): its words read one at a time.
 
 use core::cell::Cell;
 use core::ffi::{c_uint, c_void};
@@ -384,6 +385,16 @@ macro_rules! per_cpu_word {
     )* };
 }
 per_cpu_word!(u32, AtomicU32; u64, AtomicU64; usize, AtomicUsize);
+
+/// Two words, exchanged together - this_cpu_cmpxchg128() - and read one at a
+/// time, as u64s. Not aligned to 16, as the kernel's is: nothing here takes
+/// both in one instruction, and the allocator's grain is 8.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, ::pin_init::Zeroable)]
+pub struct DoubleWord {
+    pub lo: u64,
+    pub hi: u64,
+}
 
 /// The task held to this CPU while it lives: for this CPU's copy, which
 /// is the copy of whatever CPU the task is on.
@@ -706,6 +717,22 @@ impl<T: Counters> PerCpuRef<'_, T> {
     pub fn sum_nonnegative_into(&self, out: &mut T) {
         self.sum_into(out);
         out.clamp_nonnegative();
+    }
+}
+
+impl PerCpuRef<'_, DoubleWord> {
+    /// This CPU's to @new if it's @old, both words at once: Some(whether it
+    /// was). A CPU's copy is only its executor's, as the words' cmpxchg()
+    /// has it.
+    pub fn cmpxchg_double(&self, old: DoubleWord, new: DoubleWord) -> Option<bool> {
+        let p = this_cpu(self.0);
+        let (lo, hi) = unsafe { (AtomicU64::from_ptr(&raw mut (*p).lo), AtomicU64::from_ptr(&raw mut (*p).hi)) };
+        if lo.load(Ordering::Relaxed) != old.lo || hi.load(Ordering::Relaxed) != old.hi {
+            return Some(false);
+        }
+        lo.store(new.lo, Ordering::Relaxed);
+        hi.store(new.hi, Ordering::Relaxed);
+        Some(true)
     }
 }
 
