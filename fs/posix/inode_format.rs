@@ -86,15 +86,15 @@ xmacro! {
         (bi_nlink, 32),
         (bi_generation, 32),
         (bi_dev, 32),
-        (bi_data_checksum, 8, opts.data_checksum),
-        (bi_compression, 8, opts.compression),
+        (bi_data_checksum, 8, io_opts.data_checksum),
+        (bi_compression, 8, io_opts.compression),
         (bi_project, 32, opts.project),
-        (bi_background_compression, 8, opts.background_compression),
-        (bi_data_replicas, 8, opts.data_replicas),
-        (bi_promote_target, 16, opts.promote_target),
-        (bi_foreground_target, 16, opts.foreground_target),
-        (bi_background_target, 16, opts.background_target),
-        (bi_erasure_code, 16, opts.erasure_code),
+        (bi_background_compression, 8, io_opts.background_compression),
+        (bi_data_replicas, 8, io_opts.data_replicas),
+        (bi_promote_target, 16, io_opts.promote_target),
+        (bi_foreground_target, 16, io_opts.foreground_target),
+        (bi_background_target, 16, io_opts.background_target),
+        (bi_erasure_code, 16, io_opts.erasure_code),
         (bi_fields_set, 16),
         (bi_dir, 64),
         (bi_dir_offset, 64),
@@ -106,7 +106,7 @@ xmacro! {
 xmacro! {
     /*
      * each: the field, the bits it packs in, and its type unpacked - or an
-     * option, its place in the unpacked inode's opts
+     * option, its place in the unpacked inode's io_opts or opts
      */
     BCH_INODE_FIELDS_v3 {
         (bi_atime, 96, u96),
@@ -118,21 +118,21 @@ xmacro! {
         (bi_nlink, 32, u32),
         (bi_generation, 32, u32),
         (bi_dev, 32, u32),
-        (bi_data_checksum, 8, opts.data_checksum),
-        (bi_compression, 8, opts.compression),
+        (bi_data_checksum, 8, io_opts.data_checksum),
+        (bi_compression, 8, io_opts.compression),
         (bi_project, 32, opts.project),
-        (bi_background_compression, 8, opts.background_compression),
-        (bi_data_replicas, 8, opts.data_replicas),
-        (bi_promote_target, 16, opts.promote_target),
-        (bi_foreground_target, 16, opts.foreground_target),
-        (bi_background_target, 16, opts.background_target),
-        (bi_erasure_code, 16, opts.erasure_code),
+        (bi_background_compression, 8, io_opts.background_compression),
+        (bi_data_replicas, 8, io_opts.data_replicas),
+        (bi_promote_target, 16, io_opts.promote_target),
+        (bi_foreground_target, 16, io_opts.foreground_target),
+        (bi_background_target, 16, io_opts.background_target),
+        (bi_erasure_code, 16, io_opts.erasure_code),
         (bi_fields_set, 16, crate::posix::inode_format::InodeOptIds),
         (bi_dir, 64, u64),
         (bi_dir_offset, 64, u64),
         (bi_subvol, 32, u32),
         (bi_parent_subvol, 32, u32),
-        (bi_nocow, 8, opts.nocow),
+        (bi_nocow, 8, io_opts.nocow),
         (bi_depth, 32, u32),
         (bi_inodes_32bit, 8, opts.inodes_32bit),
         (bi_casefold, 8, opts.casefold),
@@ -142,7 +142,6 @@ xmacro! {
 
 /* the options with the inode flag: opts.rs's slice of them */
 pub use crate::opts::{InodeOptId, InodeOptIds};
-pub(crate) use crate::opts::InodeOptId_arms;
 
 /* bits 20+ reserved for packed fields below: */
 #[stable_enum(open)]

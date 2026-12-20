@@ -417,7 +417,7 @@ impl<V: Vfs> InodeInfo<V> {
 
     #[inline(never)]
     pub fn io_opts(&self) -> IoOpts {
-        inode_opts::get_inode(self.fs(), &self.ei_inode.opts.get())
+        inode_opts::get_inode(self.fs(), &self.ei_inode.io_opts.get())
     }
 
     /// Update the VFS inode to @bi, just committed in @trans - which still

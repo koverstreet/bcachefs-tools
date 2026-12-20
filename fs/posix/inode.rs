@@ -45,7 +45,7 @@ use crate::data::reconcile::format::ExtentReconcile;
 use crate::posix::dirent_format::DType;
 use crate::posix::inode_format::{BLOCKDEV_INODE_MAX, Inode, InodeAllocCursor, InodeGeneration,
     InodeOptId, InodeV2, InodeV3, INODEv3_FIELDS_START_INITIAL, InodeFlags, BCH_INODE_FIELDS_v3};
-use crate::opts::InodeOpts;
+use crate::opts::{InodeIoOpts, InodeOpts};
 use crate::posix::logged_ops_format::LoggedOpsInum;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_ISGID};
@@ -81,11 +81,11 @@ pub type u96 = u64;
 // An inode field list, BCH_INODE_FIELDS_v2 or _v3, for m!: `places`, as
 // m! { name (place) = bits, .. }, the way C uses them - each user defines its
 // own m, as C code defines its own x() - a field's place in InodeUnpacked its
-// name, an option's in its opts; `typed`, as m! { [pre] (name, Type) .. },
+// name, an option's in its io_opts or opts; `typed`, as m! { [pre] (name, Type) .. },
 // the fields with a type of their own.
 macro_rules! inode_fields {
-    (@ $k:ident $m:ident $pre:tt [$($t:tt)*] [$($p:tt)*] ($name:ident, $bits:tt, opts.$o:ident) $($rest:tt)*) => {
-        inode_fields! { @ $k $m $pre [$($t)*] [$($p)* $name (opts.$o) = $bits,] $($rest)* }
+    (@ $k:ident $m:ident $pre:tt [$($t:tt)*] [$($p:tt)*] ($name:ident, $bits:tt, $s:ident.$o:ident) $($rest:tt)*) => {
+        inode_fields! { @ $k $m $pre [$($t)*] [$($p)* $name ($s.$o) = $bits,] $($rest)* }
     };
     (@ $k:ident $m:ident $pre:tt [$($t:tt)*] [$($p:tt)*] ($name:ident, $bits:tt $(, $($ty:tt)+)?) $($rest:tt)*) => {
         inode_fields! { @ $k $m $pre [$($t)* $(($name, $($ty)+))?] [$($p)* $name ($name) = $bits,] $($rest)* }
@@ -150,6 +150,7 @@ BCH_INODE_FIELDS_v3!(inode_fields [typed __bch_inode_unpacked [
     #[members]
     pub bi_flags: InodeUnpackedBiFlags,
     pub bi_mode: umode_t,
+    pub io_opts: InodeIoOpts,
     pub opts: InodeOpts,
 ]]);
 
@@ -1707,6 +1708,7 @@ pub fn init_late(
             }
         }
 
+        inode.io_opts = parent.io_opts;
         inode.opts = parent.opts;
     }
 
@@ -1780,7 +1782,7 @@ pub fn set_casefold(
 /// about and truncated, as C's bitfield assignments truncate: the write it's
 /// read for goes ahead, the one that corrects it too.
 pub fn reconcile_opts_get(fs: &Fs, inode: &InodeUnpacked) -> ExtentReconcile {
-    let opts = crate::posix::inode_opts::get_inode(fs, &inode.opts);
+    let opts = crate::posix::inode_opts::get_inode(fs, &inode.io_opts);
 
     for (name, v) in ExtentReconcile::too_big(&opts) {
         fs.log().warn(message!(
@@ -1889,7 +1891,7 @@ impl InodeUnpacked {
     /// Whether any per-inode option is set - what BCH_INODE_has_inode_opts
     /// records.
     pub fn has_opts(&self) -> bool {
-        self.opts != InodeOpts::default()
+        self.io_opts != InodeIoOpts::default() || self.opts != InodeOpts::default()
     }
 }
 
@@ -2017,6 +2019,7 @@ mod tests {
         assert_eq!(v.bi_uid, u.bi_uid);
         assert_eq!(v.bi_nlink, u.bi_nlink);
         assert_eq!(v.bi_dir, u.bi_dir);
+        assert_eq!(v.io_opts, u.io_opts);
         assert_eq!(v.opts, u.opts);
         // An option field is set - bi_casefold - so pack sets has_inode_opts:
         assert!(v.flag(InodeFlags::has_inode_opts));

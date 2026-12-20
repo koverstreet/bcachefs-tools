@@ -38,9 +38,10 @@
 //! name_or_default()        OptsGiven's: those given, or the default
 //! load()                   OptsPeek's, the filesystem's c->opts as anyone
 //!                          reads it, an option at a time: a copy
-//! #[slice(struct NAME      a struct of the options with FLAG, each its
-//!   = FLAG { fields })]    value's type, and fields of its own; and
-//!                          NAME_members!, those options as a list
+//! #[slice(struct NAME      a struct of the options with FLAG - and with or
+//!   = FLAG [& [!]FLAG..]   without each other FLAG - each its value's type,
+//!   { fields })]           and fields of its own; and NAME_members!, those
+//!                          options as a list
 //! #[slice(enum NAME        an enum of them, each valued as its
 //!   = FLAG)]               #[opt(FLAG = N)] says
 //! ```
@@ -109,9 +110,10 @@ impl Parse for OptAttr {
 }
 
 /// A #[slice(..)] of the options with FLAG:
-/// - `#[attrs] VIS struct NAME = FLAG [map(TYPE)] { fields }`, a struct of
-///   them, each its value's type - or TYPE, that type for its T - and fields
-///   of its own; and NAME_members!, them as a list;
+/// - `#[attrs] VIS struct NAME = FLAG [& [!]FLAG..] [map(TYPE)] { fields }`, a
+///   struct of them - of those with or without each other FLAG too - each its
+///   value's type - or TYPE, that type for its T - and fields of its own; and
+///   NAME_members!, them as a list;
 /// - `#[attrs] VIS enum NAME = FLAG`, an enum of them, each with its value's
 ///   type, valued as each one's #[opt(FLAG = N)] says: a stable value, which
 ///   their order in Opts isn't.
@@ -120,6 +122,9 @@ struct Slice {
     vis:    syn::Visibility,
     name:   Ident,
     flag:   Ident,
+    /// a struct's `& FLAG`s and `& !FLAG`s: the other flags its options have,
+    /// or don't
+    and:    Vec<(bool, Ident)>,
     /// a struct's map(TYPE): its field types, of each option's T
     map:    Option<TokenStream>,
     /// a struct's own fields; None for an enum
@@ -137,6 +142,11 @@ impl Parse for Slice {
         let name = input.parse()?;
         input.parse::<Token![=]>()?;
         let flag = input.parse()?;
+        let mut and = Vec::new();
+        while !is_enum && input.parse::<Option<Token![&]>>()?.is_some() {
+            let not = input.parse::<Option<Token![!]>>()?.is_some();
+            and.push((!not, input.parse()?));
+        }
         let map = match !is_enum && input.peek(Ident) {
             true => {
                 let k: Ident = input.parse()?;
@@ -150,7 +160,7 @@ impl Parse for Slice {
             false => None,
         };
         let fields = if is_enum { None } else { Some(input.parse()?) };
-        Ok(Slice { attrs, vis, name, flag, map, fields })
+        Ok(Slice { attrs, vis, name, flag, and, map, fields })
     }
 }
 
@@ -169,8 +179,10 @@ fn subst(ts: &TokenStream, with: &TokenStream) -> TokenStream {
 
 impl Slice {
     fn expand(&self, opts: &[Opt<'_>]) -> syn::Result<TokenStream> {
-        let Slice { attrs, vis, name, flag, map, fields } = self;
-        let opts: Vec<_> = opts.iter().filter(|f| f.attr.flags.contains(flag)).collect();
+        let Slice { attrs, vis, name, flag, and, map, fields } = self;
+        let opts: Vec<_> = opts.iter().filter(|f| f.attr.flags.contains(flag) &&
+                                                  and.iter().all(|(has, g)| f.attr.flags.contains(g) == *has))
+            .collect();
         let Some(fields) = fields else {
             let value = |f: &Opt<'_>| f.attr.slots.iter().find(|(k, _)| k == flag).map(|(_, v)| v.clone())
                 .ok_or_else(|| Error::new_spanned(f.name, format!("{}: in {name}, it's #[opt({flag} = N)]", f.name)));

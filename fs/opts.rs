@@ -133,11 +133,17 @@ pub type AtomicOptsMask = bitvec::array::BitArray<[core::sync::atomic::AtomicUsi
     }
 )]
 #[slice(
-    /// An inode's options, as it has them: each set or not, by it or what
-    /// it inherited - bi_fields_set says which. InodeUnpacked's opts.
+    /// An inode's io options, as it has them: each set or not, by it or what
+    /// it inherited - bi_fields_set says which. InodeUnpacked's io_opts.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MaybeZeroable, TypeInfo, cstruct_macros::VolatileValue)]
-    pub struct InodeOpts = inode map(crate::types::Biased<T, u32>) {}
+    pub struct InodeIoOpts = inode & io map(crate::types::Biased<T, u32>) {}
+)]
+#[slice(
+    /// An inode's other options, as InodeIoOpts are. InodeUnpacked's opts.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, MaybeZeroable, TypeInfo, cstruct_macros::VolatileValue)]
+    pub struct InodeOpts = inode & !io map(crate::types::Biased<T, u32>) {}
 )]
 #[slice(
     /* subset of BCH_INODE_FIELDS: its values bi_fields_set's bits */

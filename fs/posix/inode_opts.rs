@@ -10,11 +10,12 @@
 //! options: read after, a change finishing in between would leave old options
 //! under the current cookie, and get_io_opts()'s cache would keep them.
 //!
-//! InodeOpts, an unpacked inode's opts: the options an inode can set for
-//! itself and what's below it. Stored with a +1 bias: 0 is unset (inherit), 1
-//! is an explicit "none"; bi_fields_set says which were set on the inode
-//! itself, rather than propagated from a parent. Nothing outside this file
-//! should touch an inode's opts directly.
+//! InodeIoOpts and InodeOpts, an unpacked inode's io_opts and opts: the
+//! options an inode can set for itself and what's below it, its io options
+//! apart, for the IO paths to read alone. Stored with a +1 bias: 0 is unset
+//! (inherit), 1 is an explicit "none"; bi_fields_set says which were set on
+//! the inode itself, rather than propagated from a parent. Nothing outside
+//! this file should touch an inode's opts directly.
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
@@ -26,9 +27,9 @@ use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
 use crate::data::reconcile::format::{ExtentReconcile, ReconcileOpt_arms};
 use crate::data::reconcile::work::ReconcileScan;
-use crate::opts::{InodeOpts, IoOpts, Opt, OptValue, Opts};
+use crate::opts::{InodeIoOpts, IoOpts, Opt, OptValue, Opts};
 use crate::posix::inode::InodeUnpacked;
-use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeOptId_arms, InodeFlags};
+use crate::posix::inode_format::{InodeOptId, InodeOptIds, InodeFlags};
 use crate::types::Biased;
 use crate::posix::logged_ops_format::LoggedOpInodeOptPropagate;
 use crate::data::ptrs::{BtreePtrs, Ptrs};
@@ -60,6 +61,7 @@ pub struct InodeOptChange {
 
 const NR: usize = InodeOptId::NR as usize;
 
+#[derive(Clone, Copy)]
 struct Desc {
     /// The filesystem option it is
     opt:    &'static dyn Opt,
@@ -71,27 +73,41 @@ struct Desc {
 }
 
 macro_rules! descs {
-    ($(($name:tt, $nr:tt, $($ty:tt)+)),* $(,)?) => { [$(Desc {
-        opt:    &crate::opts::opt::$name,
-        get:    |inode| inode.opts.$name.get().map(OptValue::$name),
-        // one its field doesn't hold is none, as one it holds that this
-        // version doesn't know reads as none
-        set:    |inode, v| inode.opts.$name = match v {
-            Some(OptValue::$name(v)) => Biased::new(Some(v)).unwrap_or_default(),
-            None                     => Biased::NONE,
-            Some(v) => panic!("inode option {}: set to option {}'s value", stringify!($name), v.opt().name()),
-        },
-        is_set: |inode| inode.opts.$name.is_some(),
-        copy:   |src, dst| {
-            let changed = dst.opts.$name != src.opts.$name;
-            dst.opts.$name = src.opts.$name;
-            changed
-        },
-    }),*] };
+    ([$d:ident $s:ident] $(($name:tt, $($ty:tt)+)),* $(,)?) => { $(
+        $d[InodeOptId::$name.into_bits() as usize] = Some(Desc {
+            opt:    &crate::opts::opt::$name,
+            get:    |inode| inode.$s.$name.get().map(OptValue::$name),
+            // one its field doesn't hold is none, as one it holds that this
+            // version doesn't know reads as none
+            set:    |inode, v| inode.$s.$name = match v {
+                Some(OptValue::$name(v)) => Biased::new(Some(v)).unwrap_or_default(),
+                None                     => Biased::NONE,
+                Some(v) => panic!("inode option {}: set to option {}'s value", stringify!($name), v.opt().name()),
+            },
+            is_set: |inode| inode.$s.$name.is_some(),
+            copy:   |src, dst| {
+                let changed = dst.$s.$name != src.$s.$name;
+                dst.$s.$name = src.$s.$name;
+                changed
+            },
+        });
+    )* };
 }
 
 /// In InodeOptId's order.
-const DESCS: [Desc; NR] = InodeOptId_arms!(descs);
+const DESCS: [Desc; NR] = {
+    let mut d = [None; NR];
+    opts::InodeIoOpts_members!(descs [d io_opts]);
+    opts::InodeOpts_members!(descs [d opts]);
+
+    let mut ret = [d[0].unwrap(); NR];
+    let mut i = 0;
+    while i < NR {
+        ret[i] = d[i].expect("an inode option in neither InodeIoOpts nor InodeOpts");
+        i += 1;
+    }
+    ret
+};
 
 /// An inode option: an InodeOptId below InodeOptId::NR.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,12 +272,12 @@ pub fn opts_to_text(out: &mut Printbuf, fs: &Fs, opts: &IoOpts) {
 // not inlined: its unpacked inode would be in its callers' frames, under their lookups
 #[inline(never)]
 pub fn get_inode_key(fs: &Fs, k: BkeySC<'_, inode::Inodes>) -> IoOpts {
-    get_inode(fs, &inode::unpack(fs, k).opts)
+    get_inode(fs, &inode::unpack(fs, k).io_opts)
 }
 
 /// @inode's io options: its own where it sets them, the filesystem's where it
 /// doesn't, and for each which.
-pub fn get_inode(fs: &Fs, inode: &InodeOpts) -> IoOpts {
+pub fn get_inode(fs: &Fs, inode: &InodeIoOpts) -> IoOpts {
     let mut ret = IoOpts { change_cookie: fs.opt_change_cookie.get(), ..IoOpts::default() };
 
     /*
@@ -445,7 +461,7 @@ fn claimed_off_path(t: &TransAttempt<'_>, inum: u64, ancestor: u32, origin_snaps
         let inode = inode::unpack(fs, k);
 
         claimed.set |= InodeOpt::all().filter(|opt| opt.is_set(&inode)).map(InodeOpt::id).collect::<InodeOptIds>();
-        claimed.data_replicas = claimed.data_replicas.max(inode.opts.data_replicas.get());
+        claimed.data_replicas = claimed.data_replicas.max(inode.io_opts.data_replicas.get());
         Ok(())
     })?;
 
@@ -491,12 +507,12 @@ fn merge_into_ancestor(
         }
 
         if opt.id() == InodeOptId::data_replicas {
-            let v = match (src.opts.data_replicas.get(), claimed.data_replicas) {
+            let v = match (src.io_opts.data_replicas.get(), claimed.data_replicas) {
                 (Some(r), Some(c)) => Some(r.max(c)),
                 (v, _) => v,
             };
-            if dst.opts.data_replicas.get() != v {
-                dst.opts.data_replicas = Biased::new(v).unwrap_or_default();
+            if dst.io_opts.data_replicas.get() != v {
+                dst.io_opts.data_replicas = Biased::new(v).unwrap_or_default();
                 changed = true;
             }
         } else if !claimed.set.has(opt.id()) || src_is_master {
