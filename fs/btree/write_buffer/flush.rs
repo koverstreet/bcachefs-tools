@@ -416,10 +416,10 @@ pub(super) fn flush_locked(trans: &BtreeTrans<'_>, wb: &FsBtreeWriteBuffer, g: &
 
     let (Flushing { keys, sorted }, live) = g.parts();
 
-    assert!(keys.iter().all(|k| k.journal_seq <= fs.journal_cur_seq()));
-
+    let cur_seq = fs.journal_cur_seq();
     sorted.clear();
     for (i, k) in keys.with_idxs() {
+        assert!(k.journal_seq <= cur_seq);
         let r = WbKeyRef::new(i, k.k.k.p);
         if sorted.push_within_capacity(r).is_err() {
             panic!("Overflowed wb->sorted at {}, flushing size {}", sorted.len(), keys.len());
