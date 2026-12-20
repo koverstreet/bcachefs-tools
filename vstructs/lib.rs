@@ -900,12 +900,12 @@ macro_rules! vstruct_family {
             const ALIGN: usize = $align;
             #[inline]
             fn from_raw(p: *const u8, bytes: usize) -> *const Self {
-                let n = (bytes - Self::TAIL) / size_of::<$elem>();
+                let n = bytes.saturating_sub(Self::TAIL) / size_of::<$elem>();
                 ::core::ptr::slice_from_raw_parts(p.cast::<$elem>(), n) as *const Self
             }
             #[inline]
             fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self {
-                let n = (bytes - Self::TAIL) / size_of::<$elem>();
+                let n = bytes.saturating_sub(Self::TAIL) / size_of::<$elem>();
                 ::core::ptr::slice_from_raw_parts_mut(p.cast::<$elem>(), n) as *mut Self
             }
         }
