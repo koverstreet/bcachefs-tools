@@ -3,6 +3,192 @@
 //! Recovery: a filesystem brought up from its superblock and journal, or a
 //! new one initialized.
 
+/* DOC_LATEX(journal-replay)
+ * \textbf{We replay keys in btree order when we can, for performance, and
+ * switch to journal order to avoid deadlocking.}
+ *
+ * Replay \emph{releases} a journal entry when it knows all the entry's keys are
+ * in the btree; until then, neither the entry nor its journal space can be
+ * reclaimed. In
+ * btree order, nothing is released until the whole pass is done; in journal
+ * order, entries are released as replay passes them. Replayed keys themselves
+ * take no journal space: each is committed without a reservation, pinning the
+ * entry it came from, where it's already durable.
+ *
+ * Holding entries strains two resources, and they pull against each other:
+ *
+ * \begin{description}
+ * \item[Journal space] is freed only as \texttt{last\_seq} moves past entries
+ *   that are released and flushed. Writing a btree node costs journal space:
+ *   each write after a node's first changes the written-sector count in its
+ *   pointer, through the journal - and key cache and write buffer flushes are
+ *   btree commits. \textbf{So a node write is only worth doing when it frees
+ *   more journal space than it costs}: when it lets \texttt{last\_seq} move.
+ *   That's why journal reclaim writes nodes in pin order, and why it stops at
+ *   the first unreleased entry: writing past it spends journal space and frees
+ *   none, and enough of that deadlocks the journal.
+ *
+ * \item[Memory] fills with dirty btree nodes, since journal reclaim is what
+ *   writes them. The answer to memory pressure is not to write them anyway -
+ *   that spends the journal - but to release entries, so reclaim can write
+ *   their nodes and free the journal space that costs in the same step.
+ * \end{description}
+ *
+ * \textbf{Accounting keys} are replayed first, since the write buffer can't
+ * flush accounting until they're done. This pass holds every entry and has no
+ * fallback to journal order. It runs at reclaim priority: its commits wait
+ * rather than fail, and its splits start however full the journal is.
+ *
+ * \textbf{The sorted pass} replays the rest in btree order, and falls back to
+ * journal order when either resource runs short - leaving keys for the
+ * journal-order pass, without trying them:
+ *
+ * \begin{itemize}
+ * \item while the journal's watermark is raised - journal space, the pin fifo
+ *   or the write buffer three quarters full, or under half the open buckets
+ *   free;
+ * \item for the rest of the pass, once the node cache has had to reclaim from
+ *   itself under memory pressure.
+ * \end{itemize}
+ *
+ * A commit that would block - on a journal reservation, on starting a split
+ * with the journal three quarters full, or on allocating buckets for a split -
+ * fails instead, and its key is left too.
+ *
+ * \textbf{The journal-order pass} releases every entry older than a key before
+ * replaying it, so reclaim can write the nodes those entries pinned and free
+ * their space. It replays journal keys at reclaim priority, so they can use the
+ * reserves, and may wait for space. Keys added by repair earlier in recovery,
+ * which do take reservations, come last, once every entry is released.
+ *
+ * \textbf{Splits run on a margin.} A split can't finish until it has journalled
+ * the pointers to its new nodes, and until then it holds the journal entries
+ * the nodes it replaces were pinned at. So a split of a node replay dirtied
+ * holds unreleased entries while it waits for journal space. The sorted pass
+ * starts splits only below three quarters full; past that, ordinary journal
+ * reservations wait, leaving the last quarter to reclaim-priority work.
+ * Nothing bounds what that work spends while splits finish: it's a margin, not
+ * a guarantee.
+ *
+ * \textbf{The node cache's own writes don't follow that rule.} When memory is
+ * short, the node cache writes dirty nodes itself: its shrinker does, and so
+ * does node allocation when no clean node is left. These writes don't check
+ * which entry a node is pinned at, so they write nodes pinned at unreleased
+ * entries - the writes journal reclaim refuses. Each one after a node's first
+ * journals its pointer change at interior update priority, which no watermark
+ * holds back, spending journal space that neither the accounting nor the
+ * sorted pass can free. In the sorted pass the journal watermark eventually
+ * makes it fall back to journal order - unless a commit is stuck in node
+ * allocation, waiting on one of these writes, which is waiting for journal
+ * space. The accounting pass has no fallback, so nothing stops these writes
+ * running the journal out of space. They also relieve the memory pressure that
+ * would have made the sorted pass fall back.
+ *
+ * The rest of the filesystem runs during replay:
+ *
+ * \begin{itemize}
+ * \item The key cache's limit on dirty keys and the btree write throttle both
+ *   wait on writeback that journal reclaim does, so they apply only once replay
+ *   is done.
+ * \item The write buffer flushes itself once it's a quarter full, skipping
+ *   accounting keys until accounting replay is done.
+ * \item Copygc runs, since replay can need buckets only copygc frees, but only
+ *   once a device is under 10\% free, not 20\%: its moves dirty nodes all over
+ *   the btree. It can't take the buckets and open buckets kept for
+ *   reclaim-priority allocations, such as the journal-order pass's splits.
+ *   Reconcile waits until replay is done.
+ * \end{itemize}
+ *
+ * The thresholds involved:
+ *
+ * \begin{tabular}{p{0.45\textwidth}p{0.5\textwidth}}
+ * \textbf{Threshold} & \textbf{Effect} \\ \hline
+ * Journal space three quarters used, of the journal's size or a quarter of
+ * RAM, whichever is less; the pin fifo or the write buffer three quarters
+ * full; under half of the 4096 open buckets free
+ *   & The journal's watermark rises: reservations below it fail, the sorted
+ *     pass leaves keys, and its splits don't start. \\
+ * The journal's last free bucket
+ *   & Kept for a write whose \texttt{last\_seq} frees another bucket. \\
+ * Available memory under a quarter of RAM, with the node cache over a quarter
+ * of memory in use
+ *   & Node allocation reclaims from the node cache; the sorted pass leaves
+ *     every remaining key. \\
+ * Write buffer a quarter full
+ *   & It flushes itself. \\
+ * A device under 10\% free (20\% after replay), with fragmented space over
+ * copygc's allowance
+ *   & Copygc runs. \\
+ * Buckets kept from each priority's allocations: normal, $\frac{1}{64}$ of the
+ * device plus twice the btree reserve; copygc, twice the btree reserve;
+ * reclaim, none
+ *   & Copygc can't take the buckets reclaim-priority splits need. \\
+ * Open buckets kept from each priority's allocations: normal, half; copygc, a
+ * third; btree, a quarter; reclaim, a sixth; interior updates, none
+ *   & Likewise for open buckets. \\
+ * Pin fifo sized a quarter over the entries to replay (at most 32k over, at
+ * least 32k in all), grown 4x once half full, up to 1M
+ *   & Room for new entries while every replayed one is held. \\
+ * Key cache over 4096 plus three quarters of its keys dirty
+ *   & Commits wait for reclaim - only after replay. \\
+ * Over 64 node writes in flight, or three quarters of cached nodes dirty
+ *   & Commits throttle - only after replay. \\
+ * \end{tabular}
+ *
+ * \subsubsection*{Debugging replay}
+ *
+ * Files are in \texttt{/sys/fs/bcachefs/<fs>/}, \texttt{internal/} under it,
+ * and \texttt{/sys/kernel/debug/bcachefs/<fs>/}, where \texttt{<fs>} is the
+ * filesystem's uuid if it has more than one device, else its device's name.
+ *
+ * \begin{tabular}{p{0.25\textwidth}p{0.7\textwidth}}
+ * \textbf{What} & \textbf{Where} \\ \hline
+ * Replay phase and progress
+ *   & Kernel log: \texttt{journal replay: accounting}, \texttt{journal replay:
+ *     sorted pass} or \texttt{journal replay: journal-order pass}, with
+ *     done/total keys. \texttt{recovery\_status} has the pass and the count
+ *     but not the phase: the sorted pass's total is every key, accounting's the
+ *     accounting keys, journal order's the keys left over. \\
+ * Journal watermark
+ *   & \texttt{internal/journal\_debug}: \texttt{watermark}. Anything but
+ *     \texttt{stripe} and the sorted pass is leaving keys. \texttt{flags} says
+ *     which of space, pins or write buffer raised it
+ *     (\texttt{low\_on\_space}, \texttt{low\_on\_pin}, \texttt{low\_on\_wb}),
+ *     \texttt{watermark\_open\_buckets} whether open buckets did. \\
+ * Journal space
+ *   & \texttt{internal/journal\_debug}: \texttt{space}, clean against total
+ *     for each kind. \\
+ * Pin fifo
+ *   & \texttt{internal/journal\_debug}: \texttt{dirty journal entries},
+ *     used/size. \\
+ * Entries released
+ *   & \texttt{internal/journal\_debug}: \texttt{last\_seq}, which moves only
+ *     past released entries. Debugfs \texttt{journal\_pins}: entries still
+ *     marked \texttt{unreplayed}. \\
+ * Write buffer
+ *   & \texttt{internal/btree\_write\_buffer}: \texttt{inc keys}, used/size,
+ *     for each write buffered btree. \\
+ * Open buckets
+ *   & \texttt{internal/alloc\_debug}: \texttt{open buckets allocated}, of
+ *     4096. \\
+ * Node cache
+ *   & \texttt{internal/btree\_cache}: \texttt{live}, \texttt{dirty} and
+ *     \texttt{in flight} (node writes). \texttt{self reclaim} counts since
+ *     mount: nonzero, and the sorted pass has stopped trying keys. \\
+ * Key cache
+ *   & \texttt{internal/btree\_key\_cache}: \texttt{keys} and \texttt{dirty}. \\
+ * Splits in flight
+ *   & Debugfs \texttt{btree\_updates}. \\
+ * Copygc
+ *   & \texttt{internal/copy\_gc\_wait}: \texttt{running}, \texttt{run count}
+ *     since mount, and each device's calculated wait - at or below zero, it
+ *     needs copygc. \\
+ * Free buckets and reserves
+ *   & \texttt{dev-N/alloc\_debug}: buckets by data type, and the reserve at
+ *     each watermark. \\
+ * \end{tabular}
+ */
+
 use core::cmp::Ordering;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::accounting;
