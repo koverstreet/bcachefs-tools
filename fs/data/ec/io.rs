@@ -126,7 +126,7 @@ pub struct EcBio<M: MapBuf> {
 crate::has_bio!(EcBio<M>, dev.bio, owns Buffer<M> where M: MapBuf);
 
 // as reusable as its bio: nothing else of it is read under RCU
-unsafe impl<M: MapBuf> RcuRealloc for EcBio<M> {
+unsafe impl<M: MapBuf + Send> RcuRealloc for EcBio<M> {
     type Claim<'a> = () where Self: 'a;
 
     fn try_claim(&self) -> Option<()> {

@@ -272,7 +272,7 @@ unsafe impl<B: BioOwns + Send> Send for Bio<B> {}
 // its reader under RCU is the task that parked on its Done, which reads the
 // word only to decide on a cmpxchg of its own @waiting: a bio made here since
 // is as good as this one
-unsafe impl<B: BioOwns> RcuRealloc for Bio<B> {
+unsafe impl<B: BioOwns + Send> RcuRealloc for Bio<B> {
     // dropped at its free: memory, claimed by taking it
     type Claim<'a> = () where Self: 'a;
 

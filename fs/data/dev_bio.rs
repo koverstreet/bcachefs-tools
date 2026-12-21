@@ -44,7 +44,7 @@ pub struct DevBio<B: BioOwns = Data> {
 crate::has_bio!(DevBio<B>, bio, owns B where B: BioOwns);
 
 // as reusable as its bio: nothing else of it is read under RCU
-unsafe impl<B: BioOwns> RcuRealloc for DevBio<B> {
+unsafe impl<B: BioOwns + Send> RcuRealloc for DevBio<B> {
     type Claim<'a> = () where Self: 'a;
 
     fn try_claim(&self) -> Option<()> {
