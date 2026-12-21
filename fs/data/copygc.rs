@@ -69,6 +69,7 @@ use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::btree::iter::CommitOpts;
 use crate::data::update::{DataUpdateOpts, DataUpdateType};
 use crate::init::dev::DevsMask;
+use crate::journal::journal::JournalFlag;
 use crate::errcode::{Errcode, BchError};
 use crate::data::ec::stripe::{StripeK, STRIPE_LRU_POS_EMPTY};
 use crate::data::moving::{BucketMoves, MoveStats, MovingCtxt, MoveBucketKey};
@@ -224,10 +225,15 @@ type Batch<'f> = Vec<Pin<KBox<InFlight<'f>>>>;
 
 /*
  * Free space thresholds, as a percentage of capacity. The wait below is
- * free * 5 - capacity: that scale is also the io clock sleep amount, so it
- * stays as written rather than being derived from the percentage.
+ * free * 5 - capacity at COPYGC_FREE_THRESHOLD_PCT: that scale is also the io
+ * clock sleep amount, so it stays as written, and the replay threshold is
+ * scaled to it.
+ *
+ * During journal replay copygc starts only at the lower threshold: journal
+ * reclaim can't write back the nodes its moves dirty until replay is done.
  */
 const COPYGC_FREE_THRESHOLD_PCT: i64 = 20;
+const COPYGC_REPLAY_FREE_THRESHOLD_PCT: i64 = 10;
 const EC_REUSE_FREE_THRESHOLD_PCT: i64 = COPYGC_FREE_THRESHOLD_PCT * 2;
 
 const _: () = assert!(COPYGC_FREE_THRESHOLD_PCT * 5 == 100);
@@ -272,8 +278,14 @@ pub(crate) fn dev_wait_amount(ca: &Dev, mark: &impl MarkHeld) -> (i64, bool) {
 
     let low_on_space = free.wrapping_mul(100) <= capacity.wrapping_mul(EC_REUSE_FREE_THRESHOLD_PCT);
 
-    /* Don't start until less than COPYGC_FREE_THRESHOLD_PCT is free: */
-    let wait = free.wrapping_mul(5).wrapping_sub(capacity);
+    let threshold_pct = if fs.journal.flags.get(JournalFlag::replay_done) {
+        COPYGC_FREE_THRESHOLD_PCT
+    } else {
+        COPYGC_REPLAY_FREE_THRESHOLD_PCT
+    };
+
+    /* Don't start until less than threshold_pct is free: */
+    let wait = free.wrapping_mul(5).wrapping_sub(capacity.wrapping_mul(threshold_pct) / COPYGC_FREE_THRESHOLD_PCT);
     if wait > 0 {
         return (wait, low_on_space);
     }

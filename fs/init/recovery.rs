@@ -522,6 +522,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     fs.journal.replay_journal_seq.set(0);
 
     fs.journal.set_replay_done();
+    fs.copygc_wakeup();
 
     /* if we did any repair, flush it immediately */
     if immediate_flush {
