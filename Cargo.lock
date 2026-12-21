@@ -692,7 +692,7 @@ source = "git+https://github.com/koverstreet/ferrilab.git?branch=funty-2#ded21ee
 [[package]]
 name = "fuser"
 version = "0.17.0"
-source = "git+https://github.com/koverstreet/fuser?branch=event-loops#cc74cdb00302f758d8518ccb64b235ee22d42afa"
+source = "git+https://github.com/koverstreet/fuser?branch=event-loops#e9005b2e4ad88a9aac55f9382f575a13411297ab"
 dependencies = [
  "bitflags",
  "libc",

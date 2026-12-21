@@ -51,8 +51,10 @@
 // kthread - a coroutine on an executor - waiting for a request in ring_poll()
 // on its fd, O_NONBLOCK: a read() that blocked would stall every task on its
 // executor. So there's no FUSE without io_uring. EPOLLEXCLUSIVE, so a request
-// wakes one loop. They end with the session, not by kthread_should_stop():
-// stop() is their join.
+// wakes one loop. The first to end - with the session, or on FUSE_DESTROY -
+// ends the rest: stop() cancels the ring_poll() an idle one waits in, and its
+// receive ends with ENODEV, fuser's clean end. Each loop holds the filesystem
+// by an Arc, so dropping them all shuts it down, before DESTROY is answered.
 //
 // Unmount: a plain fuse mount never sends FUSE_DESTROY - the daemon finds out
 // when /dev/fuse goes dead - so umount returns while we're still shutting
@@ -102,6 +104,8 @@ use bcachefs_kernel::os::sched::{ring_poll, ring_supported};
 use bcachefs_kernel::os::iattr::{SetAttr, ATTR_ATIME, ATTR_CTIME, ATTR_MTIME};
 use bcachefs_kernel::os::time::{timespec, Instant};
 use bcachefs_kernel::util::alloc::Flags;
+use bcachefs_kernel::util::futex::EventCount;
+use bcachefs_kernel::util::sleep::Sleep;
 use bcachefs_kernel::util::ioctl::{_IOR, _IOW};
 use bcachefs_kernel::util::vstructs::{plain_bytes, read_plain};
 use bcachefs_kernel::posix::fileattr::FileattrSet;
@@ -1572,13 +1576,15 @@ fn fuse_unclaim(mountpoint: &str) {
 const LOOPS_PER_CPU: usize = 4;
 
 struct Loop<'a> {
-    el:  &'a fuser::EventLoop<BcachefsFs>,
-    ret: OnceLock<std::io::Result<()>>,
+    el:    &'a fuser::EventLoop<BcachefsFs>,
+    ret:   OnceLock<std::io::Result<Option<fuser::ReplyEmpty>>>,
+    ended: &'a EventCount,
 }
 
 impl Loop<'_> {
     fn run(&self) {
         let _ = self.ret.set(self.el.run(receive));
+        self.ended.wake();
     }
 }
 
@@ -1586,9 +1592,10 @@ fn receive(fd: BorrowedFd<'_>, buf: &mut [u8]) -> std::io::Result<usize> {
     loop {
         match rustix::io::read(fd, &mut *buf) {
             Ok(n) => return Ok(n),
-            Err(rustix::io::Errno::AGAIN) => {
-                ring_poll(fd, EventFlags::IN | EventFlags::EXCLUSIVE)?;
-            }
+            Err(rustix::io::Errno::AGAIN) => match ring_poll(fd, EventFlags::IN | EventFlags::EXCLUSIVE) {
+                Err(rustix::io::Errno::CANCELED) => return Err(rustix::io::Errno::NODEV.into()),
+                r => { r?; }
+            },
             Err(rustix::io::Errno::NOENT | rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
@@ -1596,8 +1603,11 @@ fn receive(fd: BorrowedFd<'_>, buf: &mut [u8]) -> std::io::Result<usize> {
 }
 
 fn serve(se: fuser::Session<BcachefsFs>) -> std::io::Result<()> {
-    let loops = se.into_event_loops()?;
-    let loops: Vec<Loop<'_>> = loops.loops.iter().map(|el| Loop { el, ret: OnceLock::new() }).collect();
+    let mut event_loops = se.into_event_loops()?;
+    let ended = EventCount::new();
+    let loops: Vec<Loop<'_>> = event_loops.loops.iter()
+        .map(|el| Loop { el, ret: OnceLock::new(), ended: &ended })
+        .collect();
 
     for l in &loops {
         let flags = rustix::fs::fcntl_getfl(l.el.fd())?;
@@ -1608,9 +1618,23 @@ fn serve(se: fuser::Session<BcachefsFs>) -> std::io::Result<()> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| std::io::Error::from_raw_os_error(e.get().into()))?;
     threads.iter().for_each(KthreadRef::wake);
+
+    let Ok(()) = ended.wait_until(Sleep::IDLE, || loops.iter().any(|l| l.ret.get().is_some()).then_some(()));
     threads.into_iter().for_each(KthreadRef::stop);
 
-    loops.into_iter().filter_map(|l| l.ret.into_inner()).find(Result::is_err).unwrap_or(Ok(()))
+    let mut destroy = None;
+    let mut ret = Ok(());
+    for r in loops.into_iter().filter_map(|l| l.ret.into_inner()) {
+        match r {
+            Ok(d)  => destroy = destroy.or(d),
+            Err(e) => ret = ret.and(Err(e)),
+        }
+    }
+    drop(std::mem::take(&mut event_loops.loops));
+    if let Some(destroy) = destroy {
+        destroy.ok();
+    }
+    ret
 }
 
 /// Serve until unmounted: on @fd from fuse_claim(), or, for plain fuse, on a
