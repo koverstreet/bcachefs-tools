@@ -18,7 +18,7 @@ use crate::fs::Fs;
 use crate::locking::cycle::{Deadlock, LockGraph, Raced, SixWaiterPlace};
 use crate::locking::MemallocFlags;
 use crate::locking::six::{six_lock_counts, SixLockType};
-use crate::os::percpu::{free_percpu, raw_smp_processor_id, CpuGuard, PerCpu, PerCpuRef};
+use crate::os::percpu::{raw_smp_processor_id, CpuGuard, PerCpu, PerCpuRef};
 use crate::os::sched::set_current_wake_cpu;
 use crate::prt;
 use crate::util::alloc::AllocError;
@@ -214,10 +214,7 @@ pub(crate) fn graphs_exit() {
         return;
     }
 
-    for g in unsafe { PerCpuRef::from_raw(graphs) }.cpus() {
-        unsafe { ptr::drop_in_place(g.as_ptr().cast_mut()) };
-    }
-    unsafe { free_percpu(graphs.cast()) };
+    drop(unsafe { PerCpu::from_raw(graphs) });
 }
 
 /// This CPU's graph, lent to one walk for its RCU read lock: empty when lent,

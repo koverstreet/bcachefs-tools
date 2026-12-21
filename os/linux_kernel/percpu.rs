@@ -734,6 +734,7 @@ pub struct PerCpu<T>(*mut T);
 unsafe impl<T> ::pin_init::Zeroable for PerCpu<T> {}
 
 unsafe impl<T: Send> Sync for PerCpu<T> {}
+unsafe impl<T: Send> Send for PerCpu<T> {}
 
 impl<T> Drop for PerCpu<T> {
     fn drop(&mut self) {
@@ -852,9 +853,22 @@ impl<T> PerCpu<T> {
         ManuallyDrop::new(self).0
     }
 
-    /// free_percpu(): unallocated after, as before alloc(). Its copies aren't
-    /// dropped.
+    /// An into_raw()'s pointer, owned again.
+    ///
+    /// # Safety
+    /// @p is into_raw()'s, given up to this.
+    pub unsafe fn from_raw(p: *mut T) -> Self {
+        PerCpu(p)
+    }
+
+    /// Each CPU's copy dropped, then free_percpu(): unallocated after, as
+    /// before alloc().
     pub fn free(&mut self) {
+        if core::mem::needs_drop::<T>() && self.allocated() {
+            for cpu in self.get().cpus() {
+                unsafe { core::ptr::drop_in_place(cpu.as_ptr().cast_mut()) };
+            }
+        }
         unsafe { c::free_percpu(self.0.cast()) };
         self.0 = core::ptr::null_mut();
     }

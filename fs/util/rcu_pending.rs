@@ -22,7 +22,7 @@ use crate::c::rcu_head;
 use crate::data_structures::genradix::NewNode;
 use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
-use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
+use crate::os::percpu::{CpuShared, PerCpu, PerCpuRef};
 use crate::os::rcu::NUM_ACTIVE_POLL_OLDSTATE;
 use crate::os::workqueue::{CancelledWork, Queue};
 use crate::types::GenRadix;
@@ -684,19 +684,12 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         }
         self.drain();
 
-        for p in self.pcpu().cpus() {
-            let p = p.as_ptr().cast_mut();
-            {
-                let s = unsafe { (*p).lock.lock() };
-                warn_on!(s.has_pending());
-            }
-            unsafe { ptr::drop_in_place(p) };
+        for p in self.pcpu().each_cpu() {
+            warn_on!(p.lock.lock().has_pending());
         }
 
-        unsafe {
-            free_percpu(self.p.swap(ptr::null_mut(), Relaxed).cast());
-            (*self.made.get()).assume_init_drop();
-        }
+        drop(unsafe { PerCpu::from_raw(self.p.swap(ptr::null_mut(), Relaxed)) });
+        unsafe { (*self.made.get()).assume_init_drop() };
     }
 }
 
