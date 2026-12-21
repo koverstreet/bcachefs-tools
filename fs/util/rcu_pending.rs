@@ -11,28 +11,30 @@
 //! any other, alloc() gives a T and free() takes one undropped.
 
 use core::alloc::Layout;
+use core::convert::Infallible;
 use core::marker::{PhantomData, PhantomPinned};
 use core::cell::UnsafeCell;
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
-use crate::c::{self, rcu_head};
+use crate::c::rcu_head;
 use crate::data_structures::genradix::NewNode;
 use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::os::percpu::{free_percpu, CpuShared, PerCpu, PerCpuRef};
 use crate::os::rcu::NUM_ACTIVE_POLL_OLDSTATE;
-use crate::os::workqueue::{Queue, RawWork};
+use crate::os::workqueue::{CancelledWork, Queue};
 use crate::types::GenRadix;
 use crate::util::alloc::{charges_itself, charges_itself_gfp, flags, init_at, Alloc, AllocError, AllocGfp,
     AllocTag, Allocator, AtOnce, Flags, Global, Vec, WithAlloc};
-use crate::util::ffi::Opaque;
+use crate::util::backref::BackRef;
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::mempool::Mempool;
-use crate::util::rcu::{GraceDomain, GpCookie, HasRcuHead, RcuHead, RcuOwned, Srcu};
-use crate::{genradix_entry, new_lock, new_work, warn_on};
-use pin_init::{pin_init_from_closure, PinInit, Zeroable};
+use crate::util::rcu::{GraceDomain, GpCookie, HasRcuHead, RcuCallback, Srcu};
+use crate::{genradix_entry, new_lock, warn_on};
+use cstruct_macros::Init;
+use pin_init::{pin_data, pin_init_from_closure, PinInit, Zeroable};
 
 const ACTIVE: usize = NUM_ACTIVE_POLL_OLDSTATE;
 
@@ -314,52 +316,52 @@ impl PcpuState {
     }
 }
 
-#[repr(C)]
+#[pin_data]
+#[derive(Init)]
+#[type_name_of(rcu_pending_pcpu)]
+#[init(error = Infallible)]
+#[init_args(parent: BackRef<RcuPending<T, A, D>>, cpu: u32)]
 struct Pcpu<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> {
-    parent: *const RcuPending<T, A, D>,
+    #[pin]
+    work:   CancelledWork<expired_work<T, A, D>>,
+    #[init(parent)]
+    parent: BackRef<RcuPending<T, A, D>>,
+    #[pin]
+    #[init(new_lock!(PcpuState {
+        objs:     Vec::new(),
+        lists:    Default::default(),
+        expired:  List::default(),
+        cb_armed: false,
+    }, "rcu_pending_pcpu.lock"))]
     lock:   Locked<SpinLockIrq, PcpuState>,
     /* what's queued here: added under the lock, taken off as it's processed */
     nr:     AtomicUsize,
+    #[init(cpu)]
     cpu:    u32,
-    cb:     Opaque<rcu_head>,
-    work:   RawWork,
+    #[pin]
+    cb:     RcuCallback<expired_cb<T, A, D>>,
 }
 
-/// A CPU's one callback, armed: whoever set cb_armed owns its head, until the
-/// callback finds nothing pending and clears it.
-struct Armed<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>>(NonNull<Pcpu<T, A, D>>);
-
-// a CPU's state, which its lock serializes, the callback's on any CPU
-unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Send for Armed<T, A, D> {}
-
-// cb_armed is the head's: set, it's the Armed's alone
-unsafe impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuOwned for Armed<T, A, D> {
-    fn into_head(self) -> NonNull<RcuHead> {
-        unsafe { NonNull::new_unchecked((*self.0.as_ptr()).cb.as_ptr()).cast() }
-    }
-
-    unsafe fn from_head(head: NonNull<RcuHead>) -> Self {
-        Armed(unsafe { head.byte_sub(offset_of!(Pcpu<T, A, D>, cb)).cast() })
+fn expired_work<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>>(p: &Pcpu<T, A, D>) {
+    loop {
+        let e = p.lock.lock().take_expired(p.parent.domain());
+        let Some(e) = e else { break };
+        p.parent.process_expired(p, e);
     }
 }
 
-impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> Armed<T, A, D> {
-    /// A grace period's passed: the CPU's expired items processed, and the
-    /// callback armed again while any are still waiting.
-    fn run(self) {
-        // a Pcpu outlives its RcuPending's barrier(), which waits for this
-        let p = unsafe { self.0.as_ref() };
-        let pending = unsafe { &*p.parent };
+/// A grace period's passed: the CPU's expired items processed, and the
+/// callback armed again while any are still waiting - whoever set cb_armed
+/// owns the callback, until it finds nothing pending and clears it.
+fn expired_cb<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>>(p: &Pcpu<T, A, D>) {
+    p.work.queue_on(Queue::system_percpu(), p.cpu);
 
-        unsafe { p.work.queue_on(Queue::system_percpu(), p.cpu) };
-
-        let mut s = p.lock.lock();
-        if s.has_pending() {
-            drop(s);
-            pending.domain().call(self, Self::run);
-        } else {
-            s.cb_armed = false;
-        }
+    let mut s = p.lock.lock();
+    if s.has_pending() {
+        drop(s);
+        unsafe { p.cb.call(p.parent.domain()) };
+    } else {
+        s.cb_armed = false;
     }
 }
 
@@ -431,17 +433,6 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         for h in e.list {
             self.process_raw(h);
             p.nr.fetch_sub(1, Relaxed);
-        }
-    }
-
-    unsafe extern "C" fn work_fn(work: *mut c::work_struct) {
-        let p = unsafe { &*work.byte_sub(offset_of!(Pcpu<T, A, D>, work)).cast::<Pcpu<T, A, D>>() };
-        let pending = unsafe { &*p.parent };
-
-        loop {
-            let e = p.lock.lock().take_expired(pending.domain());
-            let Some(e) = e else { break };
-            pending.process_expired(p, e);
         }
     }
 
@@ -565,7 +556,7 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
                  */
                 if !s.cb_armed {
                     s.cb_armed = true;
-                    self.domain().call(Armed(NonNull::from(p)), Armed::run);
+                    unsafe { p.cb.call(self.domain()) };
                 } else {
                     self.domain().start_poll();
                 }
@@ -650,53 +641,24 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         self.pcpu().each_cpu().map(|p| p.nr.load(Relaxed)).sum()
     }
 
-    fn has_pending_or_armed(&self) -> bool {
-        self.pcpu().each_cpu().any(|p| {
-            let s = p.lock.lock();
-            s.has_pending() || s.cb_armed
-        })
-    }
-
-    unsafe fn init_pcpu(slot: *mut Pcpu<T, A, D>, this: *mut Self, cpu: u32) {
-        let lock = new_lock!(PcpuState {
-            objs:     Vec::new(),
-            lists:    Default::default(),
-            expired:  List::default(),
-            cb_armed: false,
-        }, "rcu_pending_pcpu.lock");
-        let work = new_work!(Self::work_fn, "rcu_pending_pcpu.work");
-        unsafe {
-            (&raw mut (*slot).parent).write(this);
-            (&raw mut (*slot).nr).write(AtomicUsize::new(0));
-            (&raw mut (*slot).cpu).write(cpu);
-            let Ok(()) = init_at(lock, &raw mut (*slot).lock);
-            let Ok(()) = init_at(work, &raw mut (*slot).work);
-        }
-    }
-
     /// new(), at @this.
     ///
     /// # Safety
     /// @this doesn't move until it's freed.
     unsafe fn init(this: *mut Self, srcu: Option<D>, alloc: A) -> Result<(), AllocError> {
-        let p = unsafe {
-            PerCpu::alloc_with(|cpu| pin_init_from_closure(move |slot| {
-                Self::init_pcpu(slot, this, cpu);
-                Ok::<_, core::convert::Infallible>(())
-            }))
-        }?.into_raw();
+        unsafe { (&raw mut (*this).p).write(AtomicPtr::new(ptr::null_mut())) };
+        let this = unsafe { &*this };
+        let p = unsafe { PerCpu::alloc_with(|cpu| Pcpu::init(BackRef::new(this), cpu)) }?.into_raw();
 
-        unsafe {
-            (&raw mut (*this).p).write(AtomicPtr::new(p));
-            (&raw mut (*this).made).write(UnsafeCell::new(MaybeUninit::new(Made { alloc, srcu })));
-        }
+        this.p.store(p, Relaxed);
+        unsafe { (*this.made.get()).write(Made { alloc, srcu }) };
         Ok(())
     }
 
     /// Everything queued waited for, and processed - with what processing's
     /// queued run.
     fn drain(&self) {
-        while self.has_pending_or_armed() {
+        while self.pcpu().each_cpu().any(|p| { let s = p.lock.lock(); s.has_pending() || s.cb_armed }) {
             self.domain().barrier();
 
             for p in self.pcpu().each_cpu() {

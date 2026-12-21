@@ -301,6 +301,16 @@ where
         unsafe { self.work.queue(wq) }
     }
 
+    /// queue(), run on CPU @cpu: queue_work_on().
+    pub(crate) fn queue_on(&self, wq: &Queue, cpu: u32) -> bool {
+        unsafe { self.work.queue_on(wq, cpu) }
+    }
+
+    /// Its last queueing run: flush_work().
+    pub(crate) fn flush(&self) {
+        self.work.flush()
+    }
+
     /// # Safety
     /// @work is a CancelledWork<F>'s, queued by queue().
     unsafe extern "C" fn work_fn(work: *mut c::work_struct) {
