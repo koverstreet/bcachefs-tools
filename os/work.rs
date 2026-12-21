@@ -30,7 +30,8 @@ fn raw_work(func: WorkFn, (): WorkClass) -> impl ::pin_init::PinInit<RawWork> {
     RawWork::new(func)
 }
 
-/// A ReffedWork's, CancelledWork's or DelayedWork's function as a type, and
+/// A ReffedWork's, CancelledWork's or DelayedWork's function - or an
+/// RcuCallback's, util/rcu.rs - as a type, and
 /// the field it runs from: for a field `w: ReffedWork<f, R>`, the parent's
 /// #[derive(Init)] makes f - a braced struct, a type only, beside the fn f -
 /// and this. At is that field's, and only its initializer makes a work of

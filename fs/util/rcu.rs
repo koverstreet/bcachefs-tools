@@ -21,6 +21,10 @@
 //! synchronize() is synchronize_rcu(), for what has to wait out readers
 //! before it goes on.
 //!
+//! RcuCallback<F> is a struct's rcu_head for a callback of its own, placed as
+//! a CancelledWork is. call() is unsafe: its caller has it queued at most once,
+//! and nothing cancels one, so the struct's kept till F's run.
+//!
 //! # Publishing
 //!
 //! A pointer readers follow. Readers read() it under a guard. Its one writer
@@ -38,6 +42,7 @@
 //!   by copy and replace - its elements zerocopy's FromZeros, made zeroed,
 //!   and FromBytes to grow, copied bytewise. Its writer is an RcuArrayWriter.
 
+use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
@@ -45,7 +50,9 @@ use core::ptr::NonNull;
 use core::sync::atomic::{fence, AtomicPtr, Ordering};
 use crate::c::rcu_head;
 use crate::data_structures::dst_array::DstArray;
-use crate::os::workqueue::RawWork;
+use crate::os::workqueue::{RawWork, WorkFunc};
+use crate::util::place::{Contained, Place};
+use cstruct_macros::Fields;
 use crate::util::alloc::{init_at, AllocError};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::locking::{Publish, Published};
@@ -53,7 +60,7 @@ use crate::util::projections::Volatile;
 use crate::util::refcount::{ARef, AlwaysRefCounted};
 use crate::util::thin::ThinBox;
 use crate::util::vstructs::NonZeroWord;
-use pin_init::{pin_init_from_closure, PinInit, Zeroable};
+use pin_init::{pin_data, pin_init, pin_init_from_closure, PinInit, Zeroable};
 use zerocopy::{FromBytes, FromZeros};
 
 // ── Reading, and grace periods ───────────────────────────────────────────
@@ -253,6 +260,45 @@ unsafe extern "C" fn callback<P: RcuOwned, F: Fn(P) + Copy>(head: *mut rcu_head)
     // F is zero-sized, so this is its one value
     let f = unsafe { NonNull::<F>::dangling().read() };
     f(p)
+}
+
+#[pin_data]
+#[repr(C)]
+#[derive(Fields)]
+pub struct RcuCallback<F: WorkFunc> {
+    head:       UnsafeCell<RcuHead>,
+    _placed_at: F::At,
+}
+
+impl<F: WorkFunc> Contained for RcuCallback<F>
+where
+    F::At: Place<Type = Self>,
+{
+    type Parent = <F::At as Place>::Base;
+    type AtField = crate::field!(_placed_at);
+}
+
+impl<F: WorkFunc> RcuCallback<F>
+where
+    F::At: Place<Type = Self>,
+{
+    /// F run a grace period of @domain on.
+    ///
+    /// # Safety
+    /// It's not queued already - F's run may queue it again - and the struct
+    /// it's in lives till F has run.
+    pub unsafe fn call(&self, domain: GraceDomain<'_>) {
+        unsafe { domain.call_raw(core::ptr::from_ref(self).cast_mut().cast(), Self::run) };
+    }
+
+    unsafe extern "C" fn run(head: *mut rcu_head) {
+        F::run(unsafe { &*head.cast::<Self>() }.container());
+    }
+
+    #[doc(hidden)]
+    pub fn new<E: From<core::convert::Infallible>>(at: F::At) -> impl PinInit<Self, E> {
+        pin_init!(Self { head: UnsafeCell::new(RcuHead::default()), _placed_at: at }? E)
+    }
 }
 
 /// What holds without owning, or owns as its T says: borrows and pointers,

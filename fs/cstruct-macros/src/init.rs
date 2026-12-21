@@ -67,7 +67,9 @@
 //! WorkFunc - the field's At, and run(), the call to f; and the field's
 //! initializer, ReffedWork::new() given the At, with a
 //! lockdep class of its own - a static in this generated code, one per
-//! field, as a static in ReffedWork's generic code wouldn't be.
+//! field, as a static in ReffedWork's generic code wouldn't be. An
+//! RcuCallback<f>, an rcu_head running f a grace period on, is made the same
+//! way, with no class.
 //!
 //! A field that's a journal pin, or an array of them, is made here too: each
 //! pin at its place, flushed by the struct's PinHolder for that place
@@ -411,12 +413,13 @@ fn is_journal_pin(ty: &Type) -> bool {
 // ── ReffedWork fields ───────────────────────────────────────────────────────
 
 /// The work type and f, if field type @ty is a ReffedWork<f, R>, a
-/// CancelledWork<f> or a DelayedWork<f, R>: f a bare name, the fn in scope here that it runs - its
-/// type is made here, beside it - or f<T>, in a generic parent.
+/// CancelledWork<f>, a DelayedWork<f, R> or an RcuCallback<f>: f a bare name - f<T> in a generic
+/// parent - the fn in scope here that it runs, its type made here, beside it.
 fn reffed_work_fn<'a>(parent: &str, name: &Ident, ty: &'a Type) -> syn::Result<Option<(&'a Ident, &'a Ident)>> {
     let Type::Path(p) = ty else { return Ok(None) };
     let Some(last) = p.path.segments.last()
-        .filter(|s| s.ident == "ReffedWork" || s.ident == "CancelledWork" || s.ident == "DelayedWork") else {
+        .filter(|s| s.ident == "ReffedWork" || s.ident == "CancelledWork" || s.ident == "DelayedWork"
+                    || s.ident == "RcuCallback") else {
         return Ok(None)
     };
     let PathArguments::AngleBracketed(args) = &last.arguments else { return Ok(None) };
@@ -469,17 +472,20 @@ fn work_init(parent: &str, name: &Ident, kind: &Ident, err: &Type) -> syn::Resul
     } else {
         quote!((#work_class, ::kernel::static_lock_class!()))
     };
-    Ok(quote! {
-        {
+    let w = match kind == "RcuCallback" {
+        true  => quote!(crate::util::rcu::RcuCallback::new),
+        false => quote!({
             #[cfg(kernel)]
             let class = #class;
             #[cfg(not(kernel))]
             let class = ();
-            let w = |at| crate::os::workqueue::#kind::new(at, class);
-            // SAFETY: run into the field, by pin_init!()
-            unsafe {
-                crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(w)
-            }
+            move |at| crate::os::workqueue::#kind::new(at, class)
+        }),
+    };
+    Ok(quote! {
+        // SAFETY: run into the field, by pin_init!()
+        unsafe {
+            crate::util::place::at::<Self, { crate::util::place::name(#n) }, _, #err>(#w)
         }
     })
 }
