@@ -816,6 +816,30 @@ impl<A: AddressSpaceOps> Readahead<'_, A> {
         Some(FolioGuard(folio, PhantomData))
     }
 
+    /// Count @pages the filesystem added past @end, the end of the readahead
+    /// window, in ra->size and ra->async_size, as readahead_expand() does for
+    /// the pages it adds. The kernel's next window then starts after them.
+    ///
+    /// Only when the readahead state's window ends at @end, i.e. it describes
+    /// this readahead. Random reads, forced readahead, and fallback batches
+    /// that end short of the window leave the state alone.
+    pub fn extended(&mut self, end: u64, pages: u32) {
+        let ra = self.0.ra;
+        if pages == 0 || ra.is_null() {
+            return;
+        }
+        // SAFETY: ractl->ra, when set, is valid for the length of
+        // ->readahead() - usually the file's f_ra. Read and written through
+        // the pointer, never a reference: unlocked, as the VFS's own
+        // readahead updates it.
+        unsafe {
+            if (*ra).start as u64 + u64::from((*ra).size) == end {
+                (*ra).size += pages;
+                (*ra).async_size += pages;
+            }
+        }
+    }
+
     /// @folio given back unread, its private freed, and locked and with a ref
     /// for the VFS, which unlocks and puts it - readahead_folio() again. Back
     /// to front, so readahead_control's window stays contiguous.

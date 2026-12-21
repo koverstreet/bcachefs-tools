@@ -343,8 +343,21 @@ pub(crate) fn readahead(mut ra: Readahead<'_>) {
         let Some(_add) = inode.ei_pagecache_lock.try_lock::<PagecacheAdd>() else { return };
         let Ok(mut iter) = ReadaheadIter::take(&mut ra) else { return };
 
-        let w = PagecacheRead { fs, inode, opts, orig_end: iter.end, extend: true, single: None };
+        let orig_end = iter.end;
+        let w = PagecacheRead { fs, inode, opts, orig_end, extend: true, single: None };
         let _ = read_pagecache(&w, &mut iter);
+
+        /*
+         * extend() may have added folios past the end of the kernel's
+         * readahead window. Count them in ra->size, or the kernel's next
+         * window starts on them: it gets -EEXIST, falls back to 4K folios and
+         * loses its readahead marker.
+         *
+         * Folios added but not read, if the extension stopped early, count
+         * too: they're in the page cache either way, so the next window has
+         * to start after them.
+         */
+        ra.extended(orig_end / PAGE_SECTORS, (iter.end.saturating_sub(orig_end) / PAGE_SECTORS) as u32);
     });
 }
 
