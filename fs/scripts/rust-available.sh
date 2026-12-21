@@ -163,11 +163,13 @@ kernel)
 
 	# ...built by this rustc, or E0514. CONFIG_RUSTC_VERSION is the rustc at
 	# configure time, not necessarily the one that built rust/; the rmeta
-	# header names it.
-	built=$(head -c 4096 "$r/libcore.rmeta" 2>/dev/null | tr -c '[:print:]' '\n' |
-		grep -oE 'rustc [0-9]+\.[0-9]+\.[0-9]+' | head -1 | sed 's/^rustc //')
-	[ -z "$built" ] || [ -z "$version" ] || [ "$built" = "$version" ] ||
-		miss "rustc $version can't use the kernel's Rust, built by rustc $built"
+	# header names it by the whole version line, which rustc compares, and
+	# builds of one release can differ there (rustup's and a distribution's do).
+	built=$(head -c 4096 "$r/libcore.rmeta" 2>/dev/null | LC_ALL=C tr -c '[:print:]' '\n' |
+		grep -oE 'rustc [0-9]+\.[0-9]+\.[0-9]+.*' | head -1)
+	ours=$(LC_ALL=C "$RUSTC" --version 2>/dev/null | head -1)
+	[ -z "$built" ] || [ -z "$version" ] || [ "$built" = "$ours" ] ||
+		miss "$ours can't use the kernel's Rust, built by $built"
 	;;
 vendored)
 	if [ -n "$version" ] &&
