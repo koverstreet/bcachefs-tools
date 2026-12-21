@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! RCU, for userspace: the non-preemptible kernel's, as the executors make
-//! the process one. A reader is a kthread, or its executor's loop reaping
-//! endios, and nothing else: an OS thread runs no fs code. A kthread runs
-//! till it sleeps or yields, and can't do either inside a read section - a
-//! debug build's preempt_count says so - so a read section costs nothing,
-//! and an executor at the top of its loop has passed a quiescent state: it
-//! reports it there, while a grace period waits on it, once a grace period.
-//! An executor asleep is in an extended quiescent state, as an idle CPU is:
-//! eqs, even then, odd while it runs - around the sleep itself, not the
-//! endios it reaps after, which may read. A grace period is over for an
-//! executor that reported since it began, or was idle when it began, or has
-//! been since: it sleeps till each one has, woken by their reports.
+//! RCU for userspace: the non-preemptible kernel's kind, since the executors
+//! make the process non-preemptible. A reader is a kthread, or an executor's
+//! loop reaping endios; an OS thread runs no fs code. A kthread runs until it
+//! sleeps or yields, and can't do either inside a read section (a debug
+//! build's preempt_count checks), so a read section costs nothing.
 //!
-//! gp_seq is two a grace period, odd while one runs, as the kernel's rcu_seq;
-//! a cookie is the gp_seq a grace period that starts after it's taken ends at.
-//! One kthread runs them, while anything wants one: a waiter, a poll, or a
-//! callback. call_rcu() pushes a callback on a list, lock-free - from any
-//! context - and a grace period takes the list as it starts, and runs it as
-//! it ends.
+//! An executor at the top of its loop has passed a quiescent state. It reports
+//! it there, once per grace period, while a grace period is waiting on it. An
+//! executor asleep is in an extended quiescent state, as an idle CPU is: its
+//! eqs count is even while it sleeps and odd while it runs. The count covers
+//! only the sleep itself, not the endios it reaps afterwards, which may read.
+//! A grace period is over for an executor that has reported since it began,
+//! or was idle when it began, or has been idle since. The grace period sleeps
+//! until every executor is done, woken by their reports.
+//!
+//! gp_seq advances by two per grace period and is odd while one runs, as the
+//! kernel's rcu_seq does. A cookie is the gp_seq at which a grace period
+//! starting after the cookie was taken will end. One kthread runs grace
+//! periods while anything wants one: a waiter, a poll, or a callback.
+//! call_rcu() pushes a callback on a list, lock-free, from any context; a
+//! grace period takes the list as it starts and runs it when it ends.
 
 use super::executor::{self, Executor, STACK_SIZE};
 use super::Thread;

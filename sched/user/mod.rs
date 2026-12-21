@@ -1,24 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Userspace's: the scheduler. A task is a kthread, a coroutine on an
-//! executor, executor.rs, whose sleep suspends it there; and nothing else. An
-//! OS thread is no task, and runs nothing of its own: an executor runs
-//! kthreads, and any other hands its work to one, run_in_kthread(), and waits
-//! for it on the futex syscall. A kthread is created stopped - the first wake
-//! starts it - and exits when its function returns; its pid, for messages, is
-//! above PID_MAX_LIMIT, no thread's. With the futex, waitqueue.rs, and each
-//! executor's io_uring, ring.rs.
+//! The userspace scheduler. A task is a kthread: a coroutine running on an
+//! executor (executor.rs). When it sleeps, it suspends back to its executor.
+//! There are no other tasks. An OS thread isn't a task and runs no fs code:
+//! executors run kthreads, and any other thread hands its work to one with
+//! run_in_kthread(), and waits for it on the futex syscall. A kthread is
+//! created stopped - the first wake starts it - and exits when its function
+//! returns. Its pid, used in messages, is above PID_MAX_LIMIT, so it's no real
+//! thread's. The futex is in waitqueue.rs, and each executor's io_uring in
+//! ring.rs.
 //!
-//! A suspended kthread's backtrace is its frame records, walked from the
-//! frame pointer schedule() leaves as it suspends - frame pointers are forced
-//! in the build for it - read inside its stack, which lives as long as its
-//! Thread: a walk can race the kthread waking, and read a stale record, but
-//! never an unmapped one.
+//! A suspended kthread's backtrace is walked from the frame pointer schedule()
+//! saves as it suspends; the build forces frame pointers for this. The walk
+//! reads only inside the kthread's stack, which lives as long as its Thread.
+//! It can race the kthread waking and read a stale frame record, but never
+//! unmapped memory.
 //!
-//! Nothing preempts here, but a sleep inside what may not sleep - a spinlock
-//! held, an RCU read section, a CPU pinned - lets another task on the CPU
-//! into it: an executor's next coroutine. So a debug build counts those, as
-//! preempt_count, and might_sleep() and schedule() check it's zero.
+//! Nothing preempts a kthread. But if one sleeps where it mustn't - holding a
+//! spinlock, in an RCU read section, or with a CPU pinned - the executor's next
+//! coroutine runs inside that section. So a debug build counts those sections,
+//! as preempt_count, and might_sleep() and schedule() check that it's zero.
 
 mod executor;
 mod waitqueue;

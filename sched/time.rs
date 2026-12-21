@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Times, typed by the clock they're read from: an Instant<C> is a reading of
-//! clock C, a Duration<C> a span of C's ticks. Readings and spans of different
-//! clocks don't compare, subtract or add; a span goes to core's Duration, or
-//! to units, explicitly.
+//! Times, typed by the clock they're read from. An Instant<C> is a reading of
+//! clock C, and a Duration<C> is a span of C's ticks. Instants and durations
+//! of different clocks can't be compared, subtracted or added. Converting a
+//! span to core's Duration, or to units, is explicit.
 //!
-//! A clock counts u64 ticks, TICKS_PER_SEC a second, from a start of its own
-//! - an EpochClock's is the Unix epoch, Instant::UNIX_EPOCH - and never wraps:
-//! the kernel's Coarse is jiffies_64. A span made from units rounds up to
-//! whole ticks, so a timeout is never short; read out in units, it rounds
-//! down. An instant minus a later one is zero, as std's.
+//! A clock counts u64 ticks, TICKS_PER_SEC per second, from a start of its
+//! own, and never wraps. An EpochClock starts at the Unix epoch,
+//! Instant::UNIX_EPOCH; the kernel's Coarse is jiffies_64. A span made from
+//! units rounds up to whole ticks, so a timeout is never short; read out in
+//! units, it rounds down. An instant minus a later one is zero, as in std.
 //!
-//! Both are Plain - a u64 of ticks - so a lock publishes one, or a Volatile
-//! holds it, as any word. AtomicInstant is for several writers: an
-//! Option<Instant>, None for "never", stored as 0 - an instant at tick 0 is
-//! stored as tick 1.
+//! Both are Plain, a u64 of ticks, so a lock can publish one and a Volatile
+//! can hold one, like any word. AtomicInstant is for several writers. It's an
+//! Option<Instant> with None ("never") stored as 0, so an instant at tick 0
+//! is stored as tick 1.
 //!
-//! Coarse is the tick clock, the scheduler's: timeouts and timers. Each port
-//! reads it: the kernel's is the timer interrupt's count; userspace's, the
-//! coarse monotonic clock in milliseconds. The nanosecond clocks are the
-//! filesystem's, os/time.rs.
+//! Coarse is the tick clock, the scheduler's, used for timeouts and timers.
+//! Each port reads it: in the kernel it's the timer interrupt's count, and in
+//! userspace the coarse monotonic clock in milliseconds. The nanosecond clocks
+//! are the filesystem's, in os/time.rs.
 
 use core::fmt::Debug;
 use core::hash::Hash;

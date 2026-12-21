@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The kernel's: wait_var_event() and wake_up_var(), from their parts. Every
-//! waiter's exclusive, so a wake of n wakes n of a word's waiters, as a
-//! futex's does - wake_up_var() wakes one exclusive waiter, and
-//! wait_var_event()'s aren't.
+//! The kernel's futex: wait_var_event() and wake_up_var(), built from their
+//! parts. Every waiter is exclusive, so a wake of n wakes n of a word's
+//! waiters, as a futex's does. The originals don't do that: wake_up_var()
+//! wakes one exclusive waiter, and wait_var_event()'s waiters aren't
+//! exclusive.
 
 use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;

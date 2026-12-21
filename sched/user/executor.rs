@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Executors: a thread per CPU, pinned to it, running coroutines - kthreads -
-//! as the kernel's CPUs run tasks: one at a time, each till it sleeps, or its
-//! slice is up and it calls cond_resched(). Nothing preempts a coroutine.
+//! Executors: one OS thread per CPU, pinned to it, running kthreads as
+//! coroutines. Like the kernel's CPUs, an executor runs them one at a time,
+//! each until it sleeps, or until its slice is up and it calls cond_resched().
+//! Nothing preempts a coroutine.
 //!
 //! An executor's thread first runs set_cpu_online()'s function - the
 //! kernel's CPU bring-up: what the os keeps per CPU, its percpu memory -
@@ -15,24 +16,25 @@
 //! futex-wakes. A wake queues a coroutine - on @incoming from another thread,
 //! on the run queue from its own CPU - then wakes the executor.
 //!
-//! A coroutine is built by kthread_create(), on whatever thread, unstarted -
-//! nothing on its stack yet, so nothing that couldn't be sent - on the
-//! executor of the coroutine creating it, else the next, round robin; and
-//! resumed only by that executor: it never migrates. Its schedule() suspends
-//! it back to the executor, and wake_up_process() queues it again. on_rq is
-//! the kernel's on_rq and on_cpu in one, set by the wake that queues it and
-//! cleared by the executor once it's suspended: the waker swaps the state,
-//! then on_rq; the executor stores on_rq, then reads the state - so a wake
-//! that came while it was still running is seen by one of them, and queues it
-//! once.
+//! kthread_create() builds a coroutine unstarted, so nothing is on its stack
+//! yet and it can be made on any thread. It goes on the creating thread's
+//! executor, or round robin from a thread that isn't one, and only that
+//! executor ever resumes it: coroutines never migrate. schedule() suspends it
+//! back to the executor, and wake_up_process() queues it again.
+//!
+//! on_rq is the kernel's on_rq and on_cpu in one. The wake that queues a
+//! coroutine sets it, and the executor clears it once the coroutine has
+//! suspended. The waker swaps the state, then on_rq; the executor stores
+//! on_rq, then reads the state. So a wake that came while the coroutine was
+//! still running is seen by one of them, and it's queued exactly once.
 //!
 //! A coroutine's schedule_timeout() is its executor's timer, fired by the
 //! loop, which sleeps no later than the next one's due. need_resched() is a
 //! slice of 4ms run, by the vDSO's coarse clock, with something else queued.
 //!
-//! Stacks are 32K, 256K in a debug build: its frames are several times a
-//! release build's, and an interior update's commit, split and allocation
-//! overflowed 32K in one.
+//! Stacks are 32K, or 256K in a debug build: debug frames are several times
+//! larger, and an interior update's commit, split and allocation overflowed
+//! 32K in one.
 
 use super::rcu::RcuCpu;
 use super::ring::{reap, ring_sleep};

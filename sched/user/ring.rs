@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! Each executor's io_uring, its CPU's IO queue: what a kthread on it submits
-//! completes in the executor's loop, which sleeps on the ring - a FUTEX_WAIT
-//! on the executor's state queued there, STATE_WAIT, which a wake from
-//! another thread ends - as the kernel's IO completes in interrupts. So an
-//! endio runs where nothing holds a spinlock, as it would there; or in
-//! ring_submit() if the ring's completions are full, as a bio can complete
-//! inside the kernel's submit_bio(). A kthread's syscalls that would wait go
-//! there too - ring_poll(), ring_accept(), ring_recv(), ring_send(): one op,
-//! whose completion wakes it - where the syscall would block its executor, and
-//! every kthread on it.
+//! Each executor's io_uring: its CPU's IO queue. IO a kthread submits
+//! completes in its executor's loop, the way the kernel's IO completes in
+//! interrupts, so an endio runs where no spinlock is held, as it would there.
+//! If the ring's completion queue is full, ring_submit() reaps completions
+//! itself, as a bio can complete inside the kernel's submit_bio().
 //!
-//! An entry's user_data is a RingIo, embedded in what the IO is for, saying
-//! what its completion calls - outside the ring's borrow, as that may submit
-//! more - or 0, an entry with no RingIo: a preflush. The kernel has taken the
-//! entries by the time ring_submit() returns, so what they point to need only
-//! last till then: IORING_FEAT_SUBMIT_STABLE. Without that, or without
-//! IORING_OP_FUTEX_WAIT (Linux 6.7), there are no rings, and IO is the
-//! caller's to do synchronously.
+//! The executor sleeps on its ring. It queues a FUTEX_WAIT on its own state
+//! word (STATE_WAIT), which a wake from another thread ends, and waits for any
+//! completion.
+//!
+//! Syscalls a kthread would block in go through the ring too: ring_poll(),
+//! ring_accept(), ring_recv() and ring_send() each submit one op, whose
+//! completion wakes the kthread. The syscall itself would block the executor,
+//! and every kthread on it.
+//!
+//! An entry's user_data is a RingIo, embedded in whatever the IO is for, which
+//! says what its completion calls. That runs outside the ring's borrow, since
+//! it may submit more. user_data 0 is an entry with no RingIo: a preflush.
+//! The kernel has taken the entries by the time ring_submit() returns
+//! (IORING_FEAT_SUBMIT_STABLE), so what they point to need only last until
+//! then. Without that feature, or without IORING_OP_FUTEX_WAIT (Linux 6.7),
+//! there are no rings, and the caller does its IO synchronously.
 
 use super::{current, schedule, set_current_state, set_current_state_running, Thread, wake_up_process,
             TASK_UNINTERRUPTIBLE};

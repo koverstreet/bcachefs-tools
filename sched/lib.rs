@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A futex: sleep until a word changes from a value seen, woken by the
-//! word's address - and Sleep, how a thread sleeps. It's wait_var_event()'s:
-//! waitqueues hashed by address, of the tasks waiting - the kernel's, and in
-//! userspace, user's, with the scheduler: each kthread's Thread,
-//! schedule() and wake_up_process().
+//! How a thread sleeps and is woken, in both builds:
 //!
-//! A waiter reads the word, checks its condition, and only if it's going to
-//! sleep calls futex_wait() with the value it read - which compares it again
-//! once the waiter's queued, so a change in between, and the wake that came
-//! with it, isn't lost: it returns at once. A waker writes the word, then
-//! wakes.
+//! - futex_wait() and futex_wake(): sleep until a word changes, woken by the
+//!   word's address. This is the kernel's wait_var_event(), waitqueues hashed
+//!   by address: the kernel's own in the module (kernel.rs), and
+//!   user/waitqueue.rs in userspace.
+//! - Sleep: how to sleep - the task state, whether it counts as IO wait, and
+//!   an optional timeout.
+//! - time: clocks, instants and durations.
+//! - user: the userspace scheduler - executors, kthreads, timers, RCU and
+//!   io_uring. The module uses the kernel's.
+//!
+//! The futex protocol: a waiter reads the word and checks its condition. Only
+//! if it's going to sleep does it call futex_wait(), with the value it read.
+//! futex_wait() compares the word again once the waiter is queued, and returns
+//! at once if it changed, so a change in between, and the wake that came with
+//! it, isn't lost. A waker writes the word, then wakes.
 
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 // The kernel build's cfgs are its .config's, which this crate doesn't declare,

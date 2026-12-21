@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! The futex, the kernel's shape: a table of waitqueues hashed by address,
-//! each a list of the tasks waiting, a Waiter on each one's stack. Not the
-//! futex syscall's, whose waiters are threads: a waiter here is a task,
-//! asleep in schedule().
+//! The futex, shaped like the kernel's: a table of waitqueues hashed by
+//! address, each a list of waiting tasks, with a Waiter on each task's stack.
+//! Unlike the futex syscall, whose waiters are threads, a waiter here is a
+//! task asleep in schedule().
 //!
-//! A waker touches its bucket and the waiters there, never the word: the
-//! word may be freed the moment it's written. A waiter's unlinked - its
-//! task nulled - under the bucket's lock, by the wake that takes it or by
-//! itself before it returns: so a wake is done with it, and with its task,
-//! by the time it's gone. The lock is the futex mutex, on the syscall: held
+//! A waker touches its bucket and the waiters there, never the word, which
+//! may be freed the moment it's written. A waiter is unlinked, and its task
+//! nulled, under the bucket's lock - by the wake that takes it, or by itself
+//! before it returns. So by the time a waiter is gone, no wake is still using
+//! it or its task. The lock is a mutex on the futex syscall. It's held
 //! only to link and unlink, never across a sleep, so a thread waits on it,
 //! not a task.
 
