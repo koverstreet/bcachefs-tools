@@ -483,7 +483,12 @@ fn run_scan(fs: &Fs, out: &mut Printbuf) -> Result<(), BchError> {
 
 pub(crate) fn btree_has_scanned_nodes(fs: &Fs, btree: Btree, out: &mut Printbuf) -> Result<bool, BchError> {
     run_scan(fs, out)?;
-    Ok(in_range(&fs.btree.node_scan.lock(), btree, 0, POS_MIN, SPOS_MAX).next().is_some())
+    Ok(scan_found_nodes(fs, btree))
+}
+
+/// Whether a scan that's run found leaves of @btree: none if none's run.
+pub(crate) fn scan_found_nodes(fs: &Fs, btree: Btree) -> bool {
+    in_range(&fs.btree.node_scan.lock(), btree, 0, POS_MIN, SPOS_MAX).next().is_some()
 }
 
 pub(crate) fn get_scanned_nodes(fs: &Fs, btree: Btree, level: u32, node_min: Bpos, node_max: Bpos,

@@ -18,7 +18,7 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, TransAttemp
 use crate::btree::journal_overlay::{self, shoot_down_journal_keys, BtreeAndJournalIter};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::{BtreeNode, NodeKey};
-use crate::btree::node_scan::{btree_has_scanned_nodes, btree_node_is_stale, get_scanned_nodes};
+use crate::btree::node_scan::{btree_has_scanned_nodes, btree_node_is_stale, get_scanned_nodes, scan_found_nodes};
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::drop_keys_outside_node;
 use crate::btree::trans::BtreeTrans;
@@ -696,7 +696,14 @@ fn check_topology(fs: &Fs) -> Result<(), BchError> {
 
             let (level, root_k) = trans.lockrestart_do(|t| check_root_boundaries(t, btree))?;
 
-            if repair_topology_recurse(&trans, btree, level, &root_k)? == Repair::DropThis {
+            let missing = !reconstructed_root &&
+                fs.btree.cache.roots.lock().get(i).is_some_and(|r| r.alive == 0) &&
+                btree_id_recovers_from_scan(btree) && scan_found_nodes(fs, btree);
+            if missing {
+                fs.log().info(message!("btree {btree} has no root, and a node scan found nodes of it"));
+            }
+
+            if missing || repair_topology_recurse(&trans, btree, level, &root_k)? == Repair::DropThis {
                 trans.lockrestart_do(|t| drop_root(t, btree, level, &root_k))?;
                 fs.recovery.dropped.lock().push((btree, u32::from(level) + 1, root_k))?;
 
