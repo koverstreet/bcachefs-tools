@@ -149,11 +149,11 @@
  * \begin{tabular}{p{0.25\textwidth}p{0.7\textwidth}}
  * \textbf{What} & \textbf{Where} \\ \hline
  * Replay phase and progress
- *   & Kernel log: \texttt{journal replay: accounting}, \texttt{journal replay:
- *     sorted pass} or \texttt{journal replay: journal-order pass}, with
- *     done/total keys. \texttt{recovery\_status} has the pass and the count
- *     but not the phase: the sorted pass's total is every key, accounting's the
- *     accounting keys, journal order's the keys left over. \\
+ *   & \texttt{recovery\_status}: \texttt{Progress}, as \texttt{journal replay:
+ *     accounting}, \texttt{journal replay: sorted pass} or \texttt{journal
+ *     replay: journal-order pass}, with done/total keys. The kernel log has
+ *     the same lines, unless \texttt{bcachefs mount} is drawing the progress
+ *     itself. \\
  * Journal watermark
  *   & \texttt{internal/journal\_debug}: \texttt{watermark}. Anything but
  *     \texttt{stripe} and the sorted pass is leaving keys. \texttt{flags} says

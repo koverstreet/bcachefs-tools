@@ -283,10 +283,14 @@ impl ProgressIndicator {
     }
 }
 
-/// How far the work has got.
+/// What the work is, and how far it has got.
 impl ToText for ProgressIndicator {
     fn to_text(&self, out: &mut Printbuf) {
-        self.state.read().to_text(out)
+        let s = self.state.read();
+        if let Some(msg) = s.msg {
+            write!(out, "{} ", msg.to_str().unwrap_or("(progress)"));
+        }
+        s.to_text(out)
     }
 }
 
