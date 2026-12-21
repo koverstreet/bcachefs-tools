@@ -137,6 +137,7 @@ xmacro! {
         (bi_inodes_32bit, 8, opts.inodes_32bit),
         (bi_casefold, 8, opts.casefold),
         (bi_unused_ec_max_data_blocks, 8, u8),
+        (bi_tmpdir, 8, opts.tmpdir),
     }
 }
 

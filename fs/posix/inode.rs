@@ -67,6 +67,7 @@ use crate::btree::iter::{
 };
 use crate::btree::trans::TransGuard;
 use crate::init::error::{id, BkeyValidate};
+use crate::posix::inode_opts::InodeOpt;
 use core::ops::ControlFlow;
 use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
@@ -1771,9 +1772,31 @@ pub fn set_casefold(
     fs.check_set_feature(SbFeature::casefolding);
 
     inode.opts.casefold = Biased::new(Some(v)).expect("a bool fits its field");
-    crate::posix::inode_opts::InodeOpt::of(InodeOptId::casefold).set_own(inode, true);
+    InodeOpt::of(InodeOptId::casefold).set_own(inode, true);
 
     namei::maybe_propagate_has_case_insensitive(t, inum, inode)
+}
+
+pub fn set_tmpdir(
+    t:     &TransAttempt<'_>,
+    inum:  SubvolInum,
+    inode: &mut InodeUnpacked,
+    v:     bool,
+) -> Result<(), BchError> {
+    let fs = t.fs();
+
+    if !inode.is_dir() {
+        return Err(fs.err(Errcode::tmpdir_opt_is_dir_only));
+    }
+
+    if inode.tmpdir() && !v {
+        dirent::empty_dir_trans(t, inum)?;
+    }
+
+    fs.request_incompat_feature(MetadataVersion::tmpdir)?;
+    fs.check_set_feature(SbFeature::tmpdir);
+
+    Ok(())
 }
 
 /// @inode's reconcile options - the ones reconcile moves its data to match,
@@ -1819,6 +1842,10 @@ impl InodeUnpacked {
     /// Whether it's casefolded - set on it, or the filesystem's option.
     pub fn casefold(&self, fs: &Fs) -> bool {
         self.opts.casefold.get().unwrap_or_else(|| fs.opts().casefold.get())
+    }
+
+    pub fn tmpdir(&self) -> bool {
+        self.opts.tmpdir.get().unwrap_or(false)
     }
 
     /// The links bi_nlink leaves out: as nlink_bias().
