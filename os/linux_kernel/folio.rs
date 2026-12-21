@@ -816,6 +816,24 @@ impl<A: AddressSpaceOps> Readahead<'_, A> {
         Some(FolioGuard(folio, PhantomData))
     }
 
+    /// @pages added past the window, by the filesystem, counted in the
+    /// readahead state if it describes this window - as readahead_expand()
+    /// counts its own.
+    pub fn extended(&mut self, pages: u32) {
+        let ra = self.0.ra;
+        let end = self.0._index + self.0._nr_pages as crate::util::ffi::c_ulong;
+        if pages == 0 || ra.is_null() {
+            return;
+        }
+        /* through the pointer, never a reference: the VFS updates it unlocked */
+        unsafe {
+            if (*ra).start + (*ra).size as crate::util::ffi::c_ulong == end {
+                (*ra).size += pages;
+                (*ra).async_size += pages;
+            }
+        }
+    }
+
     /// @folio given back unread, its private freed, and locked and with a ref
     /// for the VFS, which unlocks and puts it - readahead_folio() again. Back
     /// to front, so readahead_control's window stays contiguous.

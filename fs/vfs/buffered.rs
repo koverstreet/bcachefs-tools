@@ -6,7 +6,9 @@
  * A readahead reads the folios the readahead control asked for, plus whatever
  * extend() adds to reach an extent boundary - partial reads of a checksummed
  * or compressed extent are expensive. Only that extension is speculative, and
- * only it may be abandoned.
+ * only it may be abandoned. What it adds is counted in the readahead state, as
+ * readahead_expand() does, or the kernel's next window would start on those
+ * folios: -EEXIST, a fallback to order 0, and its readahead marker lost.
  *
  * Abandoning it is worth doing because extend() drops btree locks to allocate
  * folios: under write load we lose the relock repeatedly to an extent that
@@ -345,6 +347,7 @@ pub(crate) fn readahead(mut ra: Readahead<'_>) {
 
         let w = PagecacheRead { fs, inode, opts, orig_end: iter.end, extend: true, single: None };
         let _ = read_pagecache(&w, &mut iter);
+        ra.extended(((iter.end - w.orig_end) / PAGE_SECTORS) as u32);
     });
 }
 
