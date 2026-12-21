@@ -18,9 +18,8 @@
 //! at once if it changed, so a change in between, and the wake that came with
 //! it, isn't lost. A waker writes the word, then wakes.
 
-// no_std comes from the kernel builds' command lines, as fs/mod.rs says.
-// The kernel build's cfgs are its .config's, which this crate doesn't declare,
-// as fs/mod.rs says.
+// The kernel build passes no_std, and its .config's cfgs, on the command line,
+// as fs/mod.rs says: this crate declares neither.
 #![cfg_attr(kernel, allow(unexpected_cfgs))]
 
 use core::convert::Infallible;

@@ -122,8 +122,8 @@ pub fn nr_cpus() -> u32 {
     executors().len() as u32
 }
 
-pub(super) fn on_executor() -> bool {
-    !THIS.get().is_null()
+pub(super) fn this() -> Option<&'static Executor> {
+    unsafe { THIS.get().as_ref() }
 }
 
 pub(super) fn rcu_cpus() -> impl Iterator<Item = &'static RcuCpu> {
@@ -131,7 +131,7 @@ pub(super) fn rcu_cpus() -> impl Iterator<Item = &'static RcuCpu> {
 }
 
 pub(super) fn pick() -> &'static Executor {
-    if let Some(this) = unsafe { THIS.get().as_ref() } {
+    if let Some(this) = this() {
         return this;
     }
     let all = executors();
@@ -237,7 +237,7 @@ impl Executor {
 }
 
 pub(super) fn need_resched() -> bool {
-    let Some(e) = (unsafe { THIS.get().as_ref() }) else { return false };
+    let Some(e) = this() else { return false };
     e.queued() && SWITCHED_IN.get().is_some_and(|t| t.elapsed() >= SLICE)
 }
 

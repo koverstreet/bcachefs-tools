@@ -114,7 +114,7 @@ fn kick() {
 }
 
 pub fn rcu_read_lock() {
-    debug_assert!(executor::on_executor(), "rcu_read_lock() off an executor: an OS thread runs no fs code");
+    debug_assert!(executor::this().is_some(), "rcu_read_lock() off an executor: an OS thread runs no fs code");
 }
 
 pub fn rcu_read_unlock() {}

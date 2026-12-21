@@ -25,7 +25,6 @@ pub fn sleep_until<T, E: SleepEnd>(how: Sleep<E>, mut cond: impl FnMut() -> Opti
 
     let mut left = how.time_left();
     let ret = loop {
-        // SAFETY: our own state; set before the check
         sched::set_current_state(how.task_state());
         if let Some(v) = cond() {
             break Ok(v);

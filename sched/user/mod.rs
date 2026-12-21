@@ -47,22 +47,13 @@ use rustix::thread::futex;
 use rustix::time::{clock_gettime, ClockId};
 use crate::time::{Clock, Coarse, Duration, Instant};
 
-/// The kernel's: a word.
-#[allow(non_camel_case_types)]
-pub type c_long = isize;
-#[allow(non_camel_case_types)]
-pub type c_ulong = usize;
-
 pub const TASK_RUNNING:         u32 = 0;
 pub const TASK_INTERRUPTIBLE:   u32 = 1;
 pub const TASK_UNINTERRUPTIBLE: u32 = 2;
 pub const TASK_WAKEKILL:        u32 = 128;
 pub const TASK_NOLOAD:          u32 = 1024;
 pub const TASK_FREEZABLE:       u32 = 1 << 14;
-
-/* Convenience macros for the sake of set_task_state */
 pub const TASK_KILLABLE:        u32 = TASK_WAKEKILL | TASK_UNINTERRUPTIBLE;
-
 pub const TASK_IDLE:            u32 = TASK_UNINTERRUPTIBLE | TASK_NOLOAD;
 
 pub const TASK_COMM_LEN:        usize = 16;
@@ -196,7 +187,7 @@ const THREAD_STACK_SIZE: usize = 8 << 20;
 /// @f, on a kthread of its own, from an OS thread that isn't an executor:
 /// waits for it, on the futex syscall: an OS thread is no Thread.
 pub fn run_in_kthread<F: FnOnce() -> R + Send, R: Send>(name: &CStr, f: F) -> R {
-    assert!(!executor::on_executor(), "run_in_kthread() on an executor would block it");
+    assert!(executor::this().is_none(), "run_in_kthread() on an executor would block it");
 
     struct Run<F, R> {
         f:   Option<F>,
@@ -387,7 +378,8 @@ unsafe fn __put_task_struct(t: *mut Thread) {
     unsafe { call_rcu(&raw mut (*t).rcu, task_free_rcu) };
 }
 
-/* returns true if process was woken up, false if it was already running */
+/// 1 if it was woken, 0 if it was running already.
+///
 /// # Safety
 /// @p is a task, live - or RCU-freed, and the caller in a read section.
 pub unsafe fn wake_up_process(p: *mut Thread) -> i32 {

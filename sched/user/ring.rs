@@ -85,7 +85,6 @@ fn with_ring<T>(f: impl FnOnce(&mut Ring) -> T) -> Option<T> {
 }
 
 fn retryable(e: &std::io::Error) -> bool {
-    use rustix::io::Errno;
     [Errno::INTR, Errno::AGAIN, Errno::BUSY, Errno::TIME].iter().any(|&r| e.raw_os_error() == Some(r.raw_os_error()))
 }
 

@@ -76,10 +76,7 @@ impl EventCount {
 
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
     /// change to it must wake() this. @how's timeout is for the whole wait.
-    pub fn wait_until<T, E: SleepEnd + Copy>(&self, how: Sleep<E>,
-                                             mut cond: impl FnMut() -> Option<T>)
-        -> Result<T, E>
-    {
+    pub fn wait_until<T, E: SleepEnd>(&self, how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
         let start = Instant::now();
         loop {
             let seen = self.snapshot();
@@ -165,10 +162,7 @@ impl RareWaitEventCount {
 
     /// Sleep until @cond, checked after every wake(): whatever it's over, a
     /// change to it must wake() this. @how's timeout is for the whole wait.
-    pub fn wait_until<T, E: SleepEnd + Copy>(&self, how: Sleep<E>,
-                                             mut cond: impl FnMut() -> Option<T>)
-        -> Result<T, E>
-    {
+    pub fn wait_until<T, E: SleepEnd>(&self, how: Sleep<E>, mut cond: impl FnMut() -> Option<T>) -> Result<T, E> {
         let start = Instant::now();
         loop {
             if let Some(v) = cond() {
