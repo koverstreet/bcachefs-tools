@@ -72,7 +72,7 @@
 //! cmpxchg_double(), this_cpu_cmpxchg128(): its words read one at a time.
 
 use core::cell::Cell;
-use core::ffi::{c_uint, c_void};
+use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
@@ -82,7 +82,7 @@ use crate::c;
 use super::sched::PreemptOff;
 use crate::locking::{ByteLock, Locked, MemallocFlags};
 use crate::util::rcu::{read_lock, RcuArray};
-use crate::util::alloc::AllocError;
+use crate::util::alloc::{init_at, AllocError};
 use crate::util::ffi::Opaque;
 use crate::util::vstructs::Plain;
 use crate::util::projections::{FakePlaceRef, FakePlaceWrite, FakePlaceRead, Volatile};
@@ -111,7 +111,7 @@ pub fn raw_smp_processor_id() -> u32 {
  * A slot is a CPU: an executor takes one as it comes online, in cpu_init(),
  * and holds it for good, and its kthreads use it. Nothing else has one, so a
  * percpu access off an executor - from an OS thread that isn't one - is a
- * bug, and panics. alloc_init()'s initializers are a registry, run for every
+ * bug, and panics. alloc_with()'s initializers are a registry, run for every
  * chunk plus future ones.
  *
  * Chunks are never unmapped, and a published slot never changes: readers
@@ -152,8 +152,7 @@ struct FreeRun {
 
 struct DynamicInit {
     pcv:  usize,
-    init: InitCopy<c_void, c_void>,
-    ctx:  *mut c_void,
+    init: Box<dyn Fn(*mut u8, u32)>,
 }
 
 struct State {
@@ -172,7 +171,7 @@ struct State {
     size_at_grain: Vec<u32>,
 }
 
-// A DynamicInit's ctx is for its init, on whichever thread runs it
+// A DynamicInit's init may run on any CPU: alloc_with()'s caller's
 unsafe impl Send for State {}
 
 /* Published: each slot's chunk, by slot */
@@ -241,7 +240,7 @@ pub(crate) fn cpu_init() {
     MY_CHUNK.set(chunk);
 
     for di in &s.dynamic_inits {
-        unsafe { (di.init)(chunk.wrapping_add(di.pcv).cast(), di.ctx, id as u32) };
+        (di.init)(chunk.wrapping_add(di.pcv), id as u32);
     }
 
     /*
@@ -504,27 +503,29 @@ impl<T: ::pin_init::Zeroable> PerCpu<T> {
 }
 
 
-/// alloc_init()'s initializer, of @copy from zeroes, for CPU @cpu.
-pub type InitCopy<T, C> = unsafe extern "C" fn(copy: *mut T, ctx: *mut C, cpu: c_uint);
-
 impl<T> PerCpu<T> {
-    /// Every possible CPU's copy, initialized by @init. In userspace a CPU is
-    /// an executor's slot, and one that comes up later is a CPU coming
-    /// online - @init runs on its copy then, until the PerCpu is freed.
+    /// Every possible CPU's copy, made by @init(cpu). A CPU is an executor's
+    /// slot, and one that comes up later is a CPU coming online - @init makes
+    /// its copy then, until the PerCpu is freed.
     ///
     /// # Safety
-    /// @init only initializes the copy it's given, from zeroes; @ctx lives
-    /// until the PerCpu is freed.
-    pub unsafe fn alloc_init<C>(init: InitCopy<T, C>, ctx: *mut C) -> Result<Self, AllocError> {
+    /// @init, and what it borrows, live until the PerCpu is freed, and it may
+    /// be run on any CPU till then.
+    pub unsafe fn alloc_with<'a, I: ::pin_init::PinInit<T, core::convert::Infallible>>(
+        init: impl Fn(u32) -> I + 'a,
+    ) -> Result<Self, AllocError> {
         let p = PerCpu::<MaybeUninit<T>>::alloc()?.into_raw().cast::<T>();
-        let init = unsafe { core::mem::transmute::<InitCopy<T, C>, InitCopy<c_void, c_void>>(init) };
-        let ctx = ctx.cast();
+        let init: Box<dyn Fn(*mut u8, u32) + 'a> = Box::new(move |copy: *mut u8, cpu| {
+            let Ok(()) = unsafe { init_at(init(cpu), copy.cast()) };
+        });
+        // SAFETY: the caller's - it's dropped by free_percpu()
+        let init = unsafe { core::mem::transmute::<_, Box<dyn Fn(*mut u8, u32)>>(init) };
 
         let mut s = STATE.lock();
         for (cpu, chunk) in possible_cpus().enumerate() {
-            unsafe { init(per_cpu_ptr(p, chunk).cast(), ctx, cpu as u32) };
+            init(per_cpu_ptr(p, chunk).cast(), cpu as u32);
         }
-        s.dynamic_inits.push(DynamicInit { pcv: p.addr(), init, ctx });
+        s.dynamic_inits.push(DynamicInit { pcv: p.addr(), init });
         Ok(PerCpu(p))
     }
 }

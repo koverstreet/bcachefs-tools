@@ -11,7 +11,6 @@
 //! any other, alloc() gives a T and free() takes one undropped.
 
 use core::alloc::Layout;
-use core::ffi::c_uint;
 use core::marker::{PhantomData, PhantomPinned};
 use core::cell::UnsafeCell;
 use core::mem::{offset_of, MaybeUninit};
@@ -658,7 +657,7 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
         })
     }
 
-    unsafe extern "C" fn init_pcpu(slot: *mut Pcpu<T, A, D>, this: *mut Self, cpu: c_uint) {
+    unsafe fn init_pcpu(slot: *mut Pcpu<T, A, D>, this: *mut Self, cpu: u32) {
         let lock = new_lock!(PcpuState {
             objs:     Vec::new(),
             lists:    Default::default(),
@@ -680,7 +679,12 @@ impl<T: RcuRealloc, A: Alloc, D: Deref<Target = Srcu>> RcuPending<T, A, D> {
     /// # Safety
     /// @this doesn't move until it's freed.
     unsafe fn init(this: *mut Self, srcu: Option<D>, alloc: A) -> Result<(), AllocError> {
-        let p = unsafe { PerCpu::alloc_init(Self::init_pcpu, this) }?.into_raw();
+        let p = unsafe {
+            PerCpu::alloc_with(|cpu| pin_init_from_closure(move |slot| {
+                Self::init_pcpu(slot, this, cpu);
+                Ok::<_, core::convert::Infallible>(())
+            }))
+        }?.into_raw();
 
         unsafe {
             (&raw mut (*this).p).write(AtomicPtr::new(p));

@@ -101,7 +101,6 @@
 //! preempt count from current's thread_info; its irq flags are C's, out of
 //! line. The walk over the possible CPUs reads the possible mask, everywhere.
 
-use core::ffi::c_uint;
 use crate::util::ffi::c_ulong;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, ManuallyDrop, MaybeUninit};
@@ -113,7 +112,7 @@ use crate::c;
 use crate::c::rust_local_lock_init;
 use crate::locking::MemallocFlags;
 use crate::os::alloc_tag::{charged, AllocTag};
-use crate::util::alloc::{current_gfp, current_gfp_context_raw, AllocError, Flags};
+use crate::util::alloc::{current_gfp, current_gfp_context_raw, init_at, AllocError, Flags};
 use crate::util::ffi::Opaque;
 use crate::util::vstructs::Plain;
 use crate::util::projections::{FakePlaceRef, FakePlaceWrite, FakePlaceRead, Volatile};
@@ -783,19 +782,18 @@ impl<T: ::pin_init::Zeroable> PerCpu<T> {
 }
 
 
-/// alloc_init()'s initializer, of @copy from zeroes, for CPU @cpu.
-pub type InitCopy<T, C> = unsafe extern "C" fn(copy: *mut T, ctx: *mut C, cpu: c_uint);
-
 impl<T> PerCpu<T> {
-    /// Every possible CPU's copy, initialized by @init.
+    /// Every possible CPU's copy, made by @init(cpu).
     ///
     /// # Safety
-    /// @init only initializes the copy it's given, from zeroes; @ctx lives
-    /// until the PerCpu is freed.
-    pub unsafe fn alloc_init<C>(init: InitCopy<T, C>, ctx: *mut C) -> Result<Self, AllocError> {
+    /// @init, and what it borrows, live until the PerCpu is freed, and it may
+    /// be run on any CPU till then.
+    pub unsafe fn alloc_with<I: ::pin_init::PinInit<T, core::convert::Infallible>>(init: impl Fn(u32) -> I)
+        -> Result<Self, AllocError>
+    {
         let p = PerCpu::<MaybeUninit<T>>::alloc()?.into_raw().cast::<T>();
         for cpu in possible_cpus() {
-            unsafe { init(per_cpu_ptr(p.cast::<u8>(), cpu).cast(), ctx, cpu) };
+            let Ok(()) = unsafe { init_at(init(cpu), per_cpu_ptr(p.cast::<u8>(), cpu).cast()) };
         }
         Ok(PerCpu(p))
     }

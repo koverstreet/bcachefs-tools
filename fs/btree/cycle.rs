@@ -4,7 +4,6 @@
 //! waiter holds, the per-CPU graphs, and the restarts a walk ends in. See "Cycle
 //! detection" in locking.rs.
 
-use core::ffi::{c_uint, c_void};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, Ordering::{Acquire, Release, SeqCst}};
 use crate::btree::iter::BtreeTrans;
@@ -203,12 +202,8 @@ type TransGraph<'a> = LockGraph<'a, TransWaiterAt<'a>>;
 /// The per-CPU graphs: a PerCpu's pointer, allocated at module init.
 static GRAPHS: AtomicPtr<TransGraph<'static>> = AtomicPtr::new(null_mut());
 
-unsafe extern "C" fn graph_init(g: *mut TransGraph<'static>, _ctx: *mut c_void, _cpu: c_uint) {
-    unsafe { g.write(LockGraph::new()) }
-}
-
 pub(crate) fn graphs_init() -> Result<(), AllocError> {
-    let graphs = unsafe { PerCpu::alloc_init(graph_init, null_mut::<c_void>()) }?;
+    let graphs = unsafe { PerCpu::alloc_with(|_| LockGraph::new()) }?;
     GRAPHS.store(graphs.into_raw(), Release);
     Ok(())
 }
