@@ -8,13 +8,14 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::cache::btree_id_level_to_text;
+use crate::btree::cache::{btree_bad_header, btree_check_header, btree_id_level_to_text};
 use crate::btree::interior::{check_topology_msg, BTREE_ROOT_LEVEL_BITS};
 use crate::btree::iter::{BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::journal_overlay::BtreeAndJournalIter;
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::{BtreeNode, NodeContentsView, NodeKey};
 use crate::btree::path::{BtreePath, KeyVal, LockedNode, NodePtr, PathIdx, Paths};
+use crate::btree::read::drop_keys_outside_node;
 use crate::util::errno::Errno;
 use crate::data::extents_format::BtreePtrV2;
 use crate::debug::trace::events;
@@ -175,6 +176,12 @@ fn bpos_in_btree_node_key(pos: Bpos, k: &BkeyI) -> bool {
     }
 
     true
+}
+
+/// Whether topology repair or a node scan updated a node key's range.
+#[inline(always)]
+fn range_updated(k: &BkeyI) -> bool {
+    BkeySC::from(k).arm::<BtreePtrV2>().is_some_and(|p| p.v().range_updated())
 }
 
 /// @k: the key @dst was copied from.
@@ -511,14 +518,56 @@ impl BtreeTrans<'_> {
         let level = level.child().expect("going down from an interior node");
         let lock_type = paths[idx].lock_want_six(level);
         let (b, hold) = self.btree_node_get(paths, idx, &down, level, lock_type, flags)?;
-        self.path_level_init(paths, idx, level, LockedNode::of_hold(b, &hold));
+        let locked = LockedNode::of_hold(b, &hold);
+        let header_ok = (flags.contains(BtreeIterFlags::READ_ERRORS) && b.flags.read_error(Relaxed)) ||
+            btree_check_header(locked, &down);
+        self.path_level_init(paths, idx, level, locked);
 
         let path = &mut paths[idx];
         path.put_level(level, &b.c, hold);
         path.lock_taken(level);
         path.set_level(Some(level));
 
+        if !header_ok {
+            self.node_bad_header(t, paths, idx, level, &down)?;
+        }
+
         self.verify_path_locks(paths, idx);
+        Ok(())
+    }
+
+    /// The node path @idx holds at @level, whose header isn't what @k, the key
+    /// it was reached by, says: given @k's range, as a read of it is, if it was
+    /// cached under a key whose range topology repair or a node scan has since
+    /// changed - else a bad header.
+    #[cold]
+    #[inline(never)]
+    fn node_bad_header(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
+                       k: &BkeyI) -> Result<(), BchError> {
+        let (min, max): (Bpos, Bpos) = {
+            let b = paths[idx].locked_btree_node(level).expect("a level just locked");
+            let data = b.contents().data();
+            let Some(p) = BkeySC::from(k).arm::<BtreePtrV2>()
+                .filter(|_| b.c.btree() == data.btree_id() && b.c.level.get() == data.level())
+                .filter(|_| range_updated(k) || range_updated(b.key())) else {
+                btree_bad_header(self.fs(), b);
+                return Ok(());
+            };
+            (p.v().min_key.into(), k.k.p.into())
+        };
+
+        self.path_upgrade(paths, idx, usize::from(level) + 1, crate::ret_ip!())?;
+        self.node_lock_write(paths, idx, level)?;
+        {
+            let mut b = paths[idx].locked_btree_node_mut(level).expect("a level just write locked");
+            let mut data = b.contents_mut().data_mut();
+            data.min_key = min.into();
+            data.max_key = max.into();
+            drop_keys_outside_node(b.node(), b.contents_mut());
+            b.set_key(k);
+        }
+        self.node_reinit_iter(t, &mut paths.paths_and_updates(), idx, level);
+        self.node_unlock_write(paths, idx, level);
         Ok(())
     }
 

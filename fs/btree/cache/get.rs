@@ -29,7 +29,7 @@ fn btree_node_mem_ptr<'f>(fs: &'f Fs, k: &BkeyI) -> Option<&'f BtreeNode> {
 
 #[cold]
 #[inline(never)]
-fn btree_bad_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
+pub(crate) fn btree_bad_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
     if fs.recovery.runner.pass_done.get() < RecoveryPass::check_allocations {
         return;
     }
@@ -50,18 +50,17 @@ fn btree_bad_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
     fs.topology_error(&mut msg);
 }
 
+/// Whether @b's header is what @k, the key it was reached by, says.
 #[inline(always)]
-fn btree_check_header(fs: &Fs, b: LockedNode<'_, BtreeNode>) {
+pub(crate) fn btree_check_header(b: LockedNode<'_, BtreeNode>, k: &BkeyI) -> bool {
     let contents = b.contents();
     let data = contents.data();
-    let k = BkeySC::from(b.key());
+    let k = BkeySC::from(k);
 
-    if b.c.btree() != data.btree_id() ||
-        b.c.level.get() != data.level() ||
-        data.max_key != k.k.p ||
-        k.arm::<BtreePtrV2>().is_some_and(|p| data.min_key != p.v().min_key) {
-        btree_bad_header(fs, b);
-    }
+    b.c.btree() == data.btree_id() &&
+        b.c.level.get() == data.level() &&
+        data.max_key == k.k.p &&
+        k.arm::<BtreePtrV2>().is_none_or(|p| data.min_key == p.v().min_key)
 }
 
 #[inline(always)]
@@ -221,7 +220,6 @@ impl BtreeTrans<'_> {
 
         ebug_assert!(b.c.btree() == paths[idx].btree_id());
         ebug_assert!(locked.contents().data().level() == level.get());
-        btree_check_header(fs, locked);
 
         if unlikely(!btree_node_mem_ptr(fs, k).is_some_and(|p| core::ptr::eq(p, b))) &&
             likely(!self.journal_replay_not_finished() && k.is::<BtreePtrV2>()) {
@@ -303,7 +301,6 @@ impl BtreeTrans<'_> {
 
         ebug_assert!(b.c.btree() == paths[idx].btree_id());
         ebug_assert!(locked.contents().data().level() == level.get());
-        btree_check_header(self.fs(), locked);
 
         Ok((b, held))
     }
