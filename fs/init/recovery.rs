@@ -39,30 +39,35 @@
  * fallback to journal order. It runs at reclaim priority: its commits wait
  * rather than fail, and its splits start however full the journal is.
  *
- * \textbf{The sorted pass} replays the rest in btree order, and falls back to
- * journal order when either resource runs short - leaving keys for the
- * journal-order pass, without trying them:
+ * \textbf{The sorted pass} replays the rest in btree order, split across a
+ * thread per CPU, each with a range of the keys. A thread stops, leaving the
+ * rest of its range for the journal-order pass, when either resource runs
+ * short:
  *
  * \begin{itemize}
- * \item while the journal's watermark is raised - journal space, the pin fifo
- *   or the write buffer three quarters full, or under half the open buckets
- *   free;
- * \item for the rest of the pass, once memory is short: node allocation has
- *   had to reclaim from the node cache, or has lately been slow - typically
- *   because it's writing dirty nodes to get memory back, or stuck in direct
- *   reclaim. Journal order is much slower, so the sorted pass gives up only
- *   when memory pressure is costing it.
+ * \item the journal's watermark is raised - journal space, the pin fifo or the
+ *   write buffer three quarters full, or under half the open buckets free;
+ * \item memory is short: memory usage is high (available memory under a
+ *   quarter of RAM, with the node cache over a quarter of what's in use), or
+ *   node allocation has lately been slow - typically because it's writing
+ *   dirty nodes to get memory back, or stuck in direct reclaim. Journal order
+ *   is much slower, so the threads stop only when memory pressure is costing
+ *   them.
  * \end{itemize}
  *
  * A commit that would block - on a journal reservation, on starting a split
  * with the journal three quarters full, or on allocating buckets for a split -
- * fails instead, and its key is left too.
+ * fails instead, and its thread stops there too.
  *
- * \textbf{The journal-order pass} releases every entry older than a key before
- * replaying it, so reclaim can write the nodes those entries pinned and free
- * their space. It replays journal keys at reclaim priority, so they can use the
- * reserves, and may wait for space. Keys added by repair earlier in recovery,
- * which do take reservations, come last, once every entry is released.
+ * \textbf{The journal-order pass} replays what the threads left, in journal
+ * order, releasing every entry older than a key before replaying it, so
+ * reclaim can write the nodes those entries pinned and free their space. It
+ * replays journal keys at reclaim priority, so they can use the reserves, and
+ * may wait for space. It runs only until neither the journal nor memory is
+ * short, and two entries past that for a cushion, then hands back to the
+ * threads, which carry on from where each stopped. Every key left then is from
+ * an entry not yet released. Keys added by repair earlier in recovery, which
+ * do take reservations, come last, once every entry is released.
  *
  * \textbf{Splits run on a margin.} A split can't finish until it has journalled
  * the pointers to its new nodes, and until then it holds the journal entries
@@ -115,10 +120,13 @@
  *   & Kept for a write whose \texttt{last\_seq} frees another bucket. \\
  * Available memory under a quarter of RAM, with the node cache over a quarter
  * of memory in use
- *   & Node allocation reclaims from the node cache; the sorted pass leaves
- *     every remaining key. \\
+ *   & Node allocation reclaims from the node cache; the sorted pass's threads
+ *     stop, and the journal-order pass runs until it's no longer so. \\
  * Node allocation's recent median time over 1ms
- *   & The sorted pass leaves every remaining key. \\
+ *   & Likewise. \\
+ * The journal-order pass two entries past the journal and memory both being
+ * fine
+ *   & It hands back to the sorted pass's threads. \\
  * Write buffer a quarter full
  *   & It flushes itself. \\
  * A device under 10\% free (20\% after replay), with fragmented space over
@@ -151,7 +159,8 @@
  * Replay phase and progress
  *   & \texttt{recovery\_status}: \texttt{Progress}, as \texttt{journal replay:
  *     accounting}, \texttt{journal replay: sorted pass} or \texttt{journal
- *     replay: journal-order pass}, with done/total keys. The kernel log has
+ *     replay: journal-order pass}, with done/total keys. The two passes
+ *     alternate, each starting its count over what's left. The kernel log has
  *     the same lines, unless \texttt{bcachefs mount} is drawing the progress
  *     itself. \\
  * Journal watermark
@@ -178,12 +187,12 @@
  *     4096. \\
  * Node cache
  *   & \texttt{internal/btree\_cache}: \texttt{live}, \texttt{dirty} and
- *     \texttt{in flight} (node writes). \texttt{self reclaim} counts since
- *     mount: nonzero, and the sorted pass has stopped trying keys. \\
+ *     \texttt{in flight} (node writes). \texttt{self reclaim} counts, since
+ *     mount, node allocations that took a clean node from the cache because
+ *     memory usage was high. \\
  * Node allocation time
  *   & \texttt{time\_stats/btree\_node\_mem\_alloc}: duration of events,
- *     \texttt{recent} column - over 1ms, and the sorted pass has stopped
- *     trying keys. \\
+ *     \texttt{recent} column - over 1ms, and the sorted pass's threads stop. \\
  * Key cache
  *   & \texttt{internal/btree\_key\_cache}: \texttt{keys} and \texttt{dirty}. \\
  * Splits in flight
@@ -227,7 +236,8 @@ use crate::journal::sb as journal_sb;
 use crate::journal::seq_blacklist::blacklist_entries_gc;
 use crate::locking::{Alone, Guard, HoldsRef};
 use crate::opts::{opts_hooks_pre_set, FsckErrOpt};
-use crate::os::kernel::{cond_resched, sort_nonatomic, unlikely};
+use crate::os::kernel::{cond_resched, num_online_cpus, random_u64, sort_nonatomic, unlikely};
+use crate::os::workqueue::Queue;
 use crate::posix::dev::dev_t;
 use crate::posix::inode::{self, InodeUnpacked};
 use crate::posix::inode_format::BCACHEFS_ROOT_INO;
@@ -239,6 +249,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume};
 use crate::snapshots::snapshot::snapshots_read;
 use crate::snapshots::subvolume::{self, SubvolInum};
 use crate::sb::errors_format::SbErrorIds;
+use crate::util::par::{self, Backend};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Validated;
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf};
@@ -584,6 +595,61 @@ fn journal_sort_seq_cmp(l: &JournalKey, r: &JournalKey) -> Ordering {
 
 const REPLAY_NODE_ALLOC_SLOW_NS: u64 = 1_000_000;
 
+/*
+ * Skip the fastpath if we're low on space in the journal, or short of memory
+ * - memory usage is high, or btree node allocation has lately been slow: the
+ * fastpath holds every journal pin until replay finishes, but memory pressure
+ * needs pins to be released so that journal reclaim can write back and free
+ * btree nodes - with enough devices the journal can be bigger than RAM, and the
+ * btree node cache will eat all of memory before the journal-space watermark
+ * ever trips.
+ */
+fn replay_journal_short(fs: &Fs) -> bool {
+    fs.journal.watermark() != Watermark::stripe
+}
+
+fn replay_memory_short(fs: &Fs) -> bool {
+    fs.system_memory_usage_high() ||
+        fs.time(TimeStat::btree_node_mem_alloc).recent_duration_ns() > REPLAY_NODE_ALLOC_SLOW_NS
+}
+
+/// A sorted-pass thread's keys, by index: those in [next, end) are left.
+struct SortedSlice {
+    next: usize,
+    end:  usize,
+}
+
+fn replay_sorted_slice(fs: &Fs, s: &mut SortedSlice, replay_flags: CommitFlags) {
+    let jk = fs.journal_keys_get().expect("journal replay after recovery was done with the journal keys");
+    let jk = jk.value();
+    let trans = btree_trans!(fs);
+    let keys = jk.keys();
+    let mut checked = 0u32;
+
+    while s.next < s.end {
+        cond_resched();
+
+        let k = &keys[s.next];
+        if !k.is_overwritten() {
+            if replay_journal_short(fs) ||
+               (checked % 64 == 0 && replay_memory_short(fs)) ||
+               (cfg!(CONFIG_BCACHEFS_DEBUG) && random_u64() % 8 == 0) {
+                break;
+            }
+            checked = checked.wrapping_add(1);
+
+            let idx = s.next;
+            let flags = replay_flags | CommitFlags::JOURNAL_RECLAIM |
+                if !k.allocated() { CommitFlags::NO_JOURNAL_RES } else { CommitFlags::empty() };
+            if trans.commit_do(None, flags, |t| journal_replay_key(t, jk, idx)).is_err() {
+                break;
+            }
+            fs.recovery.progress.update_count(fs);
+        }
+        s.next += 1;
+    }
+}
+
 fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     let jk = fs.journal_keys_get().expect("journal replay after recovery was done with the journal keys");
     let jk = jk.value();
@@ -636,83 +702,99 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     fs.flags.set(Flag::accounting_replay_done, true);
 
     /*
-     * First, attempt to replay keys in sorted order. This is more
-     * efficient - better locality of btree access -  but some might fail if
-     * that would cause a journal deadlock.
+     * k->allocated means the key wasn't read in from the journal,
+     * rather it was from early repair code
      */
-    fs.recovery.progress.init_count(Some(c"journal replay: sorted pass"), Units::keys,
-                                    keys.len() as u64);
-
-    let mut keys_sorted = Vec::new();
-    let mut memory_short = false;
-    for (idx, k) in keys.iter().enumerate() {
-        cond_resched();
-        fs.recovery.progress.update_count(fs);
-
-        /*
-         * k->allocated means the key wasn't read in from the journal,
-         * rather it was from early repair code
-         */
-        if k.allocated() {
-            immediate_flush = true;
-        }
-
-        /*
-         * Skip the fastpath if we're low on space in the journal, or
-         * short of memory - btree node allocation has hit the self
-         * reclaim path, or has lately been slow: the fastpath holds every
-         * journal pin until replay finishes, but memory pressure needs pins
-         * to be released so that journal reclaim can write back and free
-         * btree nodes - with enough devices the journal can be bigger than
-         * RAM, and the btree node cache will eat all of memory before the
-         * journal-space watermark ever trips.
-         */
-        memory_short = memory_short ||
-            fs.btree.cache.nr_self_reclaim.load(Relaxed) != 0 ||
-            fs.time(TimeStat::btree_node_mem_alloc).recent_duration_ns() > REPLAY_NODE_ALLOC_SLOW_NS;
-        let replayed = fs.journal.watermark() == Watermark::stripe &&
-            !memory_short &&
-            trans.commit_do(None,
-                            replay_flags | CommitFlags::JOURNAL_RECLAIM |
-                            if !k.allocated() { CommitFlags::NO_JOURNAL_RES } else { CommitFlags::empty() },
-                            |t| journal_replay_key(t, jk, idx)).is_ok();
-        if !replayed {
-            keys_sorted.push(idx)?;
-        }
-    }
+    immediate_flush |= keys.iter().any(|k| k.allocated());
 
     trans.unlock_long();
+
     /*
-     * Now, replay any remaining keys in the order in which they appear in
-     * the journal, unpinning those journal entries as we go:
+     * Replay keys in sorted order using multiple threads - better locality
+     * of btree access. When the journal or memory runs short, replay just
+     * enough in journal order to relieve it - unpinning old journal entries -
+     * then go back to the threads.
      */
-    sort_nonatomic(&mut keys_sorted, |&l, &r| journal_sort_seq_cmp(&keys[l], &keys[r]));
-
-    fs.recovery.progress.init_count(Some(c"journal replay: journal-order pass"), Units::keys,
-                                    keys_sorted.len() as u64);
-
-    for &idx in keys_sorted.iter() {
-        cond_resched();
-        fs.recovery.progress.update_count(fs);
-
-        let k = &keys[idx];
-
-        fs.journal.replay_pins_put(jk.key_seq(k).unwrap_or(fs.journal.lock.replay_journal_seq_end.get()));
-
-        let mut flags = CommitOpts::new().flags(replay_flags);
-        if !k.allocated() {
-            flags = flags.flags(CommitFlags::NO_JOURNAL_RES).watermark(Watermark::reclaim);
-        }
-        if let Err(e) = trans.commit_do(None, flags, |t| journal_replay_key(t, jk, idx)) {
-            return fs.log().err_msg(Err(e), message!(
-                "while replaying key at btree={} level={}:", k.btree_id(), k.level()));
-        }
-
-        assert!(k.btree_id() == Btree::accounting || k.is_overwritten(),
-                "journal key {idx} replayed, but not overwritten");
+    let nr_threads = (num_online_cpus() as usize).clamp(1, keys.len().max(1));
+    let per_thread = keys.len().div_ceil(nr_threads);
+    let mut slices = Vec::new();
+    for i in 0..nr_threads {
+        slices.push(SortedSlice { next: i * per_thread, end: ((i + 1) * per_thread).min(keys.len()) })?;
     }
 
-    trans.unlock_long();
+    loop {
+        let left = slices.iter()
+            .map(|s| (s.next..s.end).filter(|&i| !keys[i].is_overwritten()).count())
+            .sum::<usize>();
+        fs.recovery.progress.init_count(Some(c"journal replay: sorted pass"), Units::keys, left as u64);
+
+        par::scope::<BchError, _>(Backend::Workqueue(Queue::system_dfl()), fs.tasks(), |sc| {
+            for s in slices.iter_mut() {
+                sc.spawn(format_args!("journal replay"), move || {
+                    replay_sorted_slice(fs, s, replay_flags);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+
+        let mut keys_sorted = Vec::new();
+        for s in slices.iter() {
+            for idx in s.next..s.end {
+                if !keys[idx].is_overwritten() {
+                    keys_sorted.push(idx)?;
+                }
+            }
+        }
+        if keys_sorted.is_empty() {
+            break;
+        }
+
+        /*
+         * Now, replay remaining keys in the order in which they appear in
+         * the journal, unpinning those journal entries as we go - until
+         * neither the journal nor memory is short, and two entries past that
+         * for a cushion:
+         */
+        sort_nonatomic(&mut keys_sorted, |&l, &r| journal_sort_seq_cmp(&keys[l], &keys[r]));
+
+        fs.recovery.progress.init_count(Some(c"journal replay: journal-order pass"), Units::keys,
+                                        keys_sorted.len() as u64);
+
+        let mut relieved_at = None;
+        for &idx in keys_sorted.iter() {
+            cond_resched();
+            fs.recovery.progress.update_count(fs);
+
+            let k = &keys[idx];
+
+            fs.journal.replay_pins_put(jk.key_seq(k).unwrap_or(fs.journal.lock.replay_journal_seq_end.get()));
+
+            let mut flags = CommitOpts::new().flags(replay_flags);
+            if !k.allocated() {
+                flags = flags.flags(CommitFlags::NO_JOURNAL_RES).watermark(Watermark::reclaim);
+            }
+            if let Err(e) = trans.commit_do(None, flags, |t| journal_replay_key(t, jk, idx)) {
+                return fs.log().err_msg(Err(e), message!(
+                    "while replaying key at btree={} level={}:", k.btree_id(), k.level()));
+            }
+
+            /* accounting keys are deltas: the threads mustn't replay one again */
+            if k.btree_id() == Btree::accounting {
+                jk.mark_overwritten(idx);
+            }
+            assert!(k.is_overwritten(), "journal key {idx} replayed, but not overwritten");
+
+            if !replay_journal_short(fs) && !replay_memory_short(fs) {
+                let seq = fs.journal.replay_journal_seq.get();
+                if seq >= *relieved_at.get_or_insert(seq) + 2 {
+                    break;
+                }
+            }
+        }
+
+        trans.unlock_long();
+    }
 
     if !fs.opts.retain_recovery_info.get() &&
        fs.recovery.runner.pass_done.get() >= Pass::journal_replay {

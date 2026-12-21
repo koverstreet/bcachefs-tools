@@ -61,7 +61,7 @@ impl Fs {
         Some(OwnedNode::take(self, &mut lists, b, held))
     }
 
-    fn system_memory_usage_high(&self) -> bool {
+    pub(crate) fn system_memory_usage_high(&self) -> bool {
         let avail = mem_available_bytes();
         let total = totalram_bytes();
         if avail >= total >> 2 {
