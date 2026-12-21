@@ -552,13 +552,35 @@ pub fn rename_trans(
     }
 
     if !same_dir {
-        if reinherit_attrs(src_inode_u, dst_dir_u!()) && src_inode_u.is_dir() {
+        let tmpdir_before = src_inode_u.tmpdir();
+        let reinherited = reinherit_attrs(src_inode_u, dst_dir_u!());
+        let tmpdir_after = src_inode_u.tmpdir();
+
+        if reinherited && src_inode_u.is_dir() {
             return t.fs().throw(Errcode::EXDEV_rename_reinherit_src);
         }
 
-        if mode == BCH_RENAME_EXCHANGE &&
-           reinherit_attrs(dst_inode_u, src_dir_u) && dst_inode_u.is_dir() {
-            return t.fs().throw(Errcode::EXDEV_rename_reinherit_dst);
+        if mode == BCH_RENAME_EXCHANGE {
+            let dst_tmpdir_before = dst_inode_u.tmpdir();
+            let dst_reinherited = reinherit_attrs(dst_inode_u, src_dir_u);
+
+            if dst_reinherited && dst_inode_u.is_dir() {
+                return t.fs().throw(Errcode::EXDEV_rename_reinherit_dst);
+            }
+
+            // Don't allow tmpdirs to do this with another directory that's not
+            // a tmpdir because the files aren't made durable
+            if dst_tmpdir_before && !dst_inode_u.tmpdir() {
+                return Err(Errno::EXDEV.into());
+            }
+        }
+
+        // Don't allow renaming from a tmpdir to a non-tmpdir because users
+        // will expect the file outside the tmpdir to be durable. tmpdirs don't
+        // make files durable so that guarantee outside the tmpdir won't be
+        // there.
+        if tmpdir_before && !tmpdir_after {
+            return Err(Errno::EXDEV.into());
         }
 
         // Reinherited options have to reach existing data too

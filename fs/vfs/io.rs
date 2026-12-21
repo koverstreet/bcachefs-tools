@@ -92,6 +92,10 @@ pub(super) fn fsync(inode: &InodeInfo, file: &File, start: c::loff_t, end: c::lo
     let start_time = Instant::<Monotonic>::now();
     let mut flushed_seq = 0;
 
+    if inode.inode().tmpdir() {
+        return Ok(());
+    }
+
     let ret = (|| -> Result<(), BchError> {
         file.write_and_wait_range(start as u64, end as u64)?;
         inode.vfs().sync_metadata()?;
