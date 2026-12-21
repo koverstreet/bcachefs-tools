@@ -49,7 +49,7 @@ use crate::opts::{InodeIoOpts, InodeOpts};
 use crate::posix::logged_ops_format::LoggedOpsInum;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_ISGID};
-use crate::snapshots::{subvolume::SubvolInum, subvolume};
+use crate::snapshots::{format::SubvolumeState, subvolume, subvolume::SubvolInum};
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::{Fs, FsFlag};
 use crate::posix::dirent::{self, DirentTarget};
@@ -68,6 +68,8 @@ use crate::btree::iter::{
 use crate::btree::trans::TransGuard;
 use crate::init::error::{id, BkeyValidate};
 use crate::posix::inode_opts::InodeOpt;
+use crate::util::refcount::TryRefcount;
+use crate::util::alloc::Vec;
 use core::ops::ControlFlow;
 use core::ffi::CStr;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable, TypeInfo};
@@ -1490,6 +1492,161 @@ pub fn rm(fs: &Fs, inum: SubvolInum) -> Result<(), BchError> {
 
     delete_ancestor_snapshot_inodes(&trans, spos(0, inum.inum, snapshot))
 }
+
+/// Breadth-first search. Closure returns a list of child nodes to append to
+/// the queue.
+fn bfs<T: Copy>(roots: impl IntoIterator<Item = T>,
+                mut children: impl FnMut(T) -> Result<Vec<T>, BchError>)
+    -> Result<Vec<T>, BchError>
+{
+    let mut queue = Vec::try_from_iter(roots)?;
+    let mut next = 0;
+    while let Some(&node) = queue.get(next) {
+        next += 1;
+        queue.extend(children(node)?)?;
+    }
+    Ok(queue)
+}
+
+fn collect_tmpdir_roots(trans: &BtreeTrans<'_>) -> Result<Vec<u64>, BchError> {
+    struct Tmpdir {
+        inum:   u64,
+        // None represents a subvolume root.
+        parent: Option<u64>,
+    }
+
+    let fs = trans.fs();
+    let mut tmpdirs: Vec<Tmpdir> = Vec::new();
+
+    // An inode number is the same across all snapshots, so if we come across a tmpdir once,
+    // we can record it and skip its occurences in other snapshots
+    let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
+                                  BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
+    iter.for_each(trans, |_, _, key| {
+        let Some(inode_key) = key.arm::<Inodes>() else { return Ok(()) };
+
+        let inode_number = inode_key.k.p.offset;
+
+        // Already recorded this tmpdir from an earlier snapshot.
+        if !inode_key.mode().is_dir() ||
+           tmpdirs.last().is_some_and(|t| t.inum == inode_number) {
+            return Ok(());
+        }
+
+        let inode = unpack(fs, inode_key);
+        if inode.tmpdir() {
+            tmpdirs.push(Tmpdir {
+                inum:   inode_number,
+                parent: (inode.bi_dir != 0 && !inode.is_subvolume_root())
+                        .then_some(inode.bi_dir),
+            })?;
+        }
+        Ok(())
+    })?;
+
+    let mut roots = Vec::new();
+    for tmpdir in tmpdirs.iter() {
+        let parent_is_tmpdir = tmpdir.parent.is_some_and(|parent|
+            tmpdirs.binary_search_by_key(&parent, |tmpdir| tmpdir.inum).is_ok());
+        if !parent_is_tmpdir {
+            roots.push(tmpdir.inum)?;
+        }
+    }
+    Ok(roots)
+}
+
+#[derive(Clone, Copy)]
+struct LiveSubvol {
+    id:       u32,
+    snapshot: u32,
+    ro:       bool,
+}
+
+/// Returns live subvolumes, bottom-up (children first, and then parents).
+/// We need to do a bottom-up traversal because we can't do a recursive subvolume
+/// delete yet. We need to go through every subvolume to see if they have any tmpdirs in
+/// them that need to be deleted because collect_tmpdir_roots() gives us the list of
+/// tmpdirs we need to delete but not in the subvolumes they exist in.
+fn live_subvols_children_first(trans: &BtreeTrans<'_>) -> Result<Vec<LiveSubvol>, BchError> {
+    let mut live_subvols: Vec<LiveSubvol> = Vec::new();
+
+    let mut iter = BtreeIter::new(trans, Btree::subvolumes, POS_MIN, BtreeIterFlags::PREFETCH);
+    iter.for_each(trans, |_, _, k| {
+        let Some(s) = subvolume::val(k) else { return Ok(()) };
+
+        if s.state_compat() == SubvolumeState::live {
+            live_subvols.push(LiveSubvol {
+                id:       k.k.p.offset as u32,
+                snapshot: s.snapshot(),
+                ro:       s.ro(),
+            })?;
+        }
+        Ok(())
+    })?;
+
+    let mut children: Vec<(u32, LiveSubvol)> = Vec::new();
+    let mut has_parent: Vec<bool> = Vec::try_from_iter(live_subvols.iter().map(|_| false))?;
+
+    let mut iter = BtreeIter::new(trans, Btree::subvolume_children, POS_MIN,
+                                  BtreeIterFlags::PREFETCH);
+    iter.for_each(trans, |_, _, k| {
+        let (parent, child) = (k.k.p.inode as u32, k.k.p.offset as u32);
+
+        let Ok(child_idx) = live_subvols.binary_search_by_key(&child, |subvol| subvol.id) else {
+            return Ok(());    // not live here
+        };
+
+        if parent != child && !has_parent[child_idx] &&
+           live_subvols.binary_search_by_key(&parent, |subvol| subvol.id).is_ok() {
+            has_parent[child_idx] = true;
+            children.push((parent, live_subvols[child_idx]))?;
+        }
+        Ok(())
+    })?;
+
+    let live_subvol_roots: Vec<LiveSubvol> =
+        Vec::try_from_iter(live_subvols.iter().zip(&has_parent)
+            .filter_map(|(subvol, &has_parent)| (!has_parent).then_some(*subvol)))?;
+
+    let mut post_order_subvols = bfs(live_subvol_roots, |subvol| {
+        let start = children.partition_point(|&(parent, _)| parent < subvol.id);
+        Ok(Vec::try_from_iter(children[start..].iter()
+            .take_while(|&&(parent, _)| parent == subvol.id)
+            .map(|&(_, child)| child))?)
+    })?;
+    post_order_subvols.reverse();
+
+    Ok(post_order_subvols)
+}
+
+/// Entry point for unlinking tmpdirs. This function unlinks them
+/// and leaves it to a later pass to clean up the remaining inodes.
+/// Anything inside a tmpdir is wiped.
+fn unlink_tmpdirs(fs: &Fs) -> Result<(), BchError> {
+    // No need to run this pass if the feature isn't turned on
+    if !fs.feature(SbFeature::tmpdir) {
+        return Ok(());
+    }
+
+    // Don't unlink tmpdirs on read-only mounts
+    let Some(_write) = fs.writes.tryget_live() else { return Ok(()) };
+
+    let trans = crate::btree_trans!(fs);
+    // Earlier passes may have queued inode or dirent updates this pass reads.
+    trans.write_buffer_flush_sync()?;
+
+    let tmpdir_inode_numbers = collect_tmpdir_roots(&trans)?;
+
+    if tmpdir_inode_numbers.is_empty() {
+        return Ok(());
+    }
+
+    let _ = live_subvols_children_first(&trans)?;
+
+    Ok(())
+}
+
+crate::recovery_pass!(unlink_tmpdirs => unlink_tmpdirs);
 
 /// Delete inode @inum in @snapshot and its contents there - each content
 /// btree's in its own loop - then the inode, and its damage record. If
