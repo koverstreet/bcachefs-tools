@@ -1539,8 +1539,8 @@ fn collect_dirs_in_tmpdir(
     })
 }
 
-/// Unlink every entry in a tmpdir. Its subdirectories are already empty from the
-/// reverse BFS in unlink_tmpdir_in_subvol().
+/// Unlink every entry in a tmpdir. Its subdirectories are already empty from
+/// the reverse BFS in unlink_tmpdir_in_subvol(). Removes subvolumes as well.
 fn unlink_tmpdir_contents(
     t:        &TransAttempt<'_>,
     dir:      SubvolInum,
@@ -1561,28 +1561,25 @@ fn unlink_tmpdir_contents(
             continue;
         };
 
-        // Don't unlink subvolume dirents for now
-        if d.d_type() == DType::subvol {
-            dirent_iter.advance();
-            continue;
-        }
-
         let Some(child_inum) = dirent::read_target(t, dir, d)? else {
             dirent_iter.advance();
             continue;
         };
+        let deleting_subvol = d.d_type() == DType::subvol;
+
+        let child_snapshot = if deleting_subvol {
+            subvolume::lookup_live(t, child_inum.subvol)?.snapshot()
+        } else {
+            snapshot
+        };
 
         let mut inode_iter = BtreeIter::uninit(t.trans());
-        let mut child_inode = peek_snapshot(t, &mut inode_iter, child_inum, snapshot,
+        let mut child_inode = peek_snapshot(t, &mut inode_iter, child_inum, child_snapshot,
                                             BtreeIterFlags::INTENT, None)?;
 
-        match namei::__unlink_trans(t, &mut dir_iter, &mut dir_inode, &dir_hash,
-                                    &mut dirent_iter, child_inum, &mut inode_iter,
-                                    &mut child_inode, false, snapshot) {
-            // Leave non-empty subvolumes alone for now.
-            Err(e) if e.matches(Errcode::ENOTEMPTY_dir_not_empty) => {}
-            r => r?,
-        }
+        namei::__unlink_trans(t, &mut dir_iter, &mut dir_inode, &dir_hash,
+                              &mut dirent_iter, child_inum, &mut inode_iter,
+                              &mut child_inode, deleting_subvol, snapshot)?;
 
         t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
         dirent_iter.advance();
