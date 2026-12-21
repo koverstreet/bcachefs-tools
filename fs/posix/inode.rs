@@ -69,6 +69,7 @@ use crate::btree::trans::TransGuard;
 use crate::init::error::{id, BkeyValidate};
 use crate::posix::inode_opts::InodeOpt;
 use crate::util::refcount::TryRefcount;
+use crate::posix::str_hash;
 use crate::util::alloc::Vec;
 use core::ops::ControlFlow;
 use core::ffi::CStr;
@@ -1373,7 +1374,10 @@ fn may_delete_deleted_inode(
     }
 
     if from_deleted_inodes {
+        // Don't warn about deleted inodes from tmpdirs; those are supposed
+        // to get deleted every mount.
         if fs.flags.get(FsFlag::clean_recovery) &&
+           !inode.tmpdir() &&
            !fsck_err!(t, deleted_inode_but_clean,
                       "filesystem marked as clean but have deleted inode {}:{}",
                       p.offset, p.snapshot())? {
@@ -1506,6 +1510,121 @@ fn bfs<T: Copy>(roots: impl IntoIterator<Item = T>,
         queue.extend(children(node)?)?;
     }
     Ok(queue)
+}
+
+/// Collect every directory in a tmpdir subtree, breadth-first. Each directory
+/// is listed in its own transaction.
+fn collect_dirs_in_tmpdir(
+    trans:     &BtreeTrans<'_>,
+    snapshot:  u32,
+    root_inum: u64,
+) -> Result<Vec<u64>, BchError> {
+    bfs([root_inum], |inum| {
+        trans.lockrestart_do(|t| {
+            let mut dirs = Vec::new();
+            let mut iter = BtreeIter::new(t, Btree::dirents, spos(inum, 0, snapshot),
+                                          BtreeIterFlags::PREFETCH);
+
+            iter.for_each_max_norestart(t, pos(inum, u64::MAX), |_, k| {
+                if let Some(inum) = dirent::Dirent::new(k)
+                    .filter(|d| d.d_type() == DType::dir)
+                    .map(|d| d.v().d_inum())
+                {
+                    dirs.push(inum)?;
+                }
+                Ok(())
+            })?;
+            Ok(dirs)
+        })
+    })
+}
+
+/// Unlink every entry in a tmpdir. Its subdirectories are already empty from the
+/// reverse BFS in unlink_tmpdir_in_subvol().
+fn unlink_tmpdir_contents(
+    t:        &TransAttempt<'_>,
+    dir:      SubvolInum,
+    snapshot: u32,
+) -> Result<(), BchError> {
+    let mut dir_iter = BtreeIter::uninit(t.trans());
+    let mut dir_inode = peek_snapshot(t, &mut dir_iter, dir, snapshot,
+                                      BtreeIterFlags::INTENT, None)?;
+    let dir_hash = str_hash::hash_info_init(t.fs(), &dir_inode)?;
+
+    let mut dirent_iter = BtreeIter::new(t, Btree::dirents, spos(dir.inum, 0, snapshot),
+                                         BtreeIterFlags::PREFETCH | BtreeIterFlags::INTENT);
+
+    while let Some(k) = dirent_iter.peek_max(t, pos(dir.inum, u64::MAX))? {
+        passes::cancelled(t.fs())?;
+        let Some(d) = dirent::Dirent::new(k) else {
+            dirent_iter.advance();
+            continue;
+        };
+
+        // Don't unlink subvolume dirents for now
+        if d.d_type() == DType::subvol {
+            dirent_iter.advance();
+            continue;
+        }
+
+        let Some(child_inum) = dirent::read_target(t, dir, d)? else {
+            dirent_iter.advance();
+            continue;
+        };
+
+        let mut inode_iter = BtreeIter::uninit(t.trans());
+        let mut child_inode = peek_snapshot(t, &mut inode_iter, child_inum, snapshot,
+                                            BtreeIterFlags::INTENT, None)?;
+
+        match namei::__unlink_trans(t, &mut dir_iter, &mut dir_inode, &dir_hash,
+                                    &mut dirent_iter, child_inum, &mut inode_iter,
+                                    &mut child_inode, false, snapshot) {
+            // Leave non-empty subvolumes alone for now.
+            Err(e) if e.matches(Errcode::ENOTEMPTY_dir_not_empty) => {}
+            r => r?,
+        }
+
+        t.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
+        dirent_iter.advance();
+    }
+
+    Ok(())
+}
+
+/// Unlink the tmpdir at @tmpdir_inum in this subvolume. The tmpdir option is
+/// stored per snapshot version, and the ones that have it set are unlinked
+/// here.
+fn unlink_tmpdir_in_subvol(
+    trans:       &BtreeTrans<'_>,
+    subvol:      u32,
+    snapshot:    u32,
+    tmpdir_inum: u64,
+) -> Result<(), BchError> {
+    let inum = SubvolInum { subvol, inum: tmpdir_inum };
+
+    let Some(root) = trans.lockrestart_do(|t| {
+        find_by_inum_in_snapshot(t, inum, snapshot, None).found()
+    })? else {
+        return Ok(());    // not visible in this subvolume
+    };
+
+    if !root.is_dir() || !root.tmpdir() {
+        return Ok(());    // Not a tmpdir in this subvolume's snapshot.
+    }
+
+    let dirs = collect_dirs_in_tmpdir(trans, snapshot, tmpdir_inum)?;
+
+    // Reverse BFS order: __unlink_trans() requires directories to be empty before
+    // they can be unlinked. With a reverse BFS, we can start at the leaves and delete
+    // as we go backwards/upwards.
+    for &dir_inum in dirs.iter().rev() {
+        passes::cancelled(trans.fs())?;
+        trans.commit_do(None, CommitFlags::NO_ENOSPC, |t| {
+            unlink_tmpdir_contents(t, SubvolInum { subvol, inum: dir_inum }, snapshot)
+        })?;
+    }
+
+    Ok(())
 }
 
 fn collect_tmpdir_roots(trans: &BtreeTrans<'_>) -> Result<Vec<u64>, BchError> {
@@ -1641,7 +1760,16 @@ fn unlink_tmpdirs(fs: &Fs) -> Result<(), BchError> {
         return Ok(());
     }
 
-    let _ = live_subvols_children_first(&trans)?;
+    for subvol in live_subvols_children_first(&trans)? {
+        if subvol.ro {
+            continue;
+        }
+
+        passes::cancelled(fs)?;
+        for &inode_number in tmpdir_inode_numbers.iter() {
+            unlink_tmpdir_in_subvol(&trans, subvol.id, subvol.snapshot, inode_number)?;
+        }
+    }
 
     Ok(())
 }
