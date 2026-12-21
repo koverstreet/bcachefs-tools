@@ -13,7 +13,9 @@
 //! Syscalls a kthread would block in go through the ring too: ring_poll(),
 //! ring_accept(), ring_recv() and ring_send() each submit one op, whose
 //! completion wakes the kthread. The syscall itself would block the executor,
-//! and every kthread on it.
+//! and every kthread on it. A kthread told to stop (kthread_stop()) cancels
+//! its op and waits for the cancelled completion, since the op points at its
+//! stack; the op returns ECANCELED, unless it completed first.
 //!
 //! An entry's user_data is a RingIo, embedded in whatever the IO is for, which
 //! says what its completion calls. That runs outside the ring's borrow, since
@@ -23,8 +25,8 @@
 //! then. Without that feature, or without IORING_OP_FUTEX_WAIT (Linux 6.7),
 //! there are no rings, and the caller does its IO synchronously.
 
-use super::{current, schedule, set_current_state, set_current_state_running, Thread, wake_up_process,
-            TASK_UNINTERRUPTIBLE};
+use super::{current, kthread_should_stop, schedule, set_current_state, set_current_state_running, Thread,
+            wake_up_process, TASK_UNINTERRUPTIBLE};
 use crate::time::{Coarse, Instant};
 use core::cell::{Cell, RefCell};
 use core::ptr::{null_mut, NonNull};
@@ -178,8 +180,10 @@ unsafe fn ring_op(op: squeue::Entry) -> Result<u32, Errno> {
     }
 
     let w = OpWait { io: RingIo::new(op_done), task: current(), res: Cell::new(None) };
-    unsafe { ring_submit(&[op.user_data((&raw const w.io).addr() as u64)]) };
+    let io = (&raw const w.io).addr() as u64;
+    unsafe { ring_submit(&[op.user_data(io)]) };
 
+    let mut cancelled = false;
     loop {
         set_current_state(TASK_UNINTERRUPTIBLE);
         if let Some(res) = w.res.get() {
@@ -188,6 +192,12 @@ unsafe fn ring_op(op: squeue::Entry) -> Result<u32, Errno> {
                 ..0 => Err(Errno::from_raw_os_error(-res)),
                 _   => Ok(res as u32),
             };
+        }
+        if !cancelled && kthread_should_stop() {
+            set_current_state_running();
+            unsafe { ring_submit(&[opcode::AsyncCancel::new(io).build()]) };
+            cancelled = true;
+            continue;
         }
         schedule();
     }
