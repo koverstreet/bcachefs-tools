@@ -411,18 +411,22 @@ impl Discard {
     /// Issue it, to be put to its worker's Discards by @done.
     fn submit(self, fs: &Fs, done: GatherRef<'_, Vec<Discard>, waiter::Sync>) {
         let ca = &self.ca;
-        let sector = ca.bucket_to_sector(u64_to_bucket(self.dev_bucket).offset);
-        let size = u32::from(ca.mi.bucket_size()) << 9;
+        let bucket = u64_to_bucket(self.dev_bucket).offset;
+        let sector = ca.bucket_to_sector(bucket);
+        let reset = ca.zone_is_seq(bucket);
+        let op = if reset { c::req_op_REQ_OP_ZONE_RESET } else { c::req_op_REQ_OP_DISCARD };
         // noio: what this waits on mustn't be our own IO
         let _noio = MemallocFlags::noio();
         let mut bio = fs.discards.bioset
-            .alloc::<BchError, _>(0, c::req_op_REQ_OP_DISCARD, |b| pin_init!(DiscardBio {
+            .alloc::<BchError, _>(0, op, |b| pin_init!(DiscardBio {
                 discard: None,
                 bio      <- b.init::<BchError, _>(),
             }? BchError))
             .expect("a discard bio: the mempool waits rather than fail");
 
-        bio.bio_mut().set_size(size);
+        if !reset {
+            bio.bio_mut().set_size(u32::from(ca.mi.bucket_size()) << 9);
+        }
         bio.submit_gathered(self, sector, done);
     }
 }
@@ -500,9 +504,9 @@ impl<'a> Worker<'a> {
             return Ok(());
         };
 
-        if !discard_opt_enabled(fs, &ca) ||
-           blkdev::max_discard_sectors(ca.bdev()) == 0 ||
-           fs.opts.nochanges.get() {
+        let seq = ca.zone_is_seq(bucket.offset);
+        if fs.opts.nochanges.get() || seq && !cfg!(kernel) ||
+           !seq && (!discard_opt_enabled(fs, &ca) || blkdev::max_discard_sectors(ca.bdev()) == 0) {
             return self.mark_free_key(t, &iter, a);
         }
 
