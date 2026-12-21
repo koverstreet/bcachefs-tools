@@ -163,7 +163,8 @@ pub fn derive_type_info(input: proc_macro::TokenStream) -> proc_macro::TokenStre
 
 /// `#[derive(Init)]`: `T::init()`, an initializer that zeroes every field but
 /// those with `#[init(EXPR)]` - see init.rs.
-#[proc_macro_derive(Init, attributes(init, init_args, init_for, init_locked, placed_args, placed_at, field, borrows))]
+#[proc_macro_derive(Init, attributes(init, init_args, init_for, init_locked, placed_args, placed_at, field, borrows,
+                                     type_name_of))]
 pub fn derive_init(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_syn("#[derive(Init)]", || init::derive(syn::parse(input)?))
 }

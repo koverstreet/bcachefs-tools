@@ -35,7 +35,7 @@ fn raw_work(func: WorkFn, (): WorkClass) -> impl ::pin_init::PinInit<RawWork> {
 /// #[derive(Init)] makes f - a braced struct, a type only, beside the fn f -
 /// and this. At is that field's, and only its initializer makes a work of
 /// Self.
-pub trait WorkFunc: Sized + 'static {
+pub trait WorkFunc: Sized {
     #[doc(hidden)]
     type At: Place<Base: Enclosing<Visible = <Self::At as Place>::Base>>;
 

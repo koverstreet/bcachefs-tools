@@ -63,8 +63,9 @@
 //! a delay, its timer with a lockdep class too - is made here too, with all
 //! it needs, as the field is the
 //! one place it's declared: f as a type, a braced struct beside the fn f in
-//! scope here, and its WorkFunc - the field's At, and run(), the call to f;
-//! and the field's initializer, ReffedWork::new() given the At, with a
+//! scope here - over a generic parent's parameters, f<T> - and its
+//! WorkFunc - the field's At, and run(), the call to f; and the field's
+//! initializer, ReffedWork::new() given the At, with a
 //! lockdep class of its own - a static in this generated code, one per
 //! field, as a static in ReffedWork's generic code wouldn't be.
 //!
@@ -178,7 +179,7 @@ pub(crate) fn derive(input: DeriveInput) -> syn::Result<TokenStream> {
                 return Err(Error::new_spanned(name, format!("{parent}.{name}: a CancelledWork is its parent's \
                                                              first field, dropped before what its run uses")));
             }
-            field_impls.push(work_func(&cfg, &inst_ty, name, func));
+            field_impls.push(work_func(&cfg, &input.vis, &input.generics, &inst_ty, name, func));
             let w = work_init(&parent, name, kind, &err)?;
             inits.push(quote!(#name <- #w,));
             continue;
@@ -411,7 +412,7 @@ fn is_journal_pin(ty: &Type) -> bool {
 
 /// The work type and f, if field type @ty is a ReffedWork<f, R>, a
 /// CancelledWork<f> or a DelayedWork<f, R>: f a bare name, the fn in scope here that it runs - its
-/// type is made here, beside it.
+/// type is made here, beside it - or f<T>, in a generic parent.
 fn reffed_work_fn<'a>(parent: &str, name: &Ident, ty: &'a Type) -> syn::Result<Option<(&'a Ident, &'a Ident)>> {
     let Type::Path(p) = ty else { return Ok(None) };
     let Some(last) = p.path.segments.last()
@@ -420,25 +421,32 @@ fn reffed_work_fn<'a>(parent: &str, name: &Ident, ty: &'a Type) -> syn::Result<O
     };
     let PathArguments::AngleBracketed(args) = &last.arguments else { return Ok(None) };
     match args.args.first() {
-        Some(GenericArgument::Type(Type::Path(f))) if f.qself.is_none() && f.path.get_ident().is_some() =>
-            Ok(f.path.get_ident().map(|f| (&last.ident, f))),
+        Some(GenericArgument::Type(Type::Path(f)))
+            if f.qself.is_none() && f.path.leading_colon.is_none() && f.path.segments.len() == 1 =>
+            Ok(Some((&last.ident, &f.path.segments[0].ident))),
         f => Err(Error::new_spanned(f, format!("{parent}.{name}: a {}'s function is named bare, as the fn in \
                                                 scope here - its type is made beside it: `use` it", last.ident))),
     }
 }
 
-/// Field @name's work function f, as a type: f's struct, and its WorkFunc -
-/// the field's At, and the call.
-fn work_func(cfg: &TokenStream, inst_ty: &TokenStream, name: &Ident, f: &Ident) -> TokenStream {
+/// Field @name's work function f, as a type: f's struct, as visible as the
+/// parent its At names, and its WorkFunc - the field's At, and the call.
+fn work_func(cfg: &TokenStream, vis: &syn::Visibility, generics: &syn::Generics, inst_ty: &TokenStream,
+             name: &Ident, f: &Ident) -> TokenStream
+{
     let n = name.to_string();
+    let types: Vec<_> = generics.type_params().map(|p| &p.ident).collect();
+    let (impl_g, _, where_c) = generics.split_for_impl();
     quote! {
         #cfg
         #[doc(hidden)]
         #[allow(non_camel_case_types)]
-        pub struct #f {}
+        #vis struct #f<#(#types),*> {
+            _p: ::core::marker::PhantomData<fn() -> (#(#types,)*)>,
+        }
         #cfg
         #[automatically_derived]
-        impl crate::os::workqueue::WorkFunc for #f {
+        impl #impl_g crate::os::workqueue::WorkFunc for #f<#(#types),*> #where_c {
             type At = crate::util::place::At<#inst_ty, { crate::util::place::name(#n) }>;
             fn run(p: &#inst_ty) {
                 #f(p)
