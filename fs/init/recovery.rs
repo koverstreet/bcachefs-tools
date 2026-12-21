@@ -47,8 +47,11 @@
  * \item while the journal's watermark is raised - journal space, the pin fifo
  *   or the write buffer three quarters full, or under half the open buckets
  *   free;
- * \item for the rest of the pass, once the node cache has had to reclaim from
- *   itself under memory pressure.
+ * \item for the rest of the pass, once memory is short: node allocation has
+ *   had to reclaim from the node cache, or has lately been slow - typically
+ *   because it's writing dirty nodes to get memory back, or stuck in direct
+ *   reclaim. Journal order is much slower, so the sorted pass gives up only
+ *   when memory pressure is costing it.
  * \end{itemize}
  *
  * A commit that would block - on a journal reservation, on starting a split
@@ -114,6 +117,8 @@
  * of memory in use
  *   & Node allocation reclaims from the node cache; the sorted pass leaves
  *     every remaining key. \\
+ * Node allocation's recent median time over 1ms
+ *   & The sorted pass leaves every remaining key. \\
  * Write buffer a quarter full
  *   & It flushes itself. \\
  * A device under 10\% free (20\% after replay), with fragmented space over
@@ -175,6 +180,10 @@
  *   & \texttt{internal/btree\_cache}: \texttt{live}, \texttt{dirty} and
  *     \texttt{in flight} (node writes). \texttt{self reclaim} counts since
  *     mount: nonzero, and the sorted pass has stopped trying keys. \\
+ * Node allocation time
+ *   & \texttt{time\_stats/btree\_node\_mem\_alloc}: duration of events,
+ *     \texttt{recent} column - over 1ms, and the sorted pass has stopped
+ *     trying keys. \\
  * Key cache
  *   & \texttt{internal/btree\_key\_cache}: \texttt{keys} and \texttt{dirty}. \\
  * Splits in flight
@@ -230,6 +239,7 @@ use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Subvolume};
 use crate::snapshots::snapshot::snapshots_read;
 use crate::snapshots::subvolume::{self, SubvolInum};
 use crate::sb::errors_format::SbErrorIds;
+use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Validated;
 use crate::util::{alloc::Vec, os_str::{OsStr, OsStrExt}, Printbuf};
 use crate::{btree_trans, fs_fatal_error, fsck_err_on, message, mustfix_fsck_err,
@@ -572,6 +582,8 @@ fn journal_sort_seq_cmp(l: &JournalKey, r: &JournalKey) -> Ordering {
     }
 }
 
+const REPLAY_NODE_ALLOC_SLOW_NS: u64 = 1_000_000;
+
 fn journal_replay(fs: &Fs) -> Result<(), BchError> {
     let jk = fs.journal_keys_get().expect("journal replay after recovery was done with the journal keys");
     let jk = jk.value();
@@ -632,6 +644,7 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
                                     keys.len() as u64);
 
     let mut keys_sorted = Vec::new();
+    let mut memory_short = false;
     for (idx, k) in keys.iter().enumerate() {
         cond_resched();
         fs.recovery.progress.update_count(fs);
@@ -646,17 +659,19 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
 
         /*
          * Skip the fastpath if we're low on space in the journal, or
-         * if btree node allocation has hit the memory-pressure self
-         * reclaim path: the fastpath holds every journal pin until
-         * replay finishes, but self reclaim needs pins to be released
-         * so that journal reclaim can write back and free btree nodes
-         * - with enough devices the journal can be bigger than RAM,
-         * and the btree node cache will eat all of memory before the
+         * short of memory - btree node allocation has hit the self
+         * reclaim path, or has lately been slow: the fastpath holds every
+         * journal pin until replay finishes, but memory pressure needs pins
+         * to be released so that journal reclaim can write back and free
+         * btree nodes - with enough devices the journal can be bigger than
+         * RAM, and the btree node cache will eat all of memory before the
          * journal-space watermark ever trips.
          */
-        let self_reclaim = fs.btree.cache.nr_self_reclaim.load(Relaxed);
+        memory_short = memory_short ||
+            fs.btree.cache.nr_self_reclaim.load(Relaxed) != 0 ||
+            fs.time(TimeStat::btree_node_mem_alloc).recent_duration_ns() > REPLAY_NODE_ALLOC_SLOW_NS;
         let replayed = fs.journal.watermark() == Watermark::stripe &&
-            self_reclaim == 0 &&
+            !memory_short &&
             trans.commit_do(None,
                             replay_flags | CommitFlags::JOURNAL_RECLAIM |
                             if !k.allocated() { CommitFlags::NO_JOURNAL_RES } else { CommitFlags::empty() },

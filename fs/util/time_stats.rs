@@ -634,6 +634,13 @@ impl<'a, T: TimeStatsKind> TimeStatsRef<'a, T> {
         (!p.is_null()).then(|| unsafe { PerCpuRef::from_raw(p) })
     }
 
+    /// How long an event takes lately, in nanoseconds: the weighted median, over
+    /// about the last 2^TIME_STATS_MV_WEIGHT events counted - not those still
+    /// in a per-cpu buffer.
+    pub fn recent_duration_ns(self) -> u64 {
+        self.stats.stats().lock.lock().duration_stats_weighted.median().max(0) as u64
+    }
+
     /// An event from @start to now.
     pub fn update(self, start: Instant<Local>) {
         self.update_at(start, Instant::now())
