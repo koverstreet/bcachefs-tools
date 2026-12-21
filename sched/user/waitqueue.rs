@@ -9,7 +9,7 @@
 //! may be freed the moment it's written. A waiter is unlinked, and its task
 //! nulled, under the bucket's lock - by the wake that takes it, or by itself
 //! before it returns. So by the time a waiter is gone, no wake is still using
-//! it or its task. The lock is a mutex on the futex syscall. It's held
+//! it or its task. The lock is std's Mutex, on the futex syscall. It's held
 //! only to link and unlink, never across a sleep, so a thread waits on it,
 //! not a task.
 
@@ -17,8 +17,8 @@ use super::{current, schedule_timeout, set_current_state, set_current_state_runn
 use crate::{FutexWord, Sleep, SleepEnd, SleepError};
 use crate::time::Duration;
 use core::ptr::{self, null_mut};
-use core::sync::atomic::{fence, AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release, SeqCst}};
-use rustix::thread::futex;
+use core::sync::atomic::{fence, AtomicPtr, Ordering::{Relaxed, SeqCst}};
+use std::sync::{Mutex, MutexGuard};
 
 const WAIT_TABLE_BITS: u32 = 8;
 const GOLDEN_RATIO_64: u64 = 0x61c8864680b583eb;
@@ -30,33 +30,15 @@ struct Waiter {
     next: *mut Waiter,
 }
 
-struct BucketLock(AtomicU32);
-
-impl BucketLock {
-    fn lock(&self) {
-        if self.0.compare_exchange(0, 1, Acquire, Relaxed).is_err() {
-            while self.0.swap(2, Acquire) != 0 {
-                let _ = futex::wait(&self.0, futex::Flags::PRIVATE, 2, None);
-            }
-        }
-    }
-
-    fn unlock(&self) {
-        if self.0.swap(0, Release) == 2 {
-            let _ = futex::wake(&self.0, futex::Flags::PRIVATE, 1);
-        }
-    }
-}
-
 #[repr(align(64))]
 struct Bucket {
-    lock: BucketLock,
-    head: AtomicPtr<Waiter>,
-    tail: AtomicPtr<Waiter>,
+    mutex: Mutex<()>,
+    head:  AtomicPtr<Waiter>,
+    tail:  AtomicPtr<Waiter>,
 }
 
 static WAIT_TABLE: [Bucket; 1 << WAIT_TABLE_BITS] = [const {
-    Bucket { lock: BucketLock(AtomicU32::new(0)), head: AtomicPtr::new(null_mut()), tail: AtomicPtr::new(null_mut()) }
+    Bucket { mutex: Mutex::new(()), head: AtomicPtr::new(null_mut()), tail: AtomicPtr::new(null_mut()) }
 }; 1 << WAIT_TABLE_BITS];
 
 fn hash_ptr(addr: *const (), bits: u32) -> usize {
@@ -68,6 +50,10 @@ fn bucket(addr: *const ()) -> &'static Bucket {
 }
 
 impl Bucket {
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.mutex.lock().expect("a waitqueue bucket's lock, poisoned by a panic while held")
+    }
+
     /// # Safety
     /// Locked, and @w in no list.
     unsafe fn link_tail(&self, w: *mut Waiter) {
@@ -110,10 +96,11 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
     let mut waiter = Waiter { addr, task: current(), prev: null_mut(), next: null_mut() };
     let me = &raw mut waiter;
 
-    b.lock.lock();
-    unsafe { b.link_tail(me) };
-    set_current_state(how.task_state());
-    b.lock.unlock();
+    {
+        let _g = b.lock();
+        unsafe { b.link_tail(me) };
+        set_current_state(how.task_state());
+    }
 
     let ret = if w.load(Relaxed) != expected {
         Ok(())
@@ -130,11 +117,12 @@ pub(crate) fn wait<W: FutexWord, E: SleepEnd>(w: &W, expected: W::Val, how: Slee
         }
     };
 
-    b.lock.lock();
-    if unsafe { !(*me).task.is_null() } {
-        unsafe { b.unlink(me) };
+    {
+        let _g = b.lock();
+        if unsafe { !(*me).task.is_null() } {
+            unsafe { b.unlink(me) };
+        }
     }
-    b.lock.unlock();
     set_current_state_running();
     ret
 }
@@ -149,7 +137,7 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
         return;
     }
 
-    b.lock.lock();
+    let _g = b.lock();
     let mut p = b.head.load(Relaxed);
     while !p.is_null() && n > 0 {
         let next = unsafe { (*p).next };
@@ -162,7 +150,6 @@ pub(crate) fn wake(addr: *const (), mut n: usize) {
         }
         p = next;
     }
-    b.lock.unlock();
 }
 
 #[cfg(test)]
