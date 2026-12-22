@@ -4,7 +4,8 @@
 //! sits where its hash says, and points at something that agrees with it - an
 //! inode whose backpointer and type match, or for DT_SUBVOL a subvolume whose
 //! root and fs_path_parent match. Each directory's subdirectories are counted
-//! and checked against i_nlink as the walk leaves it.
+//! and checked against i_nlink as the walk leaves it - a directory the walk
+//! finds a dirent in: an empty one's count is check_inodes'.
 //!
 //! @dir walks the directories in key order; @target is loaded per dirent with
 //! the versions of its inode visible from it.

@@ -221,6 +221,26 @@ fn check_unlinked_dir(
     Ok(true)
 }
 
+fn check_empty_dir_nlink(
+    t:     &TransAttempt<'_>,
+    pos:   Bpos,
+    u:     &mut InodeUnpacked,
+) -> Result<bool, BchError> {
+    match dirent::empty_dir_snapshot(t, pos.offset, 0, pos.snapshot()) {
+        Ok(()) => {}
+        Err(e) if e.matches(Errcode::ENOTEMPTY_dir_not_empty) => return Ok(false),
+        Err(e) => return Err(e),
+    }
+
+    if !inode_fsck_err!(t, pos, inode_dir_wrong_nlink,
+                        "empty directory with subdirectory count {}\n{u}", u.bi_nlink)? {
+        return Ok(false);
+    }
+
+    u.bi_nlink = 0;
+    Ok(true)
+}
+
 /// The device a device inode names, if its bi_dev is in userspace's encoding:
 /// copy_fs and fusemount wrote st_rdev and FUSE's rdev as they came, before
 /// they converted. Of those, a number with a major below 4096 and a minor
@@ -348,6 +368,10 @@ fn check_inode<'t>(
 
     if u.is_dir() && u.flag(InodeFlags::unlinked) {
         changed |= check_unlinked_dir(t, pos, &mut u)?;
+    }
+
+    if u.is_dir() && u.bi_nlink != 0 {
+        changed |= check_empty_dir_nlink(t, pos, &mut u)?;
     }
 
     if fsck_err_on!(t, u.is_dir() && u.bi_size != 0, inode_dir_has_nonzero_i_size,

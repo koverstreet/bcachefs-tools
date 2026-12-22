@@ -1956,7 +1956,8 @@ fn nlink_out_of_range(t: &TransAttempt<'_>, inode: &mut InodeUnpacked, delta: i3
     passes::run_explicit(fs, &mut msg, pass, RunRecoveryPassFlags::empty())
 }
 
-/// One link fewer to @inode - unlinked, when it had none left. An unlinked
+/// One link fewer to @inode - unlinked, when it had none left, as a directory
+/// always has: its count is of its subdirectories, not its names. An unlinked
 /// inode losing a link is a transaction inconsistency, and changes nothing.
 pub fn nlink_dec(t: &TransAttempt<'_>, inode: &mut InodeUnpacked) {
     let unlinked = inode.flag(InodeFlags::unlinked);
@@ -1971,10 +1972,10 @@ pub fn nlink_dec(t: &TransAttempt<'_>, inode: &mut InodeUnpacked) {
         return;
     }
 
-    if inode.bi_nlink != 0 {
+    if inode.bi_nlink != 0 && !inode.is_dir() {
         inode.bi_nlink -= 1;
     } else {
-        inode.set_flag(InodeFlags::unlinked, true);
+        inode.set_nlink(0);
     }
 }
 
