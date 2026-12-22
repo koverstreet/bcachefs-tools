@@ -13,7 +13,9 @@
 //! only the sleep itself, not the endios it reaps afterwards, which may read.
 //! A grace period is over for an executor that has reported since it began,
 //! or was idle when it began, or has been idle since. The grace period sleeps
-//! until every executor is done, woken by their reports.
+//! until every executor is done, woken by their reports. It warns every 21s it
+//! waits, naming the executors it's waiting on - unless one is executor 0,
+//! where it runs.
 //!
 //! gp_seq advances by two per grace period and is odd while one runs, as the
 //! kernel's rcu_seq does. A cookie is the gp_seq at which a grace period
@@ -24,7 +26,8 @@
 
 use super::executor::{self, Executor, STACK_SIZE};
 use super::Thread;
-use crate::{futex_wait, futex_wake, Sleep};
+use crate::time::{Coarse, Deadline, Duration, Instant, Slack};
+use crate::{futex_wait, futex_wake, Sleep, SleepError};
 use core::ffi::{c_int, c_void};
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release, SeqCst}};
@@ -89,6 +92,8 @@ static PENDING: AtomicPtr<rcu_head> = AtomicPtr::new(null_mut());
 static QUEUED:  AtomicU64 = AtomicU64::new(0);
 static RAN:     AtomicU64 = AtomicU64::new(0);
 static CBS_RAN: AtomicU32 = AtomicU32::new(0);
+
+const STALL_WARN: Duration<Coarse> = Duration::from_secs(21);
 
 static KICKS:   AtomicU32 = AtomicU32::new(0);
 static DRIVER:  AtomicPtr<Thread> = AtomicPtr::new(null_mut());
@@ -181,21 +186,37 @@ fn grace_period() {
     let s = GP_SEQ.fetch_add(1, SeqCst).wrapping_add(1);
     fence(SeqCst);
 
-    for c in executor::rcu_cpus() {
+    for (_, c) in executor::rcu_cpus() {
         c.eqs_at_start.store(c.eqs.load(SeqCst), Relaxed);
     }
+    let start = Instant::<Coarse>::now();
+    let mut warn_at = Deadline::after(STALL_WARN, Slack::Quarter);
     loop {
         let seen = KICKS.load(Acquire);
-        if executor::rcu_cpus().all(|c| c.passed(s)) {
+        if executor::rcu_cpus().all(|(_, c)| c.passed(s)) {
             break;
         }
-        let Ok(()) = futex_wait(&KICKS, seen, Sleep::IDLE);
+        if let Err(SleepError::Timeout) = futex_wait(&KICKS, seen, Sleep::IDLE.until(warn_at)) {
+            warn_stalled(s, start);
+            warn_at = Deadline::after(STALL_WARN, Slack::Quarter);
+        }
     }
 
     fence(SeqCst);
     GP_SEQ.store(s.wrapping_add(1), Release);
     GP_DONE.fetch_add(1, Release);
     futex_wake(&raw const GP_DONE, usize::MAX);
+}
+
+#[cold]
+fn warn_stalled(s: u64, start: Instant<Coarse>) {
+    let stalled: Vec<String> = executor::rcu_cpus()
+        .filter(|(_, c)| !c.passed(s))
+        .map(|(cpu, _)| format!("executor/{cpu}"))
+        .collect();
+    eprintln!("bcachefs: RCU grace period {s} stalled for {}s, waiting on {}: a kthread there hasn't slept since the \
+               grace period started, or has blocked its executor's OS thread",
+              start.elapsed().as_secs(), stalled.join(" "));
 }
 
 fn run(mut head: *mut rcu_head) {

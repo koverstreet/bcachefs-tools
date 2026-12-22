@@ -124,8 +124,8 @@ pub(super) fn this() -> Option<&'static Executor> {
     unsafe { THIS.get().as_ref() }
 }
 
-pub(super) fn rcu_cpus() -> impl Iterator<Item = &'static RcuCpu> {
-    EXECUTORS.get().into_iter().flat_map(|all| all.iter()).map(|e| &e.rcu)
+pub(super) fn rcu_cpus() -> impl Iterator<Item = (u32, &'static RcuCpu)> {
+    EXECUTORS.get().into_iter().flat_map(|all| all.iter()).map(|e| (e.cpu, &e.rcu))
 }
 
 pub(super) fn pick() -> &'static Executor {
