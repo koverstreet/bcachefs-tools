@@ -170,6 +170,10 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
         Walk::new(self)
     }
 
+    pub fn first_segments_len(self, nr: u32) -> u32 {
+        self.segments().take(nr as usize).map(|s| s.len).sum()
+    }
+
     #[cfg(kernel)]
     pub fn folios(self) -> Folios<'a, V> {
         Walk::new(self)
