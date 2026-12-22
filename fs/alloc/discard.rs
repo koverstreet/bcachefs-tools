@@ -10,6 +10,11 @@
 //! completes - or, on a device that doesn't take them, commits it free at
 //! once: Worker::mark_free_key(), the one writer of a free bucket.
 //!
+//! A device that isn't rw keeps its buckets in need_discard till it is, at
+//! the front of every pass: they're skipped by the rw device mask, before
+//! their alloc keys are looked up, which on a big read-only device took a pass
+//! over an hour.
+//!
 //! A worker's discards are its own: each pass of the discard worker, and each
 //! run of a device's fast discard work, has a Gather - Discards - its bios put
 //! into as they complete, each its Discard: the bucket, and its device's
@@ -451,6 +456,10 @@ impl<'a> Worker<'a> {
         let fs = t.fs();
 
         if unlikely(dev_bucket_nouse(fs, bucket)) {
+            return Ok(());
+        }
+        if !fs.allocator.rw_devs[DataType::free][bucket.inode as usize] {
+            self.count(DiscardCount::not_rw, bucket_size);
             return Ok(());
         }
         if let Err(n) = fs.discards.check(bucket, self.fastpath) {
