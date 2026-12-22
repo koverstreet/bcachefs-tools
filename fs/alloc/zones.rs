@@ -1,44 +1,65 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A zoned device's zones, read from its report at attach - all of them, as a
-//! resize can't grow a device past its zones. On a zoned device a bucket is a
-//! zone.
+/* DOC_LATEX(zoned-devices)
+ * Zoned devices --- host-managed SMR hard drives, zoned SSDs --- are used
+ * directly, with no translation layer in the drive: a bucket is a zone. The
+ * bucket size defaults to the zone size, and has to be it. A zoned device has
+ * no backup superblock at its end, which is usually a sequential zone, and no
+ * superblock may be in one.
+ *
+ * A conventional zone is an ordinary bucket. A sequential zone can be written
+ * only at its write pointer, from empty, so it's written by zone append: the
+ * device places the data and returns where it went, and the extent's pointers
+ * get their offsets from that when the write completes. Anything written at
+ * an offset chosen beforehand --- btree nodes, journal entries, erasure coded
+ * stripes, superblocks --- can't go there: sequential zones hold user data
+ * only, and a zoned device's \texttt{data\_allowed} has to be user data alone,
+ * so a filesystem with zoned devices needs one that isn't for its metadata.
+ *
+ * Nothing on a sequential zone is written in place. A \texttt{nocow} write to
+ * data on one is copy-on-write; unwritten extents are never allocated on a
+ * zoned device, and \texttt{fallocate} to a target with a sequential zone
+ * makes a reservation instead. An append can't be split, so an extent written
+ * to a sequential zone is no bigger than one append to the device takes.
+ *
+ * A zone is emptied by a zone reset, which is its discard: a bucket on a
+ * sequential zone is reset when it's discarded, whatever the \texttt{discard}
+ * option says. Which zones are empty isn't tracked, and after a crash or a
+ * failed write a free bucket's zone may not be, so a zone is checked before
+ * its first write and reset if it needs it. Once a write to a zone fails, the
+ * block layer no longer knows its write pointer: nothing more is written to
+ * it until it's reset. Sequential zones aren't allocated from until journal
+ * replay is done, which may yet index data in a bucket that looks free, and
+ * the userspace tools don't write them.
+ *
+ * Sequential zones whose capacity is less than their size aren't supported.
+ * The zone layout isn't stored on disk --- the device owns it, and it's read
+ * at mount --- and is shown in sysfs, in each device's \texttt{zones}.
+ */
+
+//! A zoned device's zones, read from its report at attach - all of them, as
+//! a resize can't grow a device past its zones.
 //!
-//! The geometry - whether a zone is sequential, written only by append - is
-//! sparse: it comes in runs, conventional zones, then the sequential ones. A
-//! ZoneRun is one, from its start bucket up to the next run's; a device's
-//! runs are an eytzinger tree, looked up by bucket. A device that isn't zoned
-//! has none. A sequential zone's capacity, the sectors of it that can be
-//! written, has to be its size.
+//! The geometry is sparse: conventional zones, then sequential ones. A
+//! ZoneRun is one run of zones alike, from its start bucket up to the next
+//! run's; a device's runs are an eytzinger tree, looked up by bucket, and a
+//! device with no sequential zone has none.
 //!
-//! A sequential zone is written only at its write pointer, from empty, by zone
-//! append: the device puts the data there and says where. So it holds user
-//! data only - btree nodes, journal entries, stripe blocks and superblocks are
-//! written at offsets they name - and nothing on it is written in place: no
-//! nocow, no unwritten extents: they're allocated off zoned devices
-//! (no_zoned_devs), and fallocate to a target with sequential zones reserves
-//! instead. Userspace writes none. An append can't be split, so an extent
-//! written to one is cut to what one append takes of its bvecs - AppendLimit,
-//! the device's limits on its bytes and segments - in whole blocks; a moved
-//! extent that doesn't fit is rewritten.
+//! AppendLimit is what one append to a device takes, in bytes and in
+//! segments: fit() is how much of a range written in place, bounce() of a
+//! buffer of bounce pages.
 //!
-//! Which zones are empty isn't kept: a free bucket's zone usually is, reset as
-//! the bucket was discarded (alloc/discard.rs, whatever the discard option
-//! says) - but not always: a crash, or an open bucket closed with what was
-//! written to it never indexed (a write that failed, a data move that raced),
-//! leaves a free bucket on a written zone. So a newly opened bucket's zone is
-//! checked before its first write, under its write point's lock, and reset if
-//! it isn't empty; the reset ahead of time is so that this rarely waits for
-//! one. None is opened till journal replay is done, which may yet index data
-//! in a bucket that looks free.
+//! An append's pointer, till it lands, holds as its offset its extent's
+//! number in its write's batch, which can't be mistaken for a sector: bucket
+//! 0 is always a superblock's. Its replica's result is where it Landed, which
+//! the batch's Gather sets in the batch's keys as it lands: the extent's
+//! keys' data back to back from there. A failed append's pointers go with the
+//! rest of its replica's.
 //!
-//! A failed write leaves the zone's write pointer unknown to the block layer,
-//! which fails every write to it after: its open bucket is FAILED - set
-//! without the write point's lock - and spent when its write point is next
-//! made up.
-//!
-//! None of it is stored on disk: the device owns it, and a stored copy could
-//! go stale.
+//! An open bucket on a sequential zone is SEQ; ZONE_READY once its zone is
+//! checked empty before the first write, under its write point's lock;
+//! FAILED once a write to it fails - set without that lock, and spent when
+//! its write point is next made up.
 
 use crate::alloc::disk_groups::Target;
 use crate::c;

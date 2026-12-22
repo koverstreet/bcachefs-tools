@@ -353,13 +353,13 @@ able to support cached data:
 		actually live - performance is generally more predictable than
 		with SSDs under similar usage patterns.
 
-	\item The same algorithms are intended to be used for managing SMR
-		(shingled magnetic recording) and zoned hard drives directly,
-		avoiding the translation layer in the drive. Buckets map
-		naturally to zones: when we allocate a bucket, we write to it
-		once in an append-only fashion, then never write to it again
-		until we discard and reuse the whole thing --- exactly the
-		semantics a zoned device requires.
+	\item The same algorithms manage SMR (shingled magnetic recording)
+		and other zoned devices directly, avoiding the translation
+		layer in the drive. Buckets map naturally to zones: when we
+		allocate a bucket, we write to it once in an append-only
+		fashion, then never write to it again until we discard and
+		reuse the whole thing --- exactly the semantics a zoned device
+		requires. See \hyperref[sec:zoned-devices]{Zoned devices}.
 \end{itemize}
 
 \subsection{Backpointers}
@@ -1982,6 +1982,11 @@ the filesystem.
 \subsection{Allocator}
 
 \bchdoc{allocator}
+
+\subsection{Zoned devices}
+\label{sec:zoned-devices}
+
+\bchdoc{zoned-devices}
 
 \subsection{Failure domains}
 \label{sec:failure-domains}
