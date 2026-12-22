@@ -65,7 +65,8 @@ impl RcuCpu {
 
     pub(super) fn idle<R>(&self, f: impl FnOnce() -> R) -> R {
         self.eqs.fetch_add(1, SeqCst);
-        if GP_SEQ.load(Relaxed) & 1 != 0 {
+        let s = GP_SEQ.load(Relaxed);
+        if s & 1 != 0 && self.qs.load(Relaxed) != s {
             kick();
         }
         let ret = f();
