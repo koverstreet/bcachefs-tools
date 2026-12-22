@@ -4,7 +4,9 @@
 //!
 //! A mapping is an extent from the btree, or dirty data in the pagecache over
 //! a hole in it, reported as delalloc. A reflink_p is reported as the part of
-//! the indirect extent it points to, at the file's offsets. Each mapping is
+//! the indirect extent it points to, at the file's offsets: shared if its
+//! refcount, of reflink pointers, not files, is over one. Sharing through
+//! snapshots isn't reported. Each mapping is
 //! emitted once the next is known, so the last can carry FIEMAP_EXTENT_LAST.
 //!
 //! Where both have something, the btree's extent wins if it starts first. It
@@ -31,10 +33,10 @@ use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::c;
-use crate::data::reflink_format::{ReflinkP, ReflinkV};
+use crate::data::reflink_format::ReflinkP;
 use crate::data::extents::Extents;
 use crate::data::{inline_data::Inline, ptrs::{BkeyVPtrs, PtrsMut}};
-use crate::data::reflink::lookup_indirect_extent;
+use crate::data::reflink::{lookup_indirect_extent, Indirect, IndirectVal};
 use crate::errcode::{Errcode, BchError};
 use crate::os::{fiemap::Fiemap, folio::FsMapping};
 use crate::fs::Fs;
@@ -78,8 +80,8 @@ impl Mapping {
         assert!(len != 0, "fiemap: an empty mapping: {}", k.k);
 
         if let Some(p) = k.arm::<PtrsMut>() {
-            let flags = flags |
-                if k.is::<ReflinkV>() { c::FIEMAP_EXTENT_SHARED } else { 0 };
+            let shared = k.arm::<Indirect>().is_some_and(|i| i.refcount().get() > 1);
+            let flags = flags | if shared { c::FIEMAP_EXTENT_SHARED } else { 0 };
 
             for d in p.ptrs_decoded(fs) {
                 let mut flags = flags;
