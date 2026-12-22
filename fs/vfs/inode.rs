@@ -37,6 +37,8 @@ impl InodeInfo {
 
     /// The VFS done with it: deleted, if it has no links left.
     pub(super) fn evict(&self) {
+        self.ei_writeback_timer.cancel_sync();
+
         let v = self.vfs();
         let delete = !v.is_bad() && self.unlinked(v.nlink());
 
@@ -45,8 +47,6 @@ impl InodeInfo {
                 let _ = v.write_now(true);
             }
             v.truncate_pages_final();
-
-            self.ei_writeback_timer.cancel_sync();
 
             v.clear();
 

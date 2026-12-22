@@ -28,7 +28,6 @@ use core::ptr::NonNull;
 
 use super::inode::VfsInodeInfo;
 use crate::posix::inode_info::{InodeInfo, InodeRef, Vfs, VfsCache};
-use crate::util::refcount::TryRefcount;
 use crate::os::vfs_inode::{Live, New, VfsInode};
 
 pub(crate) static INODE_CACHE: KmemCache<VfsInodeInfo<New>> = KmemCache::new();
@@ -165,15 +164,14 @@ impl VfsCache for VfsInode<Fs, Live> {
     }
 }
 
-/// The writeback timer's: the inode written back, if it's live. Evict cancels
-/// it before the inode's freed.
+/// The writeback timer's: writeback of the inode's dirty pages started. Evict
+/// cancels it first, waiting it out, so it needs no ref - and takes none: its
+/// put could be the last, and evict, run in the work, would wait for itself.
 impl WorkAt for InodeInfo {
     const WORK: usize = offset_of!(InodeInfo, ei_writeback_timer) + offset_of!(c::delayed_work, work);
 
     unsafe fn run(this: NonNull<Self>) {
-        if let Some(r) = unsafe { this.as_ref() }.tryget() {
-            let _ = r.vfs().write_now(false);
-        }
+        let _ = unsafe { this.as_ref() }.vfs().mapping().flush();
     }
 }
 
