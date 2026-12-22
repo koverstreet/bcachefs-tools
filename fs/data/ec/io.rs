@@ -33,7 +33,7 @@ use crate::data::dev_bio::DevBio;
 use crate::sb::members::{BlockDev, DevIoRef, IoRefIdx, DevReadRefKind, DevWriteRefKind};
 use crate::os::bio::{buf_bio_bytes, buf_nr_bvecs, Bio, BlkStatus, Buffer, Gathered, HoldsDev, MapBuf};
 use crate::os::blkdev::BlockDevice;
-use crate::util::gather::{Fold, Gather, Scope};
+use crate::util::gather::{Fold, Gather, NewAcc, Scope};
 use crate::os::kernel::WRITE;
 use crate::util::rcu::read_lock;
 use crate::util::rcu_pending::RcuRealloc;
@@ -55,10 +55,6 @@ impl Fold for BlockErrs {
     type Item = Self;
     type Acc = [AtomicError; MAX_BLOCKS];
 
-    fn acc() -> impl PinInit<Self::Acc> {
-        core::array::from_fn::<_, MAX_BLOCKS, _>(|_| AtomicError::new())
-    }
-
     fn fold(acc: &Self::Acc, v: Self) {
         for (a, e) in acc.iter().zip(v.0) {
             if e.is_some() {
@@ -69,6 +65,12 @@ impl Fold for BlockErrs {
 
     fn result(acc: &Self::Acc) -> Self {
         BlockErrs(core::array::from_fn(|i| acc[i].load()))
+    }
+}
+
+impl NewAcc for BlockErrs {
+    fn acc() -> impl PinInit<Self::Acc> {
+        core::array::from_fn::<_, MAX_BLOCKS, _>(|_| AtomicError::new())
     }
 }
 

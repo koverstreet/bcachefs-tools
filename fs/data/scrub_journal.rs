@@ -29,7 +29,7 @@ use crate::posix::inode_opts::{get_fs, get_io_opts};
 use crate::debug::trace::events;
 use crate::util::alloc::{Global, Vec};
 use crate::locking::{Locked, SpinLockIrq};
-use crate::util::gather::{Fold, Gather, GatherRef, Scope};
+use crate::util::gather::{Fold, Gather, GatherRef, NewAcc, Scope};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Spawn, UninitSlot, WaitSync};
 use crate::{message, ratelimit, new_lock, prt};
@@ -117,16 +117,18 @@ impl Fold for Bad {
     type Item = Self;
     type Acc = Locked<SpinLockIrq, Self>;
 
-    fn acc() -> impl PinInit<Self::Acc> {
-        new_lock!(Self::default())
-    }
-
     fn fold(acc: &Self::Acc, v: Self) {
         acc.lock().add(v);
     }
 
     fn result(acc: &Self::Acc) -> Self {
         core::mem::take(&mut *acc.lock())
+    }
+}
+
+impl NewAcc for Bad {
+    fn acc() -> impl PinInit<Self::Acc> {
+        new_lock!(Self::default())
     }
 }
 

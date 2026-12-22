@@ -14,7 +14,7 @@ use pin_init::{pin_data, pin_init, PinInit};
 use crate::c;
 use crate::sb::{members_format::MemberErrorType, members::BlockDev};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::util::{gather::Fold, rcu_pending::RcuRealloc, Printbuf};
+use crate::util::{gather::{Fold, NewAcc}, rcu_pending::RcuRealloc, Printbuf};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::time::{Instant, Local};
 use crate::data::ptrs::{dev_to_text, IoFailures};
@@ -161,10 +161,6 @@ impl<const N: usize> Fold for DevErrs<N> {
     /// How many have failed, and each one's device and status, packed
     type Acc = (AtomicUsize, [AtomicU16; N]);
 
-    fn acc() -> impl PinInit<Self::Acc> {
-        (AtomicUsize::new(0), core::array::from_fn(|_| AtomicU16::new(0)))
-    }
-
     fn fold(acc: &Self::Acc, v: Self::Item) {
         if let Some((dev, status)) = v {
             if let Some(e) = acc.1.get(acc.0.fetch_add(1, Relaxed)) {
@@ -176,6 +172,12 @@ impl<const N: usize> Fold for DevErrs<N> {
     fn result(acc: &Self::Acc) -> Self {
         let n = acc.0.load(Relaxed).min(N);
         DevErrs(acc.1[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)).collect())
+    }
+}
+
+impl<const N: usize> NewAcc for DevErrs<N> {
+    fn acc() -> impl PinInit<Self::Acc> {
+        (AtomicUsize::new(0), core::array::from_fn(|_| AtomicU16::new(0)))
     }
 }
 

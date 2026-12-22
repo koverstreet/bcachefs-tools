@@ -54,6 +54,10 @@
 //! take()s what's been put so far while refs are still out, without waiting
 //! for the rest: reaping.
 //!
+//! A Fold's accumulator starts empty - NewAcc, Gather::new() - or with what
+//! its owner lends it, Gather::new_with(): a data write's batch's keys, which
+//! what's put edits.
+//!
 //! The wait is a Completion on the Gather's Done, of its waiter kind: Sync's,
 //! wait_sync(), sleeping as closure_sync() does, or Async's, wait(),
 //! awaited. The wait starts it, then drops the owner's ref; whichever takes
@@ -89,8 +93,6 @@ pub trait Fold: Sized {
     /// Puts need room made for them, before each ref's got: try_get().
     const RESERVES: bool = false;
 
-    /// The accumulator, as it is with nothing put.
-    fn acc() -> impl PinInit<Self::Acc>;
     fn fold(acc: &Self::Acc, v: Self::Item);
     /// The result, once every ref is put - as often as it's asked for.
     fn result(acc: &Self::Acc) -> Self;
@@ -102,14 +104,22 @@ pub trait Fold: Sized {
     }
 }
 
+pub trait NewAcc: Fold {
+    /// The accumulator, as it is with nothing put.
+    fn acc() -> impl PinInit<Self::Acc>;
+}
+
 /// Nothing to fold: a barrier.
 impl Fold for () {
     type Item = ();
     type Acc = ();
 
-    fn acc() -> impl PinInit<()> {}
     fn fold(_: &(), _: ()) {}
     fn result(_: &()) {}
+}
+
+impl NewAcc for () {
+    fn acc() -> impl PinInit<()> {}
 }
 
 /// An error that fits in an atomic, for a Gather of Result<(), Self>.
@@ -126,10 +136,6 @@ impl<E: AtomicErr> Fold for Result<(), E> {
     type Item = Self;
     type Acc = E::Atomic;
 
-    fn acc() -> impl PinInit<E::Atomic> {
-        E::Atomic::default()
-    }
-
     fn fold(acc: &E::Atomic, v: Self) {
         if let Err(e) = v {
             E::set_first(acc, e);
@@ -138,6 +144,12 @@ impl<E: AtomicErr> Fold for Result<(), E> {
 
     fn result(acc: &E::Atomic) -> Self {
         E::load(acc).map_or(Ok(()), Err)
+    }
+}
+
+impl<E: AtomicErr> NewAcc for Result<(), E> {
+    fn acc() -> impl PinInit<E::Atomic> {
+        E::Atomic::default()
     }
 }
 
@@ -155,10 +167,6 @@ impl<T: Send> Fold for Vec<T> {
     type Acc = Locked<SpinLockIrq, Vec<T>>;
 
     const RESERVES: bool = true;
-
-    fn acc() -> impl PinInit<Self::Acc> {
-        new_lock!(Vec::new())
-    }
 
     fn fold(acc: &Self::Acc, v: T) {
         let pushed = acc.lock().push_within_capacity(v).is_ok();
@@ -189,6 +197,12 @@ impl<T: Send> Fold for Vec<T> {
         drop(v);
         // the old buffer freed with the lock dropped
         Ok(())
+    }
+}
+
+impl<T: Send> NewAcc for Vec<T> {
+    fn acc() -> impl PinInit<Self::Acc> {
+        new_lock!(Vec::new())
     }
 }
 
@@ -290,14 +304,25 @@ impl<T: Fold, Wt: Waiter, W: Width> Gather<T, Wt, W> {
     /// A wait is under way, and the Done is its: one at a time.
     const IN_WAIT: u64 = Self::WAITED << 1;
 
-    pub fn new() -> impl PinInit<Self> {
+    pub fn new() -> impl PinInit<Self>
+    where
+        T: NewAcc,
+    {
+        Self::new_with(T::acc())
+    }
+
+    pub fn new_with(acc: impl PinInit<T::Acc>) -> impl PinInit<Self> {
         pin_init!(Self {
             state:  W::new(1),
             done:   UnsafeCell::new(Done::completed()),
-            acc     <- T::acc(),
+            acc     <- acc,
             kept:   AtomicPtr::new(core::ptr::null_mut()),
             _pin:   PhantomPinned,
         })
+    }
+
+    pub fn acc(&self) -> &T::Acc {
+        &self.acc
     }
 
     /// A ref borrowing nothing, for what's held past any borrow of the
