@@ -150,8 +150,6 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
         (0..self.len()).map(|i| self.slot(i))
     }
 
-    /// The T @init makes, in a new slot, zero past it. Panics if it's longer
-    /// than a slot.
     pub fn push(&mut self, init: impl DstInit<T>) -> Result<(), AllocError>
     where
         T: Unsized,

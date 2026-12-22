@@ -19,9 +19,21 @@
 //!    restarts_handled()); dropping the locks to block (drop_locks_do(),
 //!    allocate_dropping_locks()); transaction memory, and keys made in it;
 //!    btree node helpers.
-//!  - TransBkey: a key in transaction memory, in a buffer C hands over, or in
-//!    any room, edited in place - what changes a key's size.
+//!  - TransBkey: a key to update with, and what changes a key's size.
 //!  - Watermark and CommitOpts: a commit's watermark and flags.
+//!
+//! A TransBkey is a key ours to edit while the attempt runs. By default it's
+//! a room of its own in the attempt's memory, grown there as it's edited - or
+//! the restart that grows the memory, when it can't be. KeyInPlace is a key
+//! where it is - queued as an update, a List's entry, a trigger's stand-in -
+//! grown only within the room it has, past which is NoRoom. Typed, its value
+//! is a whole V; untyped, any key. The attempt makes keys in its memory:
+//! alloc_dst() from a constructor; bkey_copy(), a copy as any key's;
+//! bkey_reassemble(), a copy of the type it's read as, and
+//! bkey_reassemble_room() one with room to grow; bkey_make_mut_noupdate(),
+//! one grown to all of a typed value - past the key's own value, zeroes,
+//! which is what those fields read as, and which the commit writes. leak()
+//! gives up a key's room for an update to queue, which holds it there.
 //!
 //! An attempt is the transaction viewed - a &TransAttempt is a &BtreeTrans -
 //! and its state is the transaction's, which has one current attempt: the
@@ -317,23 +329,14 @@ impl TransGuard<'_> {
     }
 }
 
-/// A key to update with, ours to edit while the attempt runs: in an
-/// allocation of its own in the attempt's memory, grown there - or any key
-/// where it is, from_cursor(), KeyInPlace: queued, or in its buffer, never
-/// moved - what won't fit is NoRoom. What changes its size is its: @C holds it, a room of its own or a
-/// List's entry, and its length is the key's. Typed, its value is a whole
-/// @V; untyped, any key.
 pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = Box<DstRoom<BkeyI>, TransAlloc<'a, 't>>> {
     cursor: C,
     t:    PhantomData<&'a mut TransAttempt<'t>>,
     v:    PhantomData<*const V>,
 }
 
-/// A key where it is, not to be moved: an update's, queued, a List's entry,
-/// a trigger's stand-in - grown only within the room it has.
 pub type KeyInPlace<'a> = &'a mut DstRoom<BkeyI>;
 
-/// A key that won't fit, in its buffer or a key's u8 of u64s: a room's.
 pub use crate::data_structures::dst_room::NoRoom;
 
 impl<'t> TransAttempt<'t> {
@@ -754,14 +757,10 @@ impl<'t> TransAttempt<'t> {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
-    /// A copy of @k - any form of key, of any type - as any key's.
     pub fn bkey_copy(&self, k: impl BkeyV<Holds: ValidatedVal>) -> Result<TransBkey<'_, 't>, BchError> {
         TransBkey::new_in(k.as_sc(), self.allocator())
     }
 
-    /// @k, copied as it is, of the type it's read as: any key, or a type an
-    /// exact copy of is whole - a plain type, not a grown one, whose older
-    /// values bkey_make_mut_noupdate() grows.
     pub fn bkey_reassemble<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
@@ -771,8 +770,6 @@ impl<'t> TransAttempt<'t> {
         Ok(unsafe { dst.cast() })
     }
 
-    /// The key @init makes, of its type, in this attempt's memory - or the
-    /// restart that grows it: in a room as long as @init says.
     pub fn alloc_dst<V, I>(&self, init: KeyInit<V, I>) -> Result<ThinMut<'_, BkeyI<V>>, BchError>
     where
         V: ?Sized + ValTag + Unsized,
@@ -783,8 +780,6 @@ impl<'t> TransAttempt<'t> {
         Ok(ThinMut::from(&mut **TransBox::leak(room)))
     }
 
-    /// A copy of @k, as long as it was, its room grown to @min_bytes: what a
-    /// callee is expected to grow it to.
     pub fn bkey_reassemble_room<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>,
                                                                              min_bytes: usize)
         -> Result<TransBkey<'_, 't, V>, BchError>
@@ -792,8 +787,6 @@ impl<'t> TransAttempt<'t> {
         self.reassemble_room(k, min_bytes)
     }
 
-    /// bkey_reassemble_room(), of any V: the copy as long as @k, read as @k
-    /// is - the caller makes it what it's read as after.
     fn reassemble_room<V: ?Sized + ValidatedVal>(&self, k: BkeySC<'_, V>, min_bytes: usize)
         -> Result<TransBkey<'_, 't, V>, BchError>
     {
@@ -802,10 +795,6 @@ impl<'t> TransAttempt<'t> {
         Ok(unsafe { dst.cast::<V>() })
     }
 
-    /// @k as a mutable copy, not yet an update: of the type @k is read as -
-    /// any key's, as it is, or a typed key's, grown to all of its value
-    /// (MutBkey). Past @k's own value, zeroes, which is what those fields read
-    /// as, and the key covers them, so writes there go in with the commit.
     pub fn bkey_make_mut_noupdate<V: MutBkey + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)
         -> Result<TransBkey<'_, 't, V::Mut>, BchError>
     {
@@ -963,9 +952,6 @@ impl<'t> TransAttempt<'t> {
 }
 
 impl<'a, 't> TransBkey<'a, 't> {
-    /// The key @init makes, in a room of @alloc's - the attempt's memory -
-    /// as long as it is, grown there as it's edited: or the restart that
-    /// grows the memory.
     pub fn new_in(init: impl DstInit<BkeyI>, alloc: TransAlloc<'a, 't>) -> Result<Self, BchError> {
         let cursor = Box::new_in(init, alloc)?;
         Ok(TransBkey { cursor, t: PhantomData, v: PhantomData })
@@ -973,8 +959,6 @@ impl<'a, 't> TransBkey<'a, 't> {
 }
 
 impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
-    /// The key where it is, for the rest of the attempt: its room given up,
-    /// for an update to queue - which holds it there.
     pub(crate) fn leak(self) -> TransBkey<'a, 't, V, KeyInPlace<'a>> {
         TransBkey { cursor: Box::leak(self.cursor), t: PhantomData, v: PhantomData }
     }
@@ -991,7 +975,6 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
         core::ptr::from_mut(self.cursor.room_mut()).cast()
     }
 
-    /// Its key's List @list, at its first entry: Cursor::entries()'s.
     pub fn entries<E, End, M, L>(&mut self, list: L, m: M) -> EntryCursor<'_, C, BkeyI, E, End, M, L>
     where
         E: ?Sized,
@@ -1080,20 +1063,16 @@ impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
         TransBkey { cursor, t: PhantomData, v: PhantomData }
     }
 
-    /// Where it holds its key: any key's, so any key may be built there.
     pub fn cursor_mut(&mut self) -> &mut C {
         &mut self.cursor
     }
 }
 
 impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
-    /// The key replaced by the one @init makes: Cursor::set()'s.
     pub fn set(&mut self, init: impl DstInit<BkeyI>) -> Result<(), C::Err> {
         self.cursor.set(init)
     }
 
-    /// The key as a @V's, whole, unchecked.
-    ///
     /// # Safety
     /// It's of @V's type, and the buffer holds a whole BkeyI<@V>.
     pub(crate) unsafe fn whole_unchecked<V: BkeyWhole>(self) -> TransBkey<'a, 't, V, C> {
@@ -1116,7 +1095,6 @@ impl<'a, 't> TransBkey<'a, 't, AnyVal, KeyInPlace<'a>> {
     }
 }
 
-/// Its key, and its room: what a trigger may grow it into.
 impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for UpdateKey<'a> {
     fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
         let buf_u64s = k.buf_u64s();

@@ -4,6 +4,11 @@
 //! with os::alloc's Flags - the kernel's C allocators in-kernel, with the
 //! task's memalloc scope applied; std's in userspace. An allocation failure is
 //! an AllocError to handle, never an abort - unless it's NOFAIL.
+//!
+//! Box<DstRoom<T>, A> is a T's room of its own (dst_room.rs): as long as what
+//! A gave, at least the T, and grown by A as the T is - in place if A can,
+//! else moved. Growing it fails with A's Exhausted: NoRoom, or for a
+//! transaction's memory, the restart that grows it.
 
 pub use crate::os::alloc::*;
 pub use crate::os::alloc_tag::AllocTag;
@@ -53,11 +58,8 @@ pub unsafe trait Alloc: Allocator {
     /// How a T it gave is freed: as T says, or at once.
     type Frees: Frees = AsTypeSays;
 
-    /// What an allocation it couldn't make is, to what grows in it: NoRoom -
-    /// or a transaction's restart, which grows its memory.
     type Exhausted: From<NoRoom> + core::fmt::Debug = NoRoom;
 
-    /// Allocating @need bytes failed: what that is.
     fn exhausted(&self, need: usize) -> Self::Exhausted {
         NoRoom { need, have: 0 }.into()
     }
@@ -559,21 +561,15 @@ impl<T: ?Sized, A: Alloc> Drop for Box<T, A> {
     }
 }
 
-/// A T's room of its own, from A: as long as what A gave, grown by A as the T
-/// is - in place if A can, else moved.
 impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Box<DstRoom<T>, A> {
     fn layout(bytes: usize) -> Result<Layout, NoRoom> {
         Layout::from_size_align(bytes, <T as SelfSized>::ALIGN).map_err(|_| NoRoom { need: bytes, have: 0 })
     }
 
-    /// The T @init makes, in a room of its own from @alloc, as long as it:
-    /// what A makes of the allocation it didn't get, if it can't be.
     pub fn new_in(init: impl DstInit<T>, alloc: A) -> Result<Self, A::Exhausted> {
         Self::with_capacity_in(init, 0, alloc)
     }
 
-    /// new_in(), its room at least @bytes long: the T's guess at what it'll
-    /// grow to.
     pub fn with_capacity_in(init: impl DstInit<T>, bytes: usize, alloc: A) -> Result<Self, A::Exhausted> {
         let need = init.size()?;
         let mem = alloc.allocate_zeroed_tagged(Self::layout(need.max(bytes))?, AllocTag::of::<T>())

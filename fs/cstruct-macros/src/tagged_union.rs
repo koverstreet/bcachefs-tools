@@ -727,8 +727,6 @@ impl Gen<'_> {
         let tag_consts = quote!(#(const #consts: #tag_ty = #values;)*);
         let doc = format!(" One of {name}'s arms, all of an entry - or Unknown, a tag this\n \
                            version doesn't know, which its List's table steps over.");
-        // An arm is all of an entry, its tag in its own bits: upcast by
-        // reference, if its bits say it's that arm
         let ups = arms.iter().zip(&values).map(|(a, v)| {
             let ty = &a.ty;
             let msg = format!("tagged_union! {name}: an arm {} whose bits say it's another", a.name);

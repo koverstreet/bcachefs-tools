@@ -58,7 +58,6 @@ impl<T, L: LenUint, A: Alloc + Copy> DstVec<T, L, A> {
         Ok(Vector(ThinBuf { buf: Elems::<T, L>::alloc_in(cap, DstVecHead { len: L::ZERO }, &alloc)?, _t: PhantomData }))
     }
 
-    /// reserve(), the new allocation from @alloc - which frees it.
     pub fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
         self.0.reserve_in(additional, alloc)
     }
@@ -129,7 +128,6 @@ unsafe impl<T, L: LenUint, A: Alloc + Copy> Buf for ThinBuf<T, L, A> {
 }
 
 impl<T, L: LenUint, A: Alloc + Copy> ThinBuf<T, L, A> {
-    /// reserve(), the new allocation from @alloc - which frees it.
     fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
         let len = self.len();
         let want = len.checked_add(additional).ok_or(AllocError)?;

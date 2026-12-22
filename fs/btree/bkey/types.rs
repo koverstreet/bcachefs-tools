@@ -45,6 +45,17 @@
 //! refcount - is each of its types' field, by the family's trait. What's per
 //! kind is at a value's definition: #[whole(bkey)], #[grown(.., bkey)],
 //! #[sized_val].
+//!
+//! A key is made by its constructor (dst_room.rs): BkeyI::new(p, v), a
+//! KeyInit - its header, then its value made by v's constructor, then zeroes
+//! to the u64. It's a key of v's type, ValTag saying which; and as a key of
+//! a type, Validated, is any key in a state Validated implies, it constructs
+//! one of those too - what any key's room, or a List of them, is made
+//! holding. A key already made is its own copy's constructor, in any state
+//! its own implies. A key's length is its header's u64s, set through SetLen;
+//! AnyKey's default is a deleted key, of any type and of none. A KeyCursor
+//! holds a key in place - a room of its own, or a List's entry - and is what
+//! a key is written to.
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -111,11 +122,8 @@ impl<V: ?Sized> DstHead for BkeyI<V> {
     type Head = Bkey;
 }
 
-/// Its default: bkey_init()'s, a deleted key - which is a key of any type,
-/// and of no one type.
 impl<S: State> DstDefault for AnyKey<S> {}
 
-/// Its header's u64s: what a cursor resizing it, or an entry in it, sets.
 impl<V: ?Sized> SetLen for BkeyI<V>
 where
     BkeyI<V>: SelfSized,
@@ -267,8 +275,6 @@ impl BkeyI {
 }
 
 impl AnyKey<Unvalidated> {
-    /// It, Validated - the unsafe way up.
-    ///
     /// # Safety
     /// What Validated says of it is true: validate passed - or, damaging a
     /// filesystem on purpose, what doesn't validate is the damage.
@@ -312,7 +318,6 @@ impl<V: ?Sized> BkeyI<V> {
 unsafe impl<V: ::pin_init::Zeroable> ::pin_init::Zeroable for BkeyI<V> {}
 
 impl<V: BkeyWhole> BkeyI<V> {
-    /// A V at POS_MIN, its value zeroes: bkey_X_init().
     pub fn blank() -> Self {
         let mut k = Bkey::new();
         k.type_ = V::TYPE.0 as u8;
@@ -427,11 +432,8 @@ pub trait BkeyVMut: BkeyV {
     }
 }
 
-/// What holds a key in state S in place - a room of its own, or a List's
-/// entry: what a key is written to, and a TransBkey's key is held by.
 pub trait KeyCursor<S: KeyState = Validated>: Cursor<AnyKey<S>> {}
 
-/// A key in place, as any key's: what an update takes.
 impl<'a, V: ?Sized + BkeyVal> ThinMut<'a, BkeyI<V>>
 where
     BkeyI<V>: SelfSized,
@@ -445,30 +447,23 @@ where
 }
 
 impl BkeyI {
-    /// A key at @p, its value the V @v makes: its constructor - of a key of
-    /// V's type, or any key. Its type is V's.
     pub fn new<V: ?Sized + ValTag, I: DstInit<V>>(p: Bpos, v: I) -> KeyInit<V, I> {
         KeyInit { p, v, _v: PhantomData }
     }
 }
 
-/// A key as BkeyI::new() makes it: its position, and its value's
-/// constructor.
 pub struct KeyInit<V: ?Sized, I> {
     p:  Bpos,
     v:  I,
     _v: PhantomData<fn(&V)>,
 }
 
-/// Its header, its value by its constructor, then zeroes to the u64 - what
-/// a key is padded with.
 impl<V, I> DstInit<BkeyI<V>> for KeyInit<V, I>
 where
     V: ?Sized + ValTag + Unsized,
     I: DstInit<V>,
     BkeyI<V>: SelfSized,
 {
-    /// To the u64: NoRoom past what a key's u8 of u64s says, or what V can be.
     fn size(&self) -> Result<usize, NoRoom> {
         BkeyI::<V>::fits((size_of::<Bkey>() + self.v.size()?).next_multiple_of(size_of::<u64>()))
     }
@@ -486,8 +481,6 @@ where
     }
 }
 
-/// As any key's: a key of a type, Validated, is any key in a state Validated
-/// implies - what any key's room, or a List of them, is made holding.
 impl<V, I, S> DstInit<AnyKey<S>> for KeyInit<V, I>
 where
     V: ?Sized + ValTag + Unsized,
@@ -508,8 +501,6 @@ where
 
 impl<S: KeyState, C: Cursor<AnyKey<S>>> KeyCursor<S> for C {}
 
-/// A key is its copy's constructor - its header and its value - as a key in
-/// any state its own implies.
 impl<V, S> DstInit<AnyKey<S>> for BkeySC<'_, V>
 where
     V: ?Sized + BkeyVal<State: Implies<S>>,
@@ -748,8 +739,6 @@ pub trait BkeyTag {
     const MIN_VAL_SIZE: usize;
 }
 
-/// A key type's value in place, Validated: the key type it's the value of -
-/// what a key made of one is, BkeyI::new().
 pub trait ValTag {
     type Tag: BkeyTag;
 }

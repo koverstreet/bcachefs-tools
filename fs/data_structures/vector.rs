@@ -498,8 +498,6 @@ impl<B: Buf> Storage for Vector<B> where B::Elem: Unit {
         self
     }
 
-    /// Grown as its buffer grows, zeroes past what it had - as it was, if it
-    /// can't be.
     fn grow(&mut self, n: usize) -> &mut [B::Elem] {
         if let Some(more) = n.checked_sub(self.len()).filter(|&m| m != 0)
             && self.reserve(more).is_ok()

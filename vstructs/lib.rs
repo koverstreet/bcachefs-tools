@@ -62,6 +62,32 @@
 //! or, for a #[grown] family, its DST - the fields every value has, then the
 //! bytes there are.
 //!
+//! Lengths. SetLen is how a DST's head says its length, as far as its
+//! count's type can - Count::MAX - and is written only by what builds or
+//! resizes one, in dst_room.rs. A value whose container says how long it is,
+//! a key's or an arm's, has a SetLen that says nothing. DstDefault is a T
+//! whose head's Default is one: a deleted key, an empty section; a typed key,
+//! longer than no value, has none. A List's walk measures each entry with a
+//! Measure: SelfLen, the entry's own head, or a table - the filesystem's
+//! extent entry sizes, which know types newer than this code. What writes an
+//! entry checks it against the walk's measure, assert_len(), so the walk
+//! reads back what was written.
+//!
+//! Lists. List<E> is a container's tail, its words running to the
+//! container's end. ListBuf<E, B> is a List of its own that grows - its
+//! entries in a Vec or an InlineVec of Align8, as many words as they take -
+//! and derefs to a Validated List, each entry having been put there whole by
+//! its own methods. ListWriter writes entries front to back into a
+//! container's tail, or room for one. Editing a List in place - shrinking an
+//! entry, retaining some, removing one - moves the entries after it down,
+//! and what holds the List sets its length after. Offsets into a List are
+//! bytes from its start; at_mut() and the like trust one to be an entry's,
+//! which is their callers' word.
+//!
+//! Storage is made of Units: Plain values, or Align8, eight bytes whose only
+//! meaning is the alignment storage needs. What's in storage is read through
+//! its bytes, unit_bytes().
+//!
 //! vstructs.h, and where it goes:
 //!  - vstruct_bytes(), replicas_entry_bytes(): SelfSized::bytes()
 //!  - devs[]: #[counted]
@@ -445,7 +471,6 @@ pub trait VStruct: SelfSized + DstHead<Head: Plain> {
 /// A count a header's field holds - u64s, nr_devs - as a usize: a plain
 /// integer, or one of C's little-endian ones.
 pub trait Count: Sized {
-    /// The most it can say, as a usize - usize::MAX if it can say more.
     const MAX: usize;
 
     fn count(&self) -> usize;
@@ -453,7 +478,6 @@ pub trait Count: Sized {
     fn from_count(n: usize) -> Option<Self>;
 }
 
-/// @max, as a usize: usize::MAX if it's more.
 #[doc(hidden)]
 pub const fn count_max_of(max: u128) -> usize {
     if max > usize::MAX as u128 { usize::MAX } else { max as usize }
@@ -1387,17 +1411,11 @@ pub trait DstHead {
 /// one, names.
 pub type Head<T> = <T as DstHead>::Head;
 
-/// How a DST's head says its length: what a collect making one, a cursor
-/// resizing one, or an entry in one sets - the one place that does. A value
-/// whose container says how long it is - a key's, an arm's - says nothing.
 pub trait SetLen: DstHead {
-    /// The most its head can say.
     const MAX_BYTES: usize;
 
-    /// @h made to say @bytes.
     fn set_len(h: &mut Self::Head, bytes: usize);
 
-    /// @bytes, if its head can say it.
     fn fits(bytes: usize) -> Result<usize, NoRoom> {
         if bytes > Self::MAX_BYTES {
             return Err(NoRoom { need: bytes, have: Self::MAX_BYTES });
@@ -1450,7 +1468,6 @@ pub unsafe trait Unsized {
     fn from_raw_mut(p: *mut u8, bytes: usize) -> *mut Self;
 }
 
-/// Elements, from the start: a DST's tail, as a collect makes it.
 unsafe impl<E: Plain> Unsized for [E] {
     type Elem = E;
     const TAIL: usize = 0;
@@ -1641,8 +1658,6 @@ impl<E: ?Sized> ListEnd<E> for Exact {
 pub trait Measure<E: ?Sized> {
     fn len_in(&self, b: &[u8]) -> Result<usize, VStructError>;
 
-    /// Panics unless @b, an entry just written, measures as long as it is:
-    /// what its walk reads back is what was written.
     fn assert_len(&self, b: &[u8]) {
         let len = self.len_in(b).unwrap_or_else(|e| panic!("an entry its List can't measure: {e}"));
         assert_eq!(len, b.len(), "{}: an entry its List measures as another length", core::any::type_name::<E>());
@@ -1693,8 +1708,6 @@ fn ragged<E: ?Sized>(len: usize) -> VStructError {
 /// entry's length trusted, as C trusts it - a reference to one is had only as
 /// the tail of a Validated container; Unvalidated, each checked against
 /// what's left, an error ending the walk.
-///
-/// A List that grows, its own, is a ListBuf's.
 #[repr(transparent)]
 pub struct List<E: ?Sized, S: State, End = Exact> {
     _entries: PhantomData<(S, End, E)>,
@@ -1723,7 +1736,6 @@ impl<E: ?Sized, S: State, End> List<E, S, End> {
     }
 }
 
-/// Its words: a DST's tail, as a collect makes it - whole u64s.
 unsafe impl<E: ?Sized, S: State, End> Unsized for List<E, S, End> {
     type Elem = u64;
     const TAIL: usize = 0;
@@ -1740,7 +1752,6 @@ unsafe impl<E: ?Sized, S: State, End> Unsized for List<E, S, End> {
 }
 
 impl<E: ?Sized, End> List<E, Validated, End> {
-    /// No words, so no entries.
     pub fn empty() -> &'static Self {
         unsafe { &*(&[] as *const [u64] as *const Self) }
     }
@@ -1778,8 +1789,6 @@ where
         Entries { rest: self.as_bytes(), at: 0, m, err: None, _entry: PhantomData }
     }
 
-    /// iter_by(), from byte @at: an entry's start, or the walk reads what
-    /// isn't one as one - its caller's word.
     pub(crate) fn iter_by_from<M: Measure<E>>(&self, m: M, at: usize) -> Entries<'_, E, S, End, M> {
         let rest = self.as_bytes().get(at..).unwrap_or_default();
         Entries { rest, at, m, err: None, _entry: PhantomData }
@@ -1839,7 +1848,6 @@ where
         self.walk_from(at)
     }
 
-    /// walk_from(), to edit.
     fn walk_from_mut(&mut self, at: usize) -> EntriesMut<'_, E, Validated, End> {
         let rest = plain_bytes_mut(&mut self.words).get_mut(at..).unwrap_or_default();
         EntriesMut { rest, at, m: SelfLen, err: None, _entry: PhantomData }
@@ -1905,8 +1913,6 @@ where
     }
 }
 
-/// A List being written: its entries one after another from its start, each
-/// written whole - a List's own, rewrite(), or room for one, new().
 pub struct ListWriter<'a, E: ?Sized> {
     rest:    &'a mut [u8],
     written: usize,
@@ -1914,14 +1920,11 @@ pub struct ListWriter<'a, E: ?Sized> {
 }
 
 impl<'a, E: ?Sized> ListWriter<'a, E> {
-    /// Entries written into @room, from its start: what's in it till then
-    /// isn't theirs.
     pub fn new<U: Plain>(room: &'a mut [U]) -> Self {
         const { assert!(align_of::<U>() >= align_of::<u64>(), "a List written into storage less aligned than its words") };
         ListWriter { rest: plain_bytes_mut(room), written: 0, _entry: PhantomData }
     }
 
-    /// Copies of @l's entries, next.
     pub fn push_list(&mut self, l: &List<E, Validated>) -> Result<(), VStructError> {
         let b = l.as_bytes();
         if b.len() > self.rest.len() {
@@ -1935,8 +1938,6 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
         VStructError::Overrun { ty: core::any::type_name::<E>(), want, have: self.rest.len() }
     }
 
-    /// The next @len bytes, an entry's - taken before it's written, so
-    /// what's left needn't be checked again after.
     fn take(&mut self, len: usize) -> &'a mut [u8] {
         let (slot, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
         self.rest = rest;
@@ -1944,18 +1945,14 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
         slot
     }
 
-    /// The u64s its entries take, so far.
     pub fn u64s(&self) -> usize {
         self.written.div_ceil(size_of::<u64>())
     }
 
-    /// The whole u64s left to write into.
     pub fn room(&self) -> usize {
         self.rest.len() / size_of::<u64>()
     }
 
-    /// The entry @init makes, next: as long as its head says, so the walk
-    /// reads it back.
     #[inline(always)]
     pub fn push(&mut self, init: impl DstInit<E>) -> Result<(), VStructError>
     where
@@ -1973,49 +1970,27 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
     }
 }
 
-/// A T with a default value: its head's Default, zeroes past it as long as
-/// that says - a deleted key, an empty section. What a room is made holding
-/// by Default and init_storage(). A type whose default head isn't one of it -
-/// a typed key, whose value is longer than none - has none.
 pub trait DstDefault: SelfSized + SetLen<Head: Default + Plain> {}
 
-/// The alignment a storage type asks for - a room's, a ListBuf's, a node
-/// buffer's: its unit, as aligned as a List's words, and nothing else. Not
-/// Plain, nor made but zeroed: what's stored is read and written through the
-/// storage, never as Align8s.
 #[derive(Clone, Copy, Zeroable)]
 #[repr(C, align(8))]
 pub struct Align8([u8; 8]);
 
-/// What storage is made of: Plain values, or Align8 - the storage's
-/// alignment only.
-///
 /// # Safety
-/// Every bit pattern of a Self is one, and none of its bytes is padding: what
-/// storage holds is read and written through its bytes, unit_bytes().
+/// Every bit pattern of a Self is one, and none of its bytes is padding.
 pub unsafe trait Unit: Copy + Zeroable + 'static {}
 
 unsafe impl<T: Plain + Copy + Zeroable + 'static> Unit for T {}
 unsafe impl Unit for Align8 {}
 
-/// Storage's bytes: what's stored in it, to read - for storage types, and
-/// the IO done to a buffer.
 pub fn unit_bytes<U: Unit>(u: &[U]) -> &[u8] {
-    // SAFETY: Unit - no padding
     unsafe { core::slice::from_raw_parts(u.as_ptr().cast(), size_of_val(u)) }
 }
 
-/// unit_bytes(), to write: any bytes are a Unit's.
 pub fn unit_bytes_mut<U: Unit>(u: &mut [U]) -> &mut [u8] {
-    // SAFETY: Unit - no padding, and any bytes are one
     unsafe { core::slice::from_raw_parts_mut(u.as_mut_ptr().cast(), size_of_val(u)) }
 }
 
-/// A List of its own, that grows - List<E> is a container's tail, and this
-/// the container: its entries in B - a Vec, an InlineVec - as many words as
-/// they take, so empty is nothing allocated. Each entry is put there whole by
-/// its methods - built in place, a head and its tail, or another ListBuf's -
-/// so it lends them as a Validated List, and its walks trust them.
 pub struct ListBuf<E: ?Sized, B> {
     _entries: PhantomData<fn() -> *const E>,
     buf:      B,
@@ -2030,7 +2005,6 @@ impl<E: ?Sized, B: Default> Default for ListBuf<E, B> {
 impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B> {
     const UNIT: () = assert!(<E as SelfSized>::ALIGN == align_of::<Align8>(), "a ListBuf's entries, not whole words");
 
-    /// No entries, in @buf - what was in it dropped.
     pub fn with_storage(mut buf: B) -> Self {
         buf.truncate(0);
         ListBuf { _entries: PhantomData, buf }
@@ -2050,13 +2024,10 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         unsafe { &mut *(self.words_mut() as *mut [u64] as *mut List<E, Validated>) }
     }
 
-    /// The u64s it has room for, before it grows.
     pub fn capacity(&self) -> usize {
         self.buf.capacity()
     }
 
-    /// Room for @u64s more, from @alloc: its storage's allocator, or one made
-    /// for the growth - with flags of its own.
     pub fn reserve<A>(&mut self, u64s: usize, alloc: A) -> Result<(), AllocError>
     where
         B: ReserveIn<A>,
@@ -2064,24 +2035,18 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         self.buf.reserve_in(u64s, alloc)
     }
 
-    /// No entries; its room kept.
     pub fn clear(&mut self) {
         self.buf.truncate(0)
     }
 
-    /// Its entries the ones in its first @u64s, as its List's methods left
-    /// them.
     fn set_u64s(&mut self, u64s: usize) {
         self.buf.truncate(u64s)
     }
 
-    /// The entry @init makes, added. Panics if reserve() didn't make room
-    /// for it, or no E can be as long.
     pub fn push(&mut self, init: impl DstInit<E>) {
         self.push_mut(init);
     }
 
-    /// push(), and the entry where it is - Vec::push_mut()'s.
     pub fn push_mut(&mut self, init: impl DstInit<E>) -> &mut E {
         let size = init.size().unwrap_or_else(|e| panic!("a List entry: {e}"));
         DstRoomIn::<E, _>::new_with(self.extend(size.div_ceil(size_of::<u64>())), init)
@@ -2089,23 +2054,17 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
             .into_mut()
     }
 
-    /// @u64s past its entries, zeroed, added - for what's put there. Panics if
-    /// reserve() didn't make them.
     fn extend(&mut self, u64s: usize) -> &mut [Align8] {
         let (at, cap) = (self.u64s(), self.capacity());
         self.buf.extend_zeroed(u64s)
             .unwrap_or_else(|| panic!("a List entry of {u64s} u64s at {at}, past the {cap} reserve() made"))
     }
 
-    /// All of @src's entries added after these, in room reserve() made; @src
-    /// left empty.
     pub fn append(&mut self, src: &mut Self) {
         let u64s = src.u64s();
         self.move_u64s(src, u64s)
     }
 
-    /// As many of @src's entries as fit with these in @room u64s, moved here,
-    /// in room reserve() made: whole ones, from its front.
     pub fn move_from(&mut self, src: &mut Self, room: usize) {
         let mut u64s = 0;
         for e in src.iter() {
@@ -2118,14 +2077,11 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         self.move_u64s(src, u64s)
     }
 
-    /// @src's first @u64s - whole entries - moved here, after these.
     fn move_u64s(&mut self, src: &mut Self, u64s: usize) {
         self.extend(u64s).copy_from_slice(&src.buf.elems()[..u64s]);
         src.remove_u64s(0, u64s);
     }
 
-    /// Its first @n entries dropped, the rest moved down. Panics if it has
-    /// fewer.
     pub fn drop_front(&mut self, n: usize) {
         let mut entries = self.iter();
         let u64s = (0..n).map(|_| entries.next().map(|e| size_of_val(e) / size_of::<u64>())
@@ -2134,21 +2090,17 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         self.remove_u64s(0, u64s);
     }
 
-    /// The @u64s at @at - whole entries - dropped, the rest moved down.
     fn remove_u64s(&mut self, at: usize, u64s: usize) {
         let len = self.u64s();
         self.words_mut().copy_within(at + u64s..len, at);
         self.set_u64s(len - u64s);
     }
 
-    /// The entries @keep says to, moved down, the rest dropped.
     pub fn retain(&mut self, keep: impl FnMut(&E) -> bool) {
         let kept = self.list_mut().retain_front(keep);
         self.set_u64s(kept / size_of::<u64>());
     }
 
-    /// The entry at byte @at dropped, those after it moved down: whether one
-    /// started there.
     pub fn remove_at(&mut self, at: usize) -> bool {
         let Some(len) = self.iter().with_offsets().find(|&(o, _)| o == at).map(|(_, e)| size_of_val(e)) else {
             return false;
@@ -2157,13 +2109,10 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         true
     }
 
-    /// Its entries, to edit where they are.
     pub fn iter_mut(&mut self) -> EntriesMut<'_, E, Validated> {
         self.list_mut().iter_mut()
     }
 
-    /// @f on each entry, where it is, which it may shrink - the entries after
-    /// it moving down - stopping at @f's error.
     pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut DstRoom<E>) -> Result<(), Err>)
                                     -> Result<(), Err> {
         let (mut src, mut dst, end) = (0, 0, self.u64s());
@@ -2178,8 +2127,6 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         ret
     }
 
-    /// @f on the first entry, as try_for_each_shrink()'s on each. Panics if
-    /// it has none.
     pub fn shrink_front<R>(&mut self, f: impl FnOnce(&mut DstRoom<E>) -> R) -> R {
         assert!(self.u64s() != 0, "the front entry of an empty ListBuf");
         let (ret, len, shrunk) = self.shrink_at(0, f);
@@ -2187,8 +2134,6 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         ret
     }
 
-    /// @f on the entry at u64 @at, in its own room, which it may shrink in:
-    /// and its u64s before and after.
     fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut DstRoom<E>) -> R) -> (R, usize, usize) {
         let e = self.list_mut().walk_from_mut(at * size_of::<u64>()).next().expect("an entry where the last one ended");
         let len = size_of_val(e) / size_of::<u64>();
@@ -2199,26 +2144,19 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
         (ret, len, shrunk)
     }
 
-    /// The entry at byte @at, to edit - for what keeps where its entries are,
-    /// as a write buffer's sorted refs do.
-    ///
     /// # Safety
-    /// As List::at_mut()'s.
+    /// @at is where one of its entries starts: an offset its walk gave, and
+    /// no entry before it has moved since.
     pub unsafe fn at_mut(&mut self, at: usize) -> Option<&mut E> {
         unsafe { self.list_mut().at_mut(at) }
     }
 
-    /// The entries at bytes @a and @b, to edit both: None if they're the
-    /// same one.
-    ///
     /// # Safety
-    /// As List::at_pair_mut()'s.
+    /// As at_mut()'s, of each.
     pub unsafe fn at_pair_mut(&mut self, a: usize, b: usize) -> Option<(&mut E, &mut E)> {
         unsafe { self.list_mut().at_pair_mut(a, b) }
     }
 
-    /// Where its entries are, for what reaches them apart by their offsets,
-    /// as a write buffer's flush does.
     pub fn as_mut_ptr(&mut self) -> *mut u64 {
         self.words_mut().as_mut_ptr()
     }
@@ -2387,8 +2325,6 @@ macro_rules! entries_walk {
 entries_walk!(Entries, step);
 entries_walk!(EntriesMut, step_mut, mut);
 
-/// A shared walk, walked again from where it is: what a constructor that
-/// collects it runs again, if its room was short.
 impl<E: ?Sized, S: State<Err<VStructError>: Copy>, End, M: Clone> Clone for Entries<'_, E, S, End, M> {
     fn clone(&self) -> Self {
         Entries { rest: self.rest, at: self.at, m: self.m.clone(), err: self.err, _entry: PhantomData }

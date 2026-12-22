@@ -414,7 +414,6 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
     // as many as the struct has, where it has them: a field it's built without
     // is one its twin is
     let cfgs = |f: &syn::Field| f.attrs.iter().filter(|a| a.path().is_ident("cfg")).cloned().collect::<Vec<_>>();
-    // its constructor's: each sized field as it's declared, and written
     let init_fields: Vec<_> = sized.iter().map(|f| {
         let (c, v, i, t) = (cfgs(f), &f.vis, &f.ident, &f.ty);
         quote!(#(#c)* #v #i: #t)
@@ -1278,7 +1277,6 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
     let msg = format!("{name}: padding past its head, which a length would count as elements");
     let set_msg = format!("{name}: a length its {count_path} can't say");
     out.extend(quote! {
-        // its count, of the elements past its head
         impl<S: #vs::State> #vs::SetLen for #name<S> {
             const MAX_BYTES: usize = (#tail_at).saturating_add(
                 #vs::count_max(|p: #written| p.#count_path).saturating_mul(::core::mem::size_of::<#elem>()));

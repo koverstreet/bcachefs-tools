@@ -20,6 +20,12 @@
 //! it an eighth of the way. Shrinking is checked on a CPU's every
 //! MEM_SHRINK_CHECK transactions of the function, against the sums at the
 //! last check (mem_shrink_at).
+//!
+//! TransAlloc allocates from the attempt's memory, a bump allocator: a free
+//! is nothing, and a grow is in place if what grows is the last thing
+//! allocated, else a new allocation. What it can't allocate is the restart
+//! that grows the memory - its Exhausted - so a key growing in it returns
+//! that restart, not a NoRoom.
 
 use core::alloc::Layout;
 use core::convert::Infallible;
@@ -1043,7 +1049,6 @@ unsafe impl Allocator for TransAlloc<'_, '_> {
         self.allocate(layout)
     }
 
-    /// Where it is, if it's the top - the last allocated - else moved.
     unsafe fn grow(&self, p: NonNull<u8>, old: Layout, new: Layout) -> Result<NonNull<[u8]>, AllocError> {
         let (old_u64s, new_u64s) = (old.size().div_ceil(size_of::<u64>()), new.size().div_ceil(size_of::<u64>()));
         if self.0.mem_grow_top(p.cast(), old_u64s, new_u64s) {
@@ -1066,21 +1071,16 @@ unsafe impl Alloc for TransAlloc<'_, '_> {
 
     type Exhausted = BchError;
 
-    /// The restart that grows the attempt's memory by @need.
     fn exhausted(&self, need: usize) -> BchError {
         self.0.kmalloc_grow(need.next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 }
 
-// a free is nothing, and a grow of what isn't its top allocates anew
 unsafe impl AllocFor<TransAlloc<'_, '_>> for TransAlloc<'_, '_> {}
 
 impl TransAlloc<'_, '_> {
-    /// For what the transaction holds of its attempt's memory - its
-    /// sub-buffers: the borrow of it cast away.
-    ///
-    /// XXX: until TransAttempt is reworked, and what an attempt allocates is
-    /// the attempt's.
+    /// XXX: the sub-buffers', its borrow cast away until TransAttempt is
+    /// reworked, and what an attempt allocates is the attempt's.
     ///
     /// # Safety
     /// What it allocates is dropped as the attempt ends: reset_updates().
@@ -1206,8 +1206,6 @@ impl BtreeTrans<'_> {
         Some(NonNull::new(p).unwrap_or(NonNull::dangling()))
     }
 
-    /// @p's @old u64s made @new where they are, the rest zeroed, if they're
-    /// the top: whether they were.
     fn mem_grow_top(&self, p: NonNull<u64>, old: usize, new: usize) -> bool {
         let top = self.mem_base().wrapping_add(self.attempt_mem_top.get() as usize);
         p.as_ptr().wrapping_add(old) == top && self.mem_alloc(new - old).is_some()

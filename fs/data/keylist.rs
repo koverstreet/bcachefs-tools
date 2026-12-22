@@ -3,11 +3,15 @@
 //! Keylists: whole keys back to back, added at the top and taken off the
 //! front, the rest moving down.
 //!
-//! Keylist is a ListBuf in an InlineVec: a write op's, in the op until its
-//! keys outgrow it, and an interior update's parent keys, which never do.
+//! Keylist is a ListBuf in an InlineVec, its first N u64s inline: a write
+//! op's, in the op until its keys outgrow it, and an interior update's parent
+//! keys, which never do. N is 16 by default, a typical extent key, and small
+//! enough for the stack. Its room is allocated NOIO, as it's the write
+//! path's.
 //!
 //! Its keys are Validated: each made at the top, in room reserve() made, by
-//! its constructor - push(). Its walks are the List's.
+//! its constructor - push(). Its walks are the List's. A key edited where it
+//! is, KeylistKey, may shrink, and the keys after it move down.
 
 use crate::btree::{bkey::{AnyVal, BkeyI, BKEY_U64S},
                    iter::{KeyInPlace, TransBkey}};
@@ -18,13 +22,9 @@ use crate::util::vstructs::{Align8, ListBuf, SelfSized, Unsized};
 use core::ops::{Deref, DerefMut};
 
 
-/// Whole keys back to back, the first @N u64s of them inline: each made in
-/// place by its constructor, a Validated key - so its walk trusts them. 16 by
-/// default: a typical extent key, and small enough for the stack.
 #[repr(transparent)]
 pub struct Keylist<const N: usize = 16>(ListBuf<BkeyI, InlineVec<Align8, N>>);
 
-/// A keylist's key, to edit where it is.
 pub type KeylistKey<'a> = TransBkey<'a, 'a, AnyVal, KeyInPlace<'a>>;
 
 impl<const N: usize> Keylist<N> {
@@ -32,7 +32,6 @@ impl<const N: usize> Keylist<N> {
         Keylist(ListBuf::default())
     }
 
-    /// Room for @u64s more: allocated noio, as it's the write path's.
     pub fn reserve(&mut self, u64s: usize) -> Result<(), AllocError> {
         let _noio = MemallocFlags::noio();
         self.0.reserve(u64s, Global)
@@ -56,27 +55,21 @@ impl<const N: usize> Keylist<N> {
         });
     }
 
-    /// @f on each key, where it is, which it may shrink, the keys after it
-    /// moving down - stopping at @f's error, the keys it hadn't reached moved
-    /// down too.
     pub fn try_for_each_shrink<E>(&mut self, mut f: impl FnMut(KeylistKey<'_>) -> Result<(), E>)
                                   -> Result<(), E> {
         self.0.try_for_each_shrink(|k| f(TransBkey::from_cursor(k)))
     }
 
-    /// @f on the front key, as try_for_each_shrink()'s on each.
     pub fn shrink_front<R>(&mut self, f: impl FnOnce(KeylistKey<'_>) -> R) -> R {
         assert!(!self.is_empty(), "editing the front of an empty keylist");
         self.0.shrink_front(|k| f(TransBkey::from_cursor(k)))
     }
 
-    /// The rest of the keys move down.
     pub fn pop_front(&mut self) {
         assert!(!self.is_empty(), "popping the front of an empty keylist");
         self.drop_front(1);
     }
 
-    /// Its keys in increasing order - debug builds'.
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     pub fn verify_sorted(&self) {
         let mut keys = self.iter().peekable();
@@ -102,10 +95,6 @@ impl<const N: usize> DerefMut for Keylist<N> {
     }
 }
 
-/// @k's value made @val_u64s long, where its cursor holds it - its room grown,
-/// if it grows. Grown, the new u64s are zeroes - what fields past an older
-/// value read as; shrunk, the u64s it gave up are zeroed, as a cut's are.
-/// Its room's error past the room, or past what a key's u8 of u64s holds.
 pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), C::Err>
 where
     V: ?Sized,
@@ -128,7 +117,6 @@ mod tests {
         BkeyS::from(k).arm::<PtrsMut>().expect("an extent").into_list_mut()
     }
 
-    /// An inline data key at @offset with @val_u64s of value, added to @l.
     fn push(l: &mut Keylist<0>, offset: u64, val_u64s: usize) {
         l.reserve(BKEY_U64S + val_u64s).unwrap();
         l.push(BkeyI::new(pos(0, offset), InlineData::new(core::iter::repeat_n(0, val_u64s * size_of::<u64>()))));
@@ -151,7 +139,6 @@ mod tests {
         assert_eq!(l.u64s(), 2 * BKEY_U64S + 3);
     }
 
-    /// Its first two pointers dropped.
     fn drop_two(k: &mut KeylistKey<'_>) {
         let mut c = k.entries(entries, EntrySizes::ours());
         (0..2).for_each(|_| c.remove_current());

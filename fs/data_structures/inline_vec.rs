@@ -119,8 +119,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineBuf<T, N, L, A> {
         }
     }
 
-    /// Room for @additional more: if there isn't, its elements moved to a
-    /// DstVec at least twice the room, from @alloc - which frees it.
     fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
         let want = self.len().checked_add(additional).ok_or(AllocError)?;
         if want <= self.capacity() {

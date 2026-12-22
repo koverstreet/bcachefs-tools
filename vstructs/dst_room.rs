@@ -1,20 +1,48 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! DstRoom<T>: one T - SelfSized, its head saying how long it is - with room to
-//! grow into: ArrayVec's, for a single value. Its storage is a T, as long as its
-//! room. What a room is lent as, &mut DstRoom<T>, and what a Box of one grows.
+//! Variable-size values, built in place.
 //!
-//! DstRoomIn<T, B>: a room in storage B - room() - and its T. B is [E; N], its
-//! room a type parameter, or an InlineOrBoxed - InlineVec's, for a single value:
-//! its room in itself, and once that's outgrown, a boxed slice. Or an
-//! AlignedBox<[E], A>, for storage IO needs aligned further. Or a Box of any
-//! storage - of MappedPages, a bio's own pages.
+//! A DST here - a key, a journal entry, a superblock section - is never built
+//! by writing bytes and fixing up its length afterwards. It's described by a
+//! constructor, DstInit: size() is how many bytes it needs, init() writes all
+//! of them into a slot that long. Constructors compose: collect() is a head
+//! and a tail made by another constructor, its length set through SetLen;
+//! entries_by() is a List of entries, each checked against how the List's
+//! walk will measure it; CopyOf is a copy of an existing value; an iterator
+//! of plain values makes a slice.
 //!
-//! A room holds a T in T's state: what each way of making one here says, and
-//! what its Deref trusts.
+//! A constructor is written into a room. DstRoom<T> is a T and the space
+//! after it that it may grow into - a DST whose metadata is the room's
+//! length; it derefs to the T at the length its head says. A Cursor holds a
+//! room and grows it if it can: DstRoomIn, Box<DstRoom<T>, A> (alloc.rs), or a
+//! lent &mut DstRoom, which can't grow. Cursor::set() replaces the T with what
+//! a constructor makes, zeroing whatever the old one held past it; resize()
+//! changes its length, through SetLen - the one place a head's length is
+//! written. A room that can't hold what's asked fails with NoRoom, or whatever
+//! its allocator makes of the allocation it didn't get: for transaction
+//! memory, the restart that grows it.
 //!
-//! A DstRoomIn's storage is its own element type, not T's: a T's tail may be
-//! bytes under a header of words, as a typed key's value is under its bkey.
+//! DstRoomIn<T, B> is a room in storage B: [E; N], &mut [E], an InlineOrBoxed
+//! (in itself until outgrown, then a boxed slice), an AlignedBox for IO, or a
+//! Box of any storage. The storage is its own element type, not T's - a T's
+//! tail may be bytes under a header of words, as a typed key's value is under
+//! its bkey. Storage::grow() grows it to at least what's asked, zeroed; fixed
+//! storage doesn't grow. A room holds a T in T's state, which is what each way
+//! of making one says and what its Deref trusts: made holding T's default or
+//! a constructor's T, or from storage that's validated, or - for a T any bytes
+//! are - from any storage. realloc_into() moves the storage, not the T: a T
+//! read in parts, a superblock's header before the rest, may say it's longer
+//! than its room, which is why the room is being grown.
+//!
+//! EntryCursor edits the List at the end of a T in place - find an entry,
+//! then insert, remove, splice or resize there - the T's length following.
+//! Its positions are byte offsets into the List; list_start is the List's
+//! offset in the T. Entries are measured by M, as the List's walk measures
+//! them.
+//!
+//! VecStorage and ReserveIn are what a ListBuf keeps its entries in: storage
+//! as long as what's in it, grown by its own allocator or one the caller
+//! passes, with flags of its own.
 
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
@@ -24,8 +52,6 @@ use crate::{cast_plain_mut, plain_bytes, unit_bytes, unit_bytes_mut, DstDefault,
     Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
 
-/// A T as long as its room - its metadata the room's - the T itself as long as
-/// its head says: never handed out at the room's length.
 #[repr(transparent)]
 #[rustc_has_incoherent_inherent_impls]
 pub struct DstRoom<T: ?Sized>(T);
@@ -37,16 +63,12 @@ pub struct DstRoomIn<T: ?Sized, B: ?Sized> {
     buf: B,
 }
 
-/// A DstRoomIn's storage: an array of plain elements, its length a type
-/// parameter or a value - or an InlineOrBoxed's, which grows.
 pub trait Storage {
     type Elem: Unit;
 
     fn elems(&self) -> &[Self::Elem];
     fn elems_mut(&mut self) -> &mut [Self::Elem];
 
-    /// All of it, grown to at least @n elements if it grows - what it didn't
-    /// have zeroed. A fixed room doesn't, and is what it is.
     fn grow(&mut self, _n: usize) -> &mut [Self::Elem] {
         self.elems_mut()
     }
@@ -92,28 +114,19 @@ impl<S: ?Sized + Storage> Storage for &mut S {
     }
 }
 
-/// A Storage as long as what's in it, within its capacity: a Vec's, an
-/// InlineVec's - what a ListBuf keeps its entries in.
 pub trait VecStorage: Storage {
     fn capacity(&self) -> usize;
 
-    /// @n more, zeroed, if there's room for them: None, never a reallocation,
-    /// if there isn't.
     fn extend_zeroed(&mut self, n: usize) -> Option<&mut [Self::Elem]>;
 
     fn truncate(&mut self, len: usize);
 }
 
-/// A VecStorage grown by allocator @B: its own, or one its caller made for
-/// the growth - with flags of its own.
 pub trait ReserveIn<B>: VecStorage {
-    /// Room for @additional more, from @alloc.
     fn reserve_in(&mut self, additional: usize, alloc: B) -> Result<(), AllocError>;
 }
 
 impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
-    /// @buf as a room, T's default value at its front - its head's Default,
-    /// no tail: of storage it owns, or borrows.
     pub fn init_storage(buf: B) -> Self {
         Self::new_with(buf, collect(T::Head::default(), core::iter::empty::<T::Elem>()))
             .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()))
@@ -121,7 +134,6 @@ impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
 }
 
 impl<'a, T: ?Sized + SelfSized, E: Unit> DstRoomIn<T, &'a mut [E]> {
-    /// Its T, for as long as it was lent: the room given up.
     pub fn into_mut(self) -> &'a mut T {
         let () = Self::ALIGNED;
         unsafe { &mut *T::from_thin(self.buf.as_mut_ptr().cast()).cast_mut() }
@@ -129,15 +141,12 @@ impl<'a, T: ?Sized + SelfSized, E: Unit> DstRoomIn<T, &'a mut [E]> {
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
-    /// @buf as a room, the T @init makes at its front - grown for it, if it
-    /// grows: NoRoom if it can't hold it.
     pub fn new_with(buf: B, init: impl DstInit<T>) -> Result<Self, NoRoom> {
         let mut r = DstRoomIn { _t: PhantomData, buf };
         write(&mut r, init, 0)?;
         Ok(r)
     }
 
-    /// The T @init makes, in storage of its own: NoRoom if it can't hold it.
     pub fn init(init: impl DstInit<T>) -> Result<Self, NoRoom>
     where
         B: Zeroable,
@@ -146,17 +155,13 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
     }
 }
 
-/// T's default value, and the rest room for it to grow into.
 impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> Default for DstRoomIn<T, B> {
     fn default() -> Self {
         Self::init_storage(zeroed())
     }
 }
 
-/// Any bytes are a T: the one its head says.
 impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
-    /// The T @head says, zeroes past it. Panics if the room can't hold as
-    /// many as it says.
     pub fn with_head(head: T::Head) -> Self {
         let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
         unit_bytes_mut(r.buf.elems_mut())[..size_of::<T::Head>()].copy_from_slice(plain_bytes(&head));
@@ -168,8 +173,6 @@ impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
-    /// init(), made in place: for a room too big for the stack. Panics if it
-    /// can't hold the T @init makes.
     pub fn init_in_place(init: impl DstInit<T>) -> impl Init<Self> {
         init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(move |r: &mut Self| {
             write(r, init, 0).unwrap_or_else(|e| panic!("{e:?}: a {}, in its room", core::any::type_name::<T>()));
@@ -179,10 +182,6 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
 }
 
 impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoomIn<T, B> {
-    /// Its room moved to @new, zeroed: as much of its storage as fits copied.
-    /// The storage, not the T: a T read in parts - a superblock's header,
-    /// before the rest - can say it's longer than its room, which is why that's
-    /// grown.
     pub fn realloc_into(&mut self, mut new: B) {
         let keep = self.buf.elems().len().min(new.elems().len());
         new.elems_mut()[..keep].copy_from_slice(&self.buf.elems()[..keep]);
@@ -191,13 +190,10 @@ impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoomIn<T, B> {
 }
 
 impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
-    /// Its room, in bytes: the most the T may grow to.
     pub fn capacity(&self) -> usize {
         size_of_val(self.buf.elems())
     }
 
-    /// All of its storage, the T first: for a T made in place, as by
-    /// unpacking one.
     pub fn elems(&self) -> &[B::Elem] {
         self.buf.elems()
     }
@@ -208,7 +204,6 @@ impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
         self.buf.elems_mut()
     }
 
-    /// What it's stored in: for what it does besides hold the T - its IO.
     pub fn storage(&self) -> &B {
         &self.buf
     }
@@ -220,14 +215,12 @@ impl<T: ?Sized + SelfSized, B: Storage + ?Sized> DstRoomIn<T, B> {
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DstRoomIn<T, B> {
-    /// Its storage, as the room its T is in.
     pub fn room(&self) -> &DstRoom<T> {
         let () = Self::ALIGNED;
         let b = unit_bytes(self.buf.elems());
         unsafe { &*(T::from_raw(b.as_ptr(), b.len()) as *const DstRoom<T>) }
     }
 
-    /// room(), to edit.
     pub fn room_mut(&mut self) -> &mut DstRoom<T> {
         let () = Self::ALIGNED;
         let b = unit_bytes_mut(self.buf.elems_mut());
@@ -249,7 +242,6 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DerefMut for DstRoomI
     }
 }
 
-/// A T that won't fit: @need bytes, where its room has @have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoRoom {
     pub need: usize,
@@ -262,22 +254,14 @@ impl core::fmt::Display for NoRoom {
     }
 }
 
-/// A T as its constructor makes it, not yet anywhere: how long it is, and how
-/// it's written in a place that long - which holds no T till it has. What a
-/// room is made holding, DstRoomIn::new_with(), and what Cursor::set() puts
-/// where a cursor holds one.
 pub trait DstInit<T: ?Sized> {
-    /// Its length, in bytes: NoRoom if no T can be that long.
     fn size(&self) -> Result<usize, NoRoom>;
 
-    /// The T written at @slot, every byte of it.
-    ///
     /// # Safety
     /// @slot is the place of a T size() bytes long - not yet one.
     unsafe fn init(self, slot: *mut T);
 }
 
-/// A copy of @0: its bytes.
 pub struct CopyOf<'a, T: ?Sized>(pub &'a T);
 
 impl<T: ?Sized> DstInit<T> for CopyOf<'_, T> {
@@ -290,10 +274,6 @@ impl<T: ?Sized> DstInit<T> for CopyOf<'_, T> {
     }
 }
 
-/// A T of @head, its tail the A @tail makes - its elements, an iterator of
-/// them; its List, entries_by(); its arm, the arm's constructor: a DST's
-/// constructor. Its length is set as T's head says it, NoRoom past what that
-/// can, and it's padded to T's alignment with zeroes.
 pub fn collect<T, A, I>(head: T::Head, tail: I) -> Collect<T, A, I>
 where
     T: ?Sized + Unsized + SetLen,
@@ -329,7 +309,6 @@ impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T
     }
 }
 
-/// Elements, each by value: what they're collected into.
 impl<I: Iterator<Item: Plain> + Clone> DstInit<[I::Item]> for I {
     #[inline]
     fn size(&self) -> Result<usize, NoRoom> {
@@ -353,8 +332,6 @@ impl<I: Iterator<Item: Plain> + Clone> DstInit<[I::Item]> for I {
     }
 }
 
-/// A List of the entries @entries make, each as long as @m says - its walk's
-/// measure: SelfLen, its own head - and zeroes to the u64.
 pub fn entries_by<E, M, J>(m: M, entries: J) -> EntriesBy<E, M, J::IntoIter>
 where
     E: ?Sized + Unsized,
@@ -394,13 +371,10 @@ where
 }
 
 impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
-    /// The room @t is in: as long as it - one it can shrink in.
     pub fn of_mut(t: &mut T) -> &mut Self {
         unsafe { &mut *(t as *mut T as *mut Self) }
     }
 
-    /// The room at @p, @bytes long.
-    ///
     /// # Safety
     /// @p is a T, the caller's to edit for 'a, and the @bytes from it,
     /// initialized, are its room.
@@ -408,13 +382,10 @@ impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
         unsafe { &mut *(T::from_raw_mut(p, bytes) as *mut Self) }
     }
 
-    /// Its room, in bytes from the T's start: what the T may grow to where it
-    /// is.
     pub fn capacity(&self) -> usize {
         size_of_val(self)
     }
 
-    /// NoRoom if a T of @bytes won't fit.
     fn fits(&self, bytes: usize) -> Result<(), NoRoom> {
         let have = self.capacity();
         if bytes > have {
@@ -423,8 +394,6 @@ impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
         Ok(())
     }
 
-    /// Its room, if a T of @bytes fits: its bytes, from the T's start.
-    ///
     /// # Safety
     /// What's in them is a T only once the caller has written one.
     unsafe fn room_bytes(&mut self, bytes: usize) -> Result<&mut [u8], NoRoom> {
@@ -433,7 +402,6 @@ impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
     }
 }
 
-/// Its T, as long as its head says.
 impl<T: ?Sized + SelfSized> Deref for DstRoom<T> {
     type Target = T;
 
@@ -448,27 +416,16 @@ impl<T: ?Sized + SelfSized> DerefMut for DstRoom<T> {
     }
 }
 
-/// What holds a T's room - a DstRoomIn's storage, a Box of one, a room lent -
-/// and grows it, if it can: what a T that changes its size is edited through,
-/// and what a T is written to.
 pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
-    /// What its room fails to hold a T with: its storage's.
     type Err: From<NoRoom> + core::fmt::Debug;
     type Reborrow<'b>: Cursor<T, Err = Self::Err> where Self: 'b;
 
-    /// The room it holds.
     fn room(&self) -> &DstRoom<T>;
 
-    /// room(), to edit.
     fn room_mut(&mut self) -> &mut DstRoom<T>;
 
-    /// Its room at least @bytes long - grown, if it grows: its error if it
-    /// can't be.
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Err>;
 
-    /// Its room grown to hold a T of @bytes, and its bytes, from the T's
-    /// start: its error if it can't be.
-    ///
     /// # Safety
     /// What's in them is a T only once the caller has written one.
     unsafe fn room_bytes<'a>(&'a mut self, bytes: usize) -> Result<&'a mut [u8], Self::Err>
@@ -479,8 +436,6 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         Ok(unsafe { self.room_mut().room_bytes(bytes) }?)
     }
 
-    /// Its T made @bytes long - what it gains zeroes, what it gives up zeroed:
-    /// its error, and the T as it was, past its room or what a T can say.
     fn resize(&mut self, bytes: usize) -> Result<(), Self::Err>
     where
         T: SetLen<Head: Plain>,
@@ -493,16 +448,11 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         Ok(())
     }
 
-    /// The T it holds replaced by the one @init makes - its room made as
-    /// long, what the old T held past it zeroed: its error, and the T as it
-    /// was, if it can't be.
     fn set(&mut self, init: impl DstInit<T>) -> Result<(), Self::Err> {
         let old = size_of_val::<T>(self.room());
         write(self, init, old)
     }
 
-    /// Its T's List @list, at its first entry - @list the T's last part, run
-    /// to its end: to find an entry in, and edit it there.
     fn entries<E, End, M, L>(&mut self, list: L, m: M) -> EntryCursor<'_, Self, T, E, End, M, L>
     where
         E: ?Sized,
@@ -513,16 +463,13 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         let t_end = (&raw const *t).cast::<u8>().wrapping_add(t_len);
         let l = list(t);
         assert!(core::ptr::eq(l.as_bytes().as_ptr_range().end, t_end), "an entry cursor in a List not at its T's end");
-        let start = t_len - l.as_bytes().len();
-        EntryCursor { c: self, list, m, start, at: 0, _t: PhantomData }
+        let list_start = t_len - l.as_bytes().len();
+        EntryCursor { c: self, list, m, list_start, at: 0, _t: PhantomData }
     }
 
-    /// The same T, in the same room, lent.
     fn reborrow(&mut self) -> Self::Reborrow<'_>;
 }
 
-/// The T @init makes, written over @c's room - what @old bytes of it held
-/// past the T zeroed: its error, and the room as it was, if it can't hold it.
 fn write<T, C>(c: &mut C, init: impl DstInit<T>, old: usize) -> Result<(), C::Err>
 where
     T: ?Sized + SelfSized + Unsized,
@@ -535,17 +482,13 @@ where
     Ok(())
 }
 
-/// A cursor's T's List, at one of its entries or its end - found by walking
-/// it, and its room lent, so what it's at is an entry: LinkedList's
-/// CursorMut. Its edits are the T's, the T's length following.
 pub struct EntryCursor<'c, C: ?Sized, T: ?Sized, E: ?Sized, End, M, L> {
-    c:     &'c mut C,
-    list:  L,
-    m:     M,
-    /// The List's offset in the T, and the cursor's in the List: bytes.
-    start: usize,
-    at:    usize,
-    _t:    PhantomData<fn(&mut T) -> (&mut E, End)>,
+    c:          &'c mut C,
+    list:       L,
+    m:          M,
+    list_start: usize,
+    at:         usize,
+    _t:         PhantomData<fn(&mut T) -> (&mut E, End)>,
 }
 
 impl<C, T, E, End, M, L> EntryCursor<'_, C, T, E, End, M, L>
@@ -557,8 +500,6 @@ where
     M: Measure<E>,
     L: Fn(&mut T) -> &mut List<E, Validated, End>,
 {
-    /// Moved on to the first entry from where it is that @f says, by its
-    /// offset in the List and itself: false, and at the List's end, if none.
     pub fn find(&mut self, mut f: impl FnMut(usize, &E) -> bool) -> bool {
         let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, self.at);
         let (at, found) = loop {
@@ -573,13 +514,10 @@ where
         found
     }
 
-    /// Where it's at, in bytes from the List's start.
     pub fn offset(&self) -> usize {
         self.at
     }
 
-    /// The bytes the @n entries from where it's at take, and the List's bytes
-    /// after them. Panics if there aren't @n.
     fn span(&mut self, n: usize) -> (usize, usize) {
         let at = self.at;
         let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, at);
@@ -588,11 +526,8 @@ where
         (old, w.bytes_left())
     }
 
-    /// The @old bytes where it's at, @tail after them, made @new, written by
-    /// @f - those after moved, what the T gives up zeroed, its length set: its
-    /// error, and the T as it was, if it can't be that long.
     fn rewrite(&mut self, (old, tail): (usize, usize), new: usize, f: impl FnOnce(&M, &mut [u8])) -> Result<(), C::Err> {
-        let at = self.start + self.at;
+        let at = self.list_start + self.at;
         let (t_old, t_new) = (at + old + tail, T::fits(at + new + tail)?);
         let b = unsafe { self.c.room_bytes(t_new.max(t_old)) }?;
         b.copy_within(at + old..t_old, at + new);
@@ -602,9 +537,6 @@ where
         Ok(())
     }
 
-    /// The @n entries from where it's at replaced by the one @init makes -
-    /// Vec::splice()'s, of one entry: it's then at it. Panics if there aren't
-    /// @n.
     pub fn splice(&mut self, n: usize, init: impl DstInit<E>) -> Result<(), C::Err> {
         let (span, need) = (self.span(n), init.size()?);
         self.rewrite(span, need, |m, b| {
@@ -613,21 +545,15 @@ where
         })
     }
 
-    /// The entry @init makes put in where it's at - Vec::insert()'s: it's
-    /// then at the new one, the one that was there after it.
     pub fn insert(&mut self, init: impl DstInit<E>) -> Result<(), C::Err> {
         self.splice(0, init)
     }
 
-    /// The entry it's at taken out: it's then at the one after. Panics at the
-    /// List's end.
     pub fn remove_current(&mut self) {
         let span = self.span(1);
         self.rewrite(span, 0, |_, _| {}).expect("a T shrunk, in its room");
     }
 
-    /// The entry it's at made @bytes long - cut, or grown, its new bytes
-    /// zeroes - its own count following. Panics at the List's end.
     pub fn resize_current(&mut self, bytes: usize) -> Result<(), C::Err>
     where
         E: SetLen<Head: Plain>,
@@ -667,7 +593,6 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> 
     }
 }
 
-/// A room as itself: what won't fit is NoRoom.
 impl<T: ?Sized + SelfSized + Unsized> Cursor<T> for DstRoom<T> {
     type Err = NoRoom;
     type Reborrow<'b> = &'b mut DstRoom<T> where Self: 'b;
@@ -689,8 +614,7 @@ impl<T: ?Sized + SelfSized + Unsized> Cursor<T> for DstRoom<T> {
     }
 }
 
-/// A cursor, lent: its T in its room - growing, if it grows. Its reborrow is
-/// the cursor's, not one more reference deep.
+// a reborrow of a lent cursor is the cursor's, not one more reference deep
 impl<T: ?Sized + SelfSized + Unsized, C: ?Sized + Cursor<T>> Cursor<T> for &mut C {
     type Err = C::Err;
     type Reborrow<'b> = C::Reborrow<'b> where Self: 'b;
@@ -727,24 +651,17 @@ unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoomIn<T, B> {}
 // #[repr(transparent)] over B: None is its None
 unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
 
-/// Any storage as a room holding what it holds: a T any bytes are -
-/// Unvalidated. A Validated T's room is made holding one: init_storage(),
-/// T's empty value; new_with(), the one a constructor makes; validate().
 impl<T: ?Sized + Plain, B: Storage> DstRoomIn<T, B> {
-    /// @buf as a room, holding what it holds.
     pub fn from_storage(buf: B) -> Self {
         DstRoomIn { _t: PhantomData, buf }
     }
 
-    /// What it's stored in, to edit: as any bytes are a T.
     pub fn storage_mut(&mut self) -> &mut B {
         &mut self.buf
     }
 }
 
 impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
-    /// from_storage(), of a T that not any bytes are.
-    ///
     /// # Safety
     /// @buf holds a T, in T's state.
     pub unsafe fn from_storage_unchecked(buf: B) -> Self {
@@ -753,8 +670,6 @@ impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
 }
 
 impl<T: ?Sized + InState, B: Storage> DstRoomIn<T, B> {
-    /// The same room, its T Validated: @validate is given its storage, and
-    /// returns the Validated T it made of its front - or an error.
     pub fn validate<E>(mut self, validate: impl FnOnce(&mut [B::Elem]) -> Result<&mut T::In<Validated>, E>)
         -> Result<DstRoomIn<T::In<Validated>, B>, E>
     {
