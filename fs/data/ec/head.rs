@@ -137,7 +137,7 @@ impl Fs {
         let rcu = read_lock();
 
         let all = devs;
-        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| ca.mi.durability() == 0) {
+        for ca in self.devs_rcu_in(all.iter_ones(), &rcu).filter(|ca| ca.mi.durability() == 0 || ca.is_zoned()) {
             devs.set(ca.dev_idx.into(), false);
         }
 

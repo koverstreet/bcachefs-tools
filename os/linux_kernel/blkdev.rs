@@ -7,10 +7,12 @@ use crate::c;
 use crate::os::kernel::dev_from_kernel;
 use crate::posix::dev::dev_t;
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
+use crate::os::bio::{Bio, BioBox, BioSubmit, BlkStatus};
 use crate::os::kobject::Kobject;
 use crate::util::Printbuf;
 use crate::util::alloc::Vec;
 use core::ffi::{c_void, CStr};
+use core::num::NonZeroU8;
 use core::ptr::NonNull;
 
 pub type BlockDevice = c::block_device;
@@ -149,6 +151,21 @@ pub fn issue_discard(bdev: &BlockDevice, sector: u64, nr_sectors: u64, gfp: crat
 pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
     let bdev = core::ptr::from_ref(bdev).cast_mut();
     unsafe { c::bdev_is_zoned(bdev).then(|| c::bdev_zone_sectors(bdev)) }
+}
+
+pub fn max_zone_append_sectors(bdev: &BlockDevice) -> u32 {
+    unsafe { c::bdev_max_zone_append_sectors(core::ptr::from_ref(bdev).cast_mut()) }
+}
+
+pub fn max_segments(bdev: &BlockDevice) -> u32 {
+    u32::from(unsafe { c::bdev_max_segments(core::ptr::from_ref(bdev).cast_mut()) })
+}
+
+/// Reset the zone at @sector, and wait.
+pub fn zone_reset(bdev: &BlockDevice, sector: u64) -> Result<(), BlkStatus> {
+    let mut bio = BioBox::<Bio>::new::<Errno, _>(0, c::req_op_REQ_OP_ZONE_RESET | c::REQ_SYNC, |b| b.init())
+        .map_err(|_| BlkStatus(NonZeroU8::new(c::BLK_STS_RESOURCE).expect("an error status")))?;
+    bio.submit_wait(bdev, sector)
 }
 
 /// The zones from the one @sector is in, onto @batch, as many as it has room

@@ -711,7 +711,7 @@
 
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{bkey_ge, BkeyS, BkeySC};
+use crate::btree::bkey::{bkey_ge, BkeyI, BkeyS, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::util::errno::Errno;
@@ -729,15 +729,16 @@ use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::util::time_stats::TimeStat;
 use crate::data::inline_data::InlineDataMut;
 use crate::data::keylist::Keylist;
-use crate::data::ptrs::{Ptrs, PtrsMut};
+use crate::data::ptrs::{EntrySizes, Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
 use crate::data::write_nocow::nocow_write;
-use crate::data::write_replicas::{InFlight, Refs, ReplicaErrs};
+use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, ReplicaDone, ReplicaErrs};
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
     BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
 use crate::fs::{Fs, WriteRef};
-use crate::locking::MemallocFlags;
+use crate::locking::{maybe_locked::Owner, MaybeLocked, MemallocFlags, SpinLockIrq};
 use crate::debug::trace::events;
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::os::bio::{BioRange, BioVecs, BvecMempool, MappedBuf, Pages};
@@ -746,16 +747,18 @@ use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
 use crate::os::kernel::{unlikely, WRITE};
 use crate::os::time::{Instant, Local};
-use crate::util::gather::{kept_size, Gather};
+use crate::util::alloc::AllocError;
+use crate::util::gather::{kept_size, Fold, Gather, NewAcc};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
 use crate::os::workqueue::Queue;
 use crate::util::{Printbuf, ToText};
-use crate::{btree_trans, ratelimit, prt};
-use pin_init::stack_pin_init;
+use crate::{btree_trans, new_lock, ratelimit, prt};
+use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use self::WriteFlags as w;
 use crate::journal::flush_wait::{Flush, FlushWait};
 use core::fmt;
+use core::marker::PhantomData;
 use core::pin::Pin;
 use cstruct_macros::{args_stored_once, Init, bitfield, stable_enum, BitfieldMembers};
 use nestify::nest;
@@ -1183,11 +1186,62 @@ struct Batch<'f> {
     keys:    WriteKeys,
     buckets: OpenBuckets,
     wp:      Option<&'f WritePoint>,
+    extents: u16,
 }
 
 impl Batch<'_> {
     fn new() -> Self {
-        Batch { keys: WriteKeys::new(), buckets: OpenBuckets::default(), wp: None }
+        Batch { keys: WriteKeys::new(), buckets: OpenBuckets::default(), wp: None, extents: 0 }
+    }
+}
+
+/// A batch's keys, as its writer has them: unlocked till it submits an
+/// append, whose landing its Gather sets in them - locked from then on, where
+/// growing them can't reclaim: the lock's NORECLAIM scope.
+pub(crate) struct BatchKeys<'a, 'k>(Owner<'a, SpinLockIrq, &'k mut WriteKeys>);
+
+impl BatchKeys<'_, '_> {
+    pub(crate) fn reserve(&mut self, u64s: usize) -> Result<(), AllocError> {
+        self.0.get().reserve(u64s)
+    }
+
+    pub(crate) fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
+        self.0.get().push_with(room, f)
+    }
+}
+
+/// What a batch's replicas came to: the devices that failed - and as each
+/// append lands, where, set in the batch's keys.
+pub(crate) struct BatchDone<'k>(ReplicaErrs, PhantomData<&'k mut WriteKeys>);
+
+#[pin_data]
+pub(crate) struct BatchAcc<'k> {
+    #[pin]
+    errs: <ReplicaErrs as Fold>::Acc,
+    #[pin]
+    keys: MaybeLocked<SpinLockIrq, &'k mut WriteKeys>,
+}
+
+impl<'k> BatchAcc<'k> {
+    fn new(keys: &'k mut WriteKeys) -> impl PinInit<Self> {
+        pin_init!(Self { errs <- ReplicaErrs::acc(), keys <- MaybeLocked::new(new_lock!(keys)) })
+    }
+}
+
+impl<'k> Fold for BatchDone<'k> {
+    type Item = ReplicaDone;
+    type Acc = BatchAcc<'k>;
+
+    fn fold(acc: &BatchAcc<'k>, v: ReplicaDone) {
+        match v {
+            ReplicaDone::Written => {}
+            ReplicaDone::Failed(dev, status) => ReplicaErrs::fold(&acc.errs, Some((dev, status))),
+            ReplicaDone::Landed(l) => write_land_ptrs(&mut acc.keys.lock(), &l),
+        }
+    }
+
+    fn result(acc: &BatchAcc<'k>) -> Self {
+        BatchDone(ReplicaErrs::result(&acc.errs), PhantomData)
     }
 }
 
@@ -1286,12 +1340,13 @@ enum Next<'a> {
     End(BatchEnd),
 }
 
-/// The batch's next extent, its sectors allocated - its key and open buckets
-/// on @batch - and its data written out of @data. Out of line and not async:
+/// The batch's next extent, its sectors allocated - its key on @keys, its open
+/// buckets on @buckets - and its data written out of @data. Out of line and not async:
 /// its transaction and memalloc scope go before its replicas are waited on.
-fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
+#[allow(clippy::too_many_arguments)]
+fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut BatchKeys<'_, '_>,
+                       buckets: &mut OpenBuckets, wp: &mut Option<&'f WritePoint>, extents: &mut u16,
                        data: &mut BioRange<'s>, update: Option<&DataUpdateIndex>) -> Next<'s> {
-    let Batch { keys, buckets, wp } = batch;
     let (in_caller, stuck) = (st.in_caller, st.stuck);
     let _noio = MemallocFlags::noio();
     let trans = btree_trans!(fs);
@@ -1359,6 +1414,8 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
     };
 
     l.open_buckets_get(buckets);
+    *extents += 1;
+    l.set_extent(*extents);
     let ret = write_extent(fs, op, st, keys, data, update, &mut l);
 
     /*
@@ -1394,17 +1451,19 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &
 async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
                          data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
 {
-    stack_pin_init!(let done = Gather::new());
-    let io = InFlight::new(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
+    let Batch { keys, buckets, wp, extents } = batch;
+    stack_pin_init!(let done = Gather::<BatchDone<'_>, _>::new_with(BatchAcc::new(keys)));
+    let io = InFlight::folding(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
+    let mut keys = BatchKeys(unsafe { done.acc().keys.owner() });
 
     let end = loop {
         /* +1 for possible cache device: */
-        if usize::from(op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
-           batch.keys.reserve(WRITE_EXTENT_U64s_MAX).is_err() {
+        if usize::from(op.bits.nr_replicas()) + 1 > buckets.remaining_capacity() ||
+           keys.reserve(WRITE_EXTENT_U64s_MAX).is_err() {
             break BatchEnd::More(None);
         }
 
-        let next = next_extent(fs, op, st, batch, data, update);
+        let next = next_extent(fs, op, st, &mut keys, buckets, wp, extents, data, update);
         let Extent { data: written, dests, end, reserved } = match next {
             Next::Extent(e) => e,
             Next::Again => continue,
@@ -1419,6 +1478,9 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
                 (b.range(), reserved || WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn())
             }
         };
+        if dests.iter().any(|r| matches!(r.dest, Dest::Append { .. })) {
+            keys.0.set_locked();
+        }
         io.submit_replicas::<DevWriteRefKind>(range, &dests, Refs::Get);
 
         if let Some(ret) = end {
@@ -1430,15 +1492,26 @@ async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch:
         }
     };
 
+    drop(keys);
+
     /* failed before finding a write point: nothing submitted, nothing to wait for */
-    let errs = match batch.wp {
-        Some(wp) => {
-            st.in_caller = false;
-            io.wait(Resume::single_thread_queue(wp.index_updates())).await
+    let Some(wp) = *wp else { return (end, ReplicaErrs::default()) };
+    st.in_caller = false;
+    (end, io.wait(Resume::single_thread_queue(wp.index_updates())).await.0)
+}
+
+fn write_land_ptrs(keys: &mut WriteKeys, l: &Landed) {
+    let mut sector = l.sector;
+    let _ = keys.try_for_each_shrink(|mut k| {
+        let Some(mut p) = k.reborrow().arm::<PtrsMut>() else { return Ok(()) };
+        let sectors = p.crcs(EntrySizes::ours()).next().map_or(u64::from(p.k().size), |c| u64::from(c.compressed_size));
+        if let Some(ptr) = p.ptrs_mut(EntrySizes::ours())
+            .find(|ptr| ptr.dev() == l.dev && ptr.offset() == u64::from(l.extent)) {
+            ptr.set_offset(sector);
+            sector += sectors;
         }
-        None => ReplicaErrs::default(),
-    };
-    (end, errs)
+        Ok::<(), core::convert::Infallible>(())
+    });
 }
 
 /// @data_len of @data written into a key, inline, on @keys, at @st's position

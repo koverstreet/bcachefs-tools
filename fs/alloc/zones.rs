@@ -16,9 +16,10 @@
 //! data only - btree nodes, journal entries, stripe blocks and superblocks are
 //! written at offsets they name - and nothing on it is written in place: no
 //! nocow, no unwritten extents (fallocate reserves instead). Userspace writes
-//! none. An append can't be split, so a write to one is bounced into a bio made
-//! to fit: the device's append limit, what its queue's segments hold of bounce
-//! bvecs, in whole blocks.
+//! none. An append can't be split, so an extent written to one is cut to what
+//! one append takes of its bvecs - AppendLimit, the device's limits on its
+//! bytes and segments - in whole blocks; a moved extent that doesn't fit is
+//! rewritten.
 //!
 //! Which zones are empty isn't kept: a free bucket's zone usually is, reset as
 //! the bucket was discarded (alloc/discard.rs, whatever the discard option
@@ -42,12 +43,13 @@ use crate::c;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, DataTypes, SbLayout};
-use crate::fs::{Dev, StateLockWrite};
+use crate::fs::{Dev, Fs, StateLockWrite};
 use crate::locking::Guard as _;
 use crate::util::alloc::Vec;
 use crate::util::rcu::{read_lock, RcuArray};
+use crate::os::bio::{pages, BioRange};
 use crate::os::blkdev::{self, BlockDevice};
-use crate::sb::members::MemberCpu;
+use crate::sb::members::{DevWriteRefKind, MemberCpu};
 use crate::util::Printbuf;
 use crate::util::errno::Errno;
 use crate::{prt, sb_err_on};
@@ -59,6 +61,32 @@ pub struct ZoneRun {
 }
 
 pub type ZoneRuns = RcuArray<ZoneRun>;
+
+#[derive(Clone, Copy)]
+pub struct AppendLimit {
+    pub sectors:  u32,
+    pub segments: u32,
+}
+
+impl AppendLimit {
+    pub fn min(self, o: Self) -> Self {
+        AppendLimit { sectors: self.sectors.min(o.sectors), segments: self.segments.min(o.segments) }
+    }
+
+    fn bytes(&self) -> u32 {
+        self.sectors.min(u32::MAX >> 9) << 9
+    }
+
+    pub fn fit(&self, data: BioRange<'_>, block_bytes: u32) -> u32 {
+        let n = data.first_segments_len(self.segments).min(self.bytes());
+        n - n % block_bytes
+    }
+
+    pub fn bounce(&self, block_bytes: u32) -> u32 {
+        let n = self.bytes().min(pages::max_size(self.segments.min(c::BIO_MAX_VECS) as u16) as u32);
+        n - n % block_bytes
+    }
+}
 
 fn run_of(runs: &[ZoneRun], b: u64) -> Option<ZoneRun> {
     Eytzinger0::find_le_by(runs, |r| r.start.cmp(&b)).map(|i| runs[i])
@@ -159,19 +187,18 @@ pub fn zones_check(runs: &[ZoneRun], bucket_sectors: u64, nbuckets: u64, data_al
     Ok(())
 }
 
-pub(crate) fn zones_attach(state: &StateLockWrite<'_>, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu,
+pub(crate) fn zones_attach(fs: &Fs, state: &StateLockWrite<'_>, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu,
                            layout: &SbLayout, err: &mut Printbuf) -> Result<(), BchError> {
-    let ret = zones_attach_read(bdev, mi, layout, err);
+    let ret = zones_attach_read(fs, ca, bdev, mi, layout, err);
     let runs = ret.as_deref().unwrap_or(&[]);
     state.writer_of(&ca.zones).rebuild(runs.len(), |t| t.copy_from_slice(runs))
-        .or_else(|_| ca.fs().throw(Errcode::ENOMEM_dev_zones))?;
+        .or_else(|_| fs.throw(Errcode::ENOMEM_dev_zones))?;
     ca.zoned.set(!runs.is_empty());
     ret.map(|_| ())
 }
 
-fn zones_attach_read(bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout, err: &mut Printbuf)
-    -> Result<Vec<ZoneRun>, BchError>
-{
+fn zones_attach_read(fs: &Fs, ca: &Dev, bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout,
+                     err: &mut Printbuf) -> Result<Vec<ZoneRun>, BchError> {
     if blkdev::zone_sectors(bdev).is_none() {
         return Ok(Vec::new());
     }
@@ -179,6 +206,19 @@ fn zones_attach_read(bdev: &BlockDevice, mi: &MemberCpu, layout: &SbLayout, err:
     let nbuckets = blkdev::capacity(bdev) / bucket_sectors;
     let runs = zones_read(Zones::new(0, |s, b| blkdev::report_zones(bdev, s, b)), bucket_sectors, nbuckets, err)?;
     zones_check(&runs, bucket_sectors, nbuckets, mi.data_allowed, layout, err)?;
+    if runs.is_empty() {
+        return Ok(runs);
+    }
+
+    let append = AppendLimit { sectors: blkdev::max_zone_append_sectors(bdev), segments: blkdev::max_segments(bdev) };
+    if cfg!(kernel) && append.bounce(fs.block_bytes() as u32) == 0 {
+        prt!(err, "a zoned device's appends take less than a block: {} sectors, {} segments\n",
+             append.sectors, append.segments);
+        return Err(Errcode::dev_zones_invalid.into());
+    }
+    ca.zone_append_sectors.set(append.sectors);
+    ca.zone_append_segments.set(append.segments);
+
     Ok(runs)
 }
 
@@ -189,6 +229,23 @@ impl Dev {
 
     pub fn zone_is_seq(&self, b: u64) -> bool {
         self.zoned.get() && self.zones.with(|runs| run_of(runs, b).is_some_and(|r| r.seq))
+    }
+
+    pub fn zone_append(&self) -> AppendLimit {
+        AppendLimit { sectors: self.zone_append_sectors.get(), segments: self.zone_append_segments.get() }
+    }
+
+    pub fn zone_make_empty(&self, b: u64) -> Result<(), BchError> {
+        let Some(ca) = self.fs().dev_get_ioref::<DevWriteRefKind>(u32::from(self.dev_idx)) else {
+            return Err(Errcode::device_offline.into());
+        };
+        let sector = self.bucket_to_sector(b);
+        let mut z = Vec::with_capacity(1).map_err(|_| BchError::from(Errcode::ENOMEM_dev_zones))?;
+        blkdev::report_zones(ca.bdev(), sector, &mut z)?;
+        if z.first().is_none_or(|z| u32::from(z.cond) != c::blk_zone_cond_BLK_ZONE_COND_EMPTY) {
+            blkdev::zone_reset(ca.bdev(), sector)?;
+        }
+        Ok(())
     }
 
     pub fn zones_to_text(&self, out: &mut Printbuf) {
@@ -203,5 +260,7 @@ impl Dev {
         for i in tree.iter() {
             prt!(out, "{}-{}\t{}\n", runs[i].start, end(i), if runs[i].seq { "sequential" } else { "conventional" });
         }
+        prt!(out, "append_sectors\t{}\nappend_segments\t{}\n",
+             self.zone_append_sectors.get(), self.zone_append_segments.get());
     }
 }

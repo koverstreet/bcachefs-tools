@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A bio to a device, holding the device's io ref for its IO - and a nocow
-//! write's, the lock on the bucket it writes: given to its IO by
+//! write's, the lock on the bucket it writes, or an append's, its extent's
+//! number in its write's batch and the zone it's to: given to its IO by
 //! BioBox::submit_gathered(), its end all in its endio - its latency, its
 //! result accounted against the device, the bucket unlocked - and its failure
-//! put to its gather there.
+//! put to its gather there; an append's, where it landed, which the block
+//! layer leaves in bi_sector - outside the zone it was sent to, it failed.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
@@ -15,6 +17,8 @@ use crate::c;
 use crate::sb::{members_format::MemberErrorType, members::BlockDev};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::util::{gather::{Fold, NewAcc}, rcu_pending::RcuRealloc, Printbuf};
+use crate::data::write::BatchDone;
+use crate::data::write_replicas::{Landed, ReplicaDone};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::time::{Instant, Local};
 use crate::data::ptrs::{dev_to_text, IoFailures};
@@ -25,6 +29,17 @@ use crate::data::nocow_locking::NocowKind;
 use crate::os::bio::{AtEnd, Bio, BioOwns, BlkStatus, Data, Gathered, HoldsDev};
 use crate::os::blkdev::BlockDevice;
 
+fn is_write(op: u32) -> bool {
+    op == c::req_op_REQ_OP_WRITE || op == c::req_op_REQ_OP_ZONE_APPEND
+}
+
+#[derive(Clone, Copy)]
+pub enum Holding {
+    Nothing,
+    Nocow(u64),
+    Append { extent: u16, zone: u64 },
+}
+
 #[pin_data]
 #[repr(C)]
 #[derive(cstruct_macros::RcuHead)]
@@ -34,7 +49,7 @@ pub struct DevBio<B: BioOwns = Data> {
     submit_time: Instant<Local>,
     /* a write with data, not FUA, which the device may hold in its cache */
     unflushed:   bool,
-    nocow:       Option<u64>,
+    holding:     Holding,
 
     #[pin]
     #[rcu_head]
@@ -56,13 +71,11 @@ impl<B: BioOwns> DevBio<B> {
     /// Made around @bio, where its bioset or its owner has it, for no device
     /// yet.
     pub fn new<E>(bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
-        Self::holding_nocow(None, bio)
+        Self::holding(Holding::Nothing, bio)
     }
 
-    /// A nocow write's, holding @nocow's lock - a bucket of the device it's
-    /// submitted to - till its end.
-    pub fn holding_nocow<E>(nocow: Option<u64>, bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
-        pin_init!(Self { ca: None, submit_time: pin_init::zeroed(), unflushed: false, nocow, bio <- bio }? E)
+    pub fn holding<E>(holding: Holding, bio: impl PinInit<Bio<B>, E>) -> impl PinInit<Self, E> {
+        pin_init!(Self { ca: None, submit_time: pin_init::zeroed(), unflushed: false, holding, bio <- bio }? E)
     }
 
     /// Its end, in its endio: its latency and its result accounted against
@@ -74,12 +87,12 @@ impl<B: BioOwns> DevBio<B> {
         let ca = this.ca.as_ref().expect("a DevBio's end, with no device: it wasn't submitted");
         let status = this.bio.raw().bi_status;
         // by the op, not the ref's kind: a btree node write holds a read ref
-        let ty = if this.bio.op() == c::req_op_REQ_OP_WRITE { MemberErrorType::write } else { MemberErrorType::read };
+        let ty = if is_write(this.bio.op()) { MemberErrorType::write } else { MemberErrorType::read };
         ca.account_io_result(ty, status == 0);
         if *this.unflushed {
             ca.write_unflushed();
         }
-        if let Some(bucket) = this.nocow.take() {
+        if let Holding::Nocow(bucket) = core::mem::replace(this.holding, Holding::Nothing) {
             ca.fs().nocow_locks.unlock_bucket(pos(ca.dev_idx.into(), bucket), NocowKind::Update);
         }
         (ca, status)
@@ -93,7 +106,7 @@ impl<B: BioOwns> HoldsDev for DevBio<B> {
 
     fn hold(self: Pin<&mut Self>, ca: BlockDev) {
         let this = self.project();
-        *this.unflushed = this.bio.op() == c::req_op_REQ_OP_WRITE && this.bio.raw().bi_iter.bi_size != 0 &&
+        *this.unflushed = is_write(this.bio.op()) && this.bio.raw().bi_iter.bi_size != 0 &&
             this.bio.opf() & c::REQ_FUA == 0;
         *this.submit_time = Instant::now();
         *this.ca = Some(ca);
@@ -190,10 +203,24 @@ impl<B: BioOwns, const N: usize> Gathered<DevErrs<N>> for DevBio<B> {
     }
 }
 
+impl<B: BioOwns> Gathered<BatchDone<'_>> for DevBio<B> {
+    fn done(self: Pin<&mut Self>, _: Result<(), BlkStatus>) -> ReplicaDone {
+        let (holding, sector) = (self.holding, self.bio.raw().bi_iter.bi_sector);
+        let (ca, status) = self.end();
+        match (status, holding) {
+            (0, Holding::Append { extent, zone }) if ca.sector_to_bucket(sector) == ca.sector_to_bucket(zone) =>
+                ReplicaDone::Landed(Landed { dev: ca.dev_idx, extent, sector }),
+            (0, Holding::Append { .. }) => ReplicaDone::Failed(ca.dev_idx, c::BLK_STS_IOERR),
+            (0, _) => ReplicaDone::Written,
+            (s, _) => ReplicaDone::Failed(ca.dev_idx, s),
+        }
+    }
+}
+
 impl<B: BioOwns> AtEnd for DevBio<B> {
     fn at_end(&self) {
         if let Some(ca) = &self.ca {
-            let rw = if self.bio.op() == c::req_op_REQ_OP_WRITE { WRITE } else { READ };
+            let rw = if is_write(self.bio.op()) { WRITE } else { READ };
             ca.io_latency_acct(self.submit_time, rw);
         }
     }

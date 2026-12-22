@@ -604,6 +604,9 @@ pub(crate) type ObGuard<'a> = ExclusiveGuard<'a, SpinLockIrq, (), OpenBucketIden
 pub enum OpenBucketFlag {
     ON_PARTIAL_LIST = 0,
     DO_DISCARDS_FAST = 1,
+    FAILED = 2,
+    ZONE_READY = 3,
+    SEQ = 4,
 }
 
 impl OpenBucketSlot {
@@ -780,6 +783,9 @@ impl Fs {
         *nr.open_buckets_nr_free.place() -= 1;
         ob.pin.store(1, Relaxed);
         ob.data_type.set(0);
+        ob.flags.set(OpenBucketFlag::SEQ, ca.zone_is_seq(bucket));
+        ob.flags.set(OpenBucketFlag::ZONE_READY, false);
+        ob.flags.set(OpenBucketFlag::FAILED, false);
         {
             let mut l = ob.lock.lock();
             ob.sectors_free.set(ca.mi.bucket_size().into());
@@ -1430,12 +1436,15 @@ pub fn allocator_foreground_init(fs: &Fs) {
 
 impl Fs {
     /// The stripes @obs on each device of @failed are blocks of, cancelled
-    /// with its error: the writes to it failed.
+    /// with its error, and its sequential zones FAILED: the writes to it failed.
     pub fn open_buckets_write_errors(&self, obs: &OpenBuckets, failed: &IoFailures) {
         for f in failed.devs() {
             let err = f.err.unwrap_or(Errcode::data_write_io.into());
-            obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev))
-                .filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
+            let on_dev = || obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev));
+
+            on_dev().filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
+            on_dev().filter(|ob| ob.flags.get(OpenBucketFlag::SEQ))
+                .for_each(|ob| ob.flags.set(OpenBucketFlag::FAILED, true));
         }
     }
 }

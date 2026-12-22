@@ -2,16 +2,18 @@
 
 //! The block layer, for userspace: a block device is a file descriptor - a
 //! block device's, or a file's - and its bios are read, written, flushed and
-//! discarded by io_uring, or by syscall where there's none.
+//! discarded by io_uring, or by syscall where there's none. It reads a zoned
+//! device's zones, but writes no sequential zone: no zone append, no reset.
 
 use crate::c;
 use crate::util::errno::Errno;
-use crate::os::{kobject::Kobject, bio::Bio};
+use crate::os::{kobject::Kobject, bio::{Bio, BlkStatus}};
 use crate::posix::dev::dev_t;
 use crate::util::Printbuf;
 use bcachefs_sched::user::{ring_submit, ring_supported, RingIo};
 use core::ffi::{c_void, CStr};
 use core::mem::offset_of;
+use core::num::NonZeroU8;
 use core::ptr::NonNull;
 use io_uring::{opcode, squeue, types};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -160,6 +162,18 @@ pub fn zone_sectors_fd(fd: BorrowedFd<'_>) -> Option<u64> {
 
 pub fn zone_sectors(bdev: &BlockDevice) -> Option<u64> {
     zone_sectors_fd(bdev.fd())
+}
+
+pub fn max_zone_append_sectors(_bdev: &BlockDevice) -> u32 {
+    0
+}
+
+pub fn max_segments(_bdev: &BlockDevice) -> u32 {
+    c::BIO_MAX_VECS
+}
+
+pub fn zone_reset(_bdev: &BlockDevice, _sector: u64) -> Result<(), BlkStatus> {
+    Err(BlkStatus(NonZeroU8::new(c::BLK_STS_NOTSUPP).expect("an error status")))
 }
 
 /// @fd's zones from the one @sector is in, onto @batch, as many as it has

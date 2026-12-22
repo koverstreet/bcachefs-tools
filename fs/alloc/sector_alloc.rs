@@ -26,7 +26,8 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::disk_groups_format::TargetEncoded;
-use crate::alloc::foreground::{AllocRequest, OpenBuckets};
+use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets};
+use crate::alloc::zones::AppendLimit;
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
@@ -37,9 +38,11 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Bkey, BkeyType, Bpos, DataType, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
+use crate::locking::MemallocFlags;
 use crate::opts::data_type_str;
 use crate::os::kernel::unlikely;
 use crate::sb::errors::SbErrorId;
+use crate::{message, ratelimit};
 
 impl AllocRequest<'_, '_> {
     /// The devices it has copies on: its caller's, and the buckets it's got.
@@ -229,12 +232,27 @@ impl<'f> TransAttempt<'f> {
         wp.ptrs.drain(..).for_each(|i| fs.open_bucket_free_unused(i.into_ob(fs)));
         wp.ptrs = req.ptrs.take();
 
+        for ob in wp.ptrs.iter().map(|i| i.get(fs)) {
+            let (ca, b) = (ob.ca(), ob.id().bucket());
+            if ob.flags.get(OpenBucketFlag::SEQ) && !ob.flags.get(OpenBucketFlag::ZONE_READY) && !ob.flags.get(OpenBucketFlag::FAILED) {
+                self.unlock();
+                let _noio = MemallocFlags::noio();
+                match ca.zone_make_empty(b) {
+                    Ok(()) => ob.flags.set(OpenBucketFlag::ZONE_READY, true),
+                    Err(e) => {
+                        ratelimit!(ca.log()).err(message!("emptying the zone of bucket {b} on {ca} for a write: {e}"));
+                        ob.flags.set(OpenBucketFlag::FAILED, true);
+                    }
+                }
+            }
+        }
+
         // aligned to the block size - misaligned bucket sizes, from old
         // tools, or writes mixing logical and physical alignment
         let block_sectors = (fs.block_bytes() >> 9) as u32;
         wp.sectors_free = wp.ptrs.iter().map(|i| i.get(fs)).map(|ob| {
             let ca = ob.ca();
-            let free = ob.sectors_free.get();
+            let free = if ob.flags.get(OpenBucketFlag::FAILED) { 0 } else { ob.sectors_free.get() };
             let offset = ca.bucket_to_sector(ob.id().bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(free);
             let align = (offset.next_multiple_of(block_sectors.into()) - offset) as u32;
 
@@ -308,7 +326,7 @@ impl<'f> TransAttempt<'f> {
         -> Result<LockedWritePoint<'f>, BchError>
     {
         let (wp, g) = self.alloc_sectors_req(req, write_point.spec(self.fs()))?;
-        Ok(LockedWritePoint { fs: self.fs(), wp, g: Some(g) })
+        Ok(LockedWritePoint { fs: self.fs(), wp, g: Some(g), extent: 0 })
     }
 }
 
@@ -316,15 +334,20 @@ impl<'f> TransAttempt<'f> {
 /// write's pointers appended to its key from it, and dropped,
 /// alloc_sectors_done().
 pub struct LockedWritePoint<'f> {
-    fs: &'f Fs,
-    wp: &'f WritePoint,
+    fs:     &'f Fs,
+    wp:     &'f WritePoint,
     /* taken by the drop */
-    g:  Option<WritePointGuard<'f>>,
+    g:      Option<WritePointGuard<'f>>,
+    extent: u16,
 }
 
 impl<'f> LockedWritePoint<'f> {
     fn guard(&self) -> &WritePointGuard<'_> {
         self.g.as_ref().expect("locked till it's dropped")
+    }
+
+    pub fn set_extent(&mut self, extent: u16) {
+        self.extent = extent;
     }
 
     /// What its buckets have room for, for this write.
@@ -354,7 +377,13 @@ impl<'f> LockedWritePoint<'f> {
         g.sectors_allocated += u64::from(sectors);
 
         for ob in g.ptrs.iter().map(|i| i.get(fs)) {
-            let ptr = ob.ptr().with_cached(cached || (user && ob.ca().mi.durability() == 0));
+            let ca = ob.ca();
+            let mut ptr = ob.ptr().with_cached(cached || (user && ca.mi.durability() == 0));
+            if ob.flags.get(OpenBucketFlag::SEQ) {
+                assert!(self.extent != 0 && u64::from(self.extent) < ca.bucket_to_sector(1),
+                        "an append's pointer with no extent number, or one that could be an offset");
+                ptr = ptr.with_offset(self.extent.into());
+            }
             bkey_append_ptr(k, ptr).unwrap_or_else(|e| panic!("a write point's pointers past their key's room: {e}"));
 
             let free = ob.sectors_free.get();
@@ -381,10 +410,18 @@ impl<'f> LockedWritePoint<'f> {
         sectors
     }
 
+    pub fn append_limit(&self) -> Option<AppendLimit> {
+        self.guard().ptrs.iter().map(|i| i.get(self.fs)).filter(|ob| ob.flags.get(OpenBucketFlag::SEQ))
+            .map(|ob| ob.ca().zone_append()).reduce(AppendLimit::min)
+    }
+
     pub fn dests(&self) -> ArrayVec<Replica, { BKEY_PTRS_MAX as usize }> {
         self.guard().ptrs.iter().map(|i| i.get(self.fs)).map(|ob| Replica {
             dev:  ob.id().dev(),
-            dest: Dest::At(ob.ptr().offset()),
+            dest: match ob.flags.get(OpenBucketFlag::SEQ) {
+                true  => Dest::Append { zone: ob.ca().bucket_to_sector(ob.id().bucket()), extent: self.extent },
+                false => Dest::At(ob.ptr().offset()),
+            },
         }).collect()
     }
 

@@ -391,6 +391,8 @@ pub struct Dev {
     pub buckets_nouse: BucketBitmap,
     /* beside buckets_nouse: the allocator reads both for every bucket */
     pub zoned: Volatile<bool>,
+    pub zone_append_sectors:  Volatile<u32>,
+    pub zone_append_segments: Volatile<u32>,
 
     #[pin]
     #[init(BucketBitmap::init())]
@@ -1001,7 +1003,7 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
 
     {
         let _noio = MemallocFlags::noio();
-        zones_attach(state, ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
+        zones_attach(fs, state, ca, sb.bdev(), &mi, &sb.sb().layout, err)?;
     }
 
     buckets::load(&ca, sb.sb())?;
