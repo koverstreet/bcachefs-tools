@@ -47,6 +47,9 @@
 //!  - Fields, and methods that read the same either way, are both states',
 //!    written once on X<S>; methods that trust validation - that skip a check,
 //!    an entry walk trusting counts - are X<Validated>'s alone.
+//!  - A check validation makes - a walk's step is one - goes through the
+//!    state, State::check_ok(): a validated value's error is Infallible, its
+//!    failure asserted in debug builds, so what follows is code for Ok alone.
 //!  - The unsafety is here, in vstructs, not in what uses it.
 //! A change to them that breaks code holding a Validated value - reading it,
 //! editing it, making one - is the wrong change: such code isn't a route.
@@ -680,10 +683,13 @@ pub trait State: 'static {
     /// An error of a check validate makes: none, of a value validate made.
     type Err<E>;
 
-    /// @o is Some, a check validate makes: what's in it. Unreachable of a
-    /// value validate made - its checks downstream optimized out; of an
-    /// Unvalidated one, @err if it isn't.
-    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, Self::Err<E>>;
+    fn check_ok<T, E>(r: Result<T, E>) -> Result<T, Self::Err<E>>;
+
+    #[inline(always)]
+    #[track_caller]
+    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, Self::Err<E>> {
+        Self::check_ok(o.ok_or_else(err))
+    }
 
     #[inline(always)]
     #[track_caller]
@@ -727,8 +733,8 @@ impl State for Unvalidated {
     type Of<F: Family> = F::InPlace<Unvalidated>;
     type Err<E> = E;
 
-    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, E> {
-        o.ok_or_else(err)
+    fn check_ok<T, E>(r: Result<T, E>) -> Result<T, E> {
+        r
     }
 
     #[inline(always)]
@@ -754,8 +760,11 @@ macro_rules! validated_state {
 
             #[inline(always)]
             #[track_caller]
-            fn check_some<T, E>(o: Option<T>, _: impl FnOnce() -> E) -> Result<T, Infallible> {
-                Ok(checked(o))
+            fn check_ok<T, E>(r: Result<T, E>) -> Result<T, Infallible> {
+                match r {
+                    Ok(v)  => Ok(v),
+                    Err(_) => made_check_failed(),
+                }
             }
 
             #[inline(always)]
@@ -1488,18 +1497,17 @@ impl<E: SelfSized + ?Sized> Measure<E> for SelfLen {
     }
 }
 
-/// @len, a measure of the E at @b's start, if @b's first @len bytes can be
-/// one: an error if there aren't that many, or no E is that long - none,
-/// which would never end the walk.
-fn entry_len<E: Unsized + ?Sized>(b: &[u8], len: usize) -> Result<usize, VStructError> {
-    let ty = core::any::type_name::<E>();
-    if len > b.len() {
-        return Err(VStructError::Overrun { ty, want: len, have: b.len() });
+#[inline(always)]
+fn entry_len<E: ?Sized>(len: usize, have: usize) -> Result<usize, VStructError> {
+    match len {
+        0               => Err(ragged::<E>(0)),
+        _ if len > have => Err(overrun::<E>(0..len, have)),
+        _               => Ok(len),
     }
-    if len == 0 || !fits::<E>(&b[..len]) {
-        return Err(VStructError::Ragged { ty, len });
-    }
-    Ok(len)
+}
+
+fn ragged<E: ?Sized>(len: usize) -> VStructError {
+    VStructError::Ragged { ty: core::any::type_name::<E>(), len }
 }
 
 /// A vstruct's entries, one after another from its start[] - its tail, in
@@ -2037,45 +2045,46 @@ pub fn get_mut<S: State, T>(s: &mut [T], r: Range<usize>) -> Result<&mut [T], S:
     }
 }
 
-fn overrun<T>(r: Range<usize>, have: usize) -> VStructError {
+fn overrun<T: ?Sized>(r: Range<usize>, have: usize) -> VStructError {
     VStructError::Overrun { ty: core::any::type_name::<T>(), want: r.end, have }
 }
 
-/// What a walk does at each entry, by its List's state: Validated trusts its
-/// List - an entry is as long as its measure says, its bounds unchecked, as
-/// C trusts them; Unvalidated checks it against what's left, any bytes being
-/// one, and an entry that can't be is an error.
 pub trait WalkState<E: ?Sized>: State {
-    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError>;
+    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), Self::Err<VStructError>>;
 
-    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError>;
+    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8])
+                                   -> Result<(&'a mut E, &'a mut [u8]), Self::Err<VStructError>>;
 }
 
 impl<E: Unsized + ?Sized> WalkState<E> for Validated {
     #[inline(always)]
-    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
-        let len = checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok());
-        let (e, rest) = checked(rest.split_at_checked(len));
-        Ok((unsafe { &*E::from_raw(e.as_ptr(), e.len()) }, rest))
+    fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), Infallible> {
+        let len = Self::check_ok(m.len_in(rest).and_then(|len| entry_len::<E>(len, rest.len())))?;
+        let (e, rest) = rest.split_at(len);
+        Self::check(fits::<E>(e), || ragged::<E>(len))?;
+        Ok((unsafe { &*E::from_raw(e.as_ptr(), len) }, rest))
     }
 
     #[inline(always)]
-    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
-        let len = checked(entry_len::<E>(rest, checked(m.len_in(rest).ok())).ok());
-        let (e, rest) = checked(rest.split_at_mut_checked(len));
-        Ok((unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), e.len()) }, rest))
+    fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), Infallible> {
+        let len = Self::check_ok(m.len_in(rest).and_then(|len| entry_len::<E>(len, rest.len())))?;
+        let (e, rest) = rest.split_at_mut(len);
+        Self::check(fits::<E>(e), || ragged::<E>(len))?;
+        Ok((unsafe { &mut *E::from_raw_mut(e.as_mut_ptr(), len) }, rest))
     }
 }
 
 impl<E: Plain + Unsized + ?Sized> WalkState<E> for Unvalidated {
     fn step<'a, M: Measure<E>>(m: &M, rest: &'a [u8]) -> Result<(&'a E, &'a [u8]), VStructError> {
-        let (e, rest) = rest.split_at(entry_len::<E>(rest, m.len_in(rest)?)?);
-        Ok((cast(e).expect("as entry_len() said"), rest))
+        let len = entry_len::<E>(m.len_in(rest)?, rest.len())?;
+        let (e, rest) = rest.split_at(len);
+        Ok((cast(e).ok_or_else(|| ragged::<E>(len))?, rest))
     }
 
     fn step_mut<'a, M: Measure<E>>(m: &M, rest: &'a mut [u8]) -> Result<(&'a mut E, &'a mut [u8]), VStructError> {
-        let (e, rest) = rest.split_at_mut(entry_len::<E>(rest, m.len_in(rest)?)?);
-        Ok((cast_mut(e).expect("as entry_len() said"), rest))
+        let len = entry_len::<E>(m.len_in(rest)?, rest.len())?;
+        let (e, rest) = rest.split_at_mut(len);
+        Ok((cast_mut(e).ok_or_else(|| ragged::<E>(len))?, rest))
     }
 }
 
@@ -2123,7 +2132,7 @@ macro_rules! entries_walk {
                         }
                     }
                     Err(err) => {
-                        self.err = S::check_some(None::<()>, || err).err();
+                        self.err = Some(err);
                         None
                     }
                 }

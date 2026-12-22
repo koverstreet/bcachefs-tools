@@ -91,9 +91,10 @@
 //!    its own header says (CountedHead, from_bytes());
 //!  - `get()`: the arm the tag selects. Unvalidated, an error if the tag
 //!    isn't one of ours or the arm's header says it's longer than the
-//!    storage holds (ArmError); Validated, Err(the tag), and an arm that
-//!    doesn't fit a bug. Shared references only: through a `&mut` to an
-//!    arm, a tag in the arm's own bits could change under whoever holds it.
+//!    storage holds (ArmError); Validated, Err(the tag) - the arm's fit is a
+//!    check validate made, through the state. Shared references only:
+//!    through a `&mut` to an arm, a tag in the arm's own bits could change
+//!    under whoever holds it.
 //!  - `validate()`, Unvalidated to Validated, if get() finds its arm fits;
 //!  - `len()` on a Ref, the bytes its arm takes from `ARMS_AT`, where arms
 //!    start - a tailed arm's, as many as its header says;
@@ -776,13 +777,16 @@ impl Gen<'_> {
                     #tag_by(self)
                 }
 
-                /// The arm its tag selects, if the entry is exactly its size.
+                /// The arm its tag selects, if the entry is exactly its size: a check
+                /// validate made, of a Validated entry.
                 #vis fn typed(&self) -> #en<'_> {
                     #tag_consts
                     let (t, b) = (self.ty(), self.as_bytes());
                     let a = match t {
-                        #(#consts if b.len() == ::core::mem::size_of::<#tys>() =>
-                            #vs::cast_plain::<#tys>(b).map(#en::#names),)*
+                        #(#consts => {
+                            let exact = #vs::cast_plain::<#tys>(b).filter(|_| b.len() == ::core::mem::size_of::<#tys>());
+                            S::check_some(exact, || ()).ok().map(#en::#names)
+                        })*
                         _ => None,
                     };
                     a.unwrap_or(#en::Unknown { ty: t, bytes: b })
@@ -1030,14 +1034,15 @@ impl Gen<'_> {
             } else {
                 quote! {{
                     type A<S> = <#ty as #vs::CountedHead>::Of<S>;
-                    let len = <A<S> as #vs::SelfSized>::len_in(b)
-                        .map_err(|err| #vs::ArmError::Bad { tag: #t_tag, err })?;
-                    let b = &b[..len];
-                    assert!(#vs::fits::<A<S>>(b), "as len_in() said");
+                    let bad = |err| #vs::ArmError::Bad { tag: #t_tag, err };
+                    let ty = ::core::any::type_name::<A<S>>();
+                    let len = S::check_ok(<A<S> as #vs::SelfSized>::len_in(b).map_err(bad))?;
+                    let b = S::check_some(b.get(..len), || bad(#vs::VStructError::Overrun { ty, want: len, have: b.len() }))?;
+                    S::check(#vs::fits::<A<S>>(b), || bad(#vs::VStructError::Ragged { ty, len }))?;
                     unsafe { &*<A<S> as #vs::Unsized>::from_raw(b.as_ptr(), len) }
                 }}
             };
-            quote!(Ok(#en_ref::#arm(#got)))
+            quote!(Ok(Ok(#en_ref::#arm(#got))))
         });
         let st_use_s = stated.then(|| quote!(, S));
         let news = arms.iter().map(|a| {
@@ -1100,7 +1105,7 @@ impl Gen<'_> {
                     /// The arm the tag selects: Err if the tag isn't one of ours, or the
                     /// arm's header says it's longer than the storage holds.
                     #vis fn get(&self) -> Result<#en_ref<'_ #unvalidated>, #vs::ArmError<#tag_enum>> {
-                        self.arm_in()
+                        self.arm_in()?.map_err(#vs::ArmError::Unknown)
                     }
 
                     /// Validated, if its arm fits in the storage: get()'s check, kept. A
@@ -1120,8 +1125,6 @@ impl Gen<'_> {
             }
         };
         let validated = st_arg("Validated");
-        let doesnt_fit = format!("{name}<Validated>: {{err}} - an arm that doesn't fit, in one validate passed \
-                                  or made from an arm");
         let state_doc = format!(" {name}, in state S - Validated unless named: over its storage, {own_storage}.\n \
                                  Unvalidated, bytes from outside - from the kernel, off a device - each\n \
                                  arm checked against the storage as get() hands it out; Validated,\n \
@@ -1188,14 +1191,14 @@ impl Gen<'_> {
                 }
 
                 /// The arm the tag selects, in its state, S: get()'s, in either.
-                fn arm_in(&self) -> Result<#en_ref<'_ #st_use_s>, #vs::ArmError<#tag_enum>>
+                fn arm_in(&self) -> Result<Result<#en_ref<'_ #st_use_s>, #tag_enum>, S::Err<#vs::ArmError<#tag_enum>>>
                 where
                     S: #vs::State,
                 {
                     let t: #tag_ty = #det::get(&self.0);
                     let b = &self.as_bytes()[#payload_offset..];
                     #selects
-                    Err(#vs::ArmError::Unknown(#t_tag))
+                    Ok(Err(#t_tag))
                 }
             }
 
@@ -1208,10 +1211,8 @@ impl Gen<'_> {
                 /// The arm the tag selects - Err(the tag) if it isn't one of ours.
                 /// Validated, every arm fits in the storage.
                 #vis fn get(&self) -> Result<#en_ref<'_ #validated>, #tag_enum> {
-                    self.arm_in().map_err(|e| match e {
-                        #vs::ArmError::Unknown(t) => t,
-                        err => panic!(#doesnt_fit),
-                    })
+                    let Ok(arm) = self.arm_in();
+                    arm
                 }
 
                 /// From an arm: new(), by the arm's type.
