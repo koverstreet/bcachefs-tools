@@ -20,6 +20,9 @@
 //! C state: atomics - SeqLock's readers copying out, ByteLock a sleeping lock
 //! in one byte, on util/futex.rs.
 //!
+//! MaybeLocked (maybe_locked.rs) is a Locked its owner reaches without
+//! taking it, until it says others may.
+//!
 //! compat.rs is what exists because C owns the lock, and goes as the C does.
 //!
 //! Initializing a lock in place, new_lock!(), gives it a lockdep class of
@@ -31,6 +34,7 @@ mod compat;
 pub mod cycle;
 mod lock;
 mod lockdep;
+pub mod maybe_locked;
 mod noio;
 mod publish;
 mod seqlock;
@@ -41,6 +45,7 @@ mod two_state;
 pub use crate::new_lock;
 pub use bytelock::ByteLock;
 pub use lockdep::Lockdep;
+pub use maybe_locked::MaybeLocked;
 pub use crate::os::lockdep::LockdepMap;
 pub use crate::os::percpu_rwsem::PercpuRwSem;
 pub use crate::os::spinlock::{RawSpinLock, SpinLock, SpinLockIrq};
