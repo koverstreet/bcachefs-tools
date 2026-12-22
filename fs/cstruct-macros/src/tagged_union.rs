@@ -756,7 +756,7 @@ impl Gen<'_> {
                     }
                 }
 
-                #vis fn arm_bytes(t: #tag_ty) -> Option<usize> {
+                #vis const fn arm_bytes(t: #tag_ty) -> Option<usize> {
                     #(if t == #values { return Some(::core::mem::size_of::<#tys>()); })*
                     None
                 }

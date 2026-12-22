@@ -75,6 +75,31 @@ impl<'a> EntrySizes<'a> {
     }
 }
 
+impl<'a> From<&'a Fs> for EntrySizes<'a> {
+    fn from(fs: &'a Fs) -> Self {
+        Self::of(fs)
+    }
+}
+
+static OURS: [VolatilePeek<u8>; 31] = {
+    let mut u64s = [const { VolatilePeek::new(0) }; 31];
+    let mut ty = 0;
+    while ty < ExtentEntryType::NR {
+        if let Some(bytes) = ExtentEntry::arm_bytes(ty) {
+            u64s[ty as usize] = VolatilePeek::new((bytes / size_of::<u64>()) as u8);
+        }
+        ty += 1;
+    }
+    u64s
+};
+
+impl EntrySizes<'static> {
+    /// This code's own, for a key it built: no entry of a type newer than it.
+    pub(crate) fn ours() -> Self {
+        EntrySizes { u64s: &OURS, nr: ExtentEntryType::NR as u8 }
+    }
+}
+
 /// An entry's length, its type's in the table: an error for a type the
 /// filesystem doesn't know - so not its length either - where a walk stops.
 impl<S: InPlace> Measure<AnyExtentEntry<S>> for EntrySizes<'_> {
@@ -354,13 +379,15 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
 
     /// Its extent entries, up to where the walk stops if it can't step to the
     /// end - which validate reports.
-    fn extent_entries(&self, fs: &Fs) -> impl Iterator<Item = ExtentEntry<'_>> {
-        self.extent_entries_at(fs).map(|(_, e)| e)
+    fn extent_entries<'f>(&self, sizes: impl Into<EntrySizes<'f>>) -> impl Iterator<Item = ExtentEntry<'_>> {
+        self.extent_entries_at(sizes).map(|(_, e)| e)
     }
 
     /// extent_entries(), each with where it is.
-    fn extent_entries_at<'f>(&self, fs: &'f Fs) -> ExtentEntries<'_, 'f, <Self::Holds as BkeyVal>::State> {
-        self.entries().walk(EntrySizes::of(fs))
+    fn extent_entries_at<'f>(&self, sizes: impl Into<EntrySizes<'f>>)
+        -> ExtentEntries<'_, 'f, <Self::Holds as BkeyVal>::State>
+    {
+        self.entries().walk(sizes.into())
     }
 
     fn ptrs(&self, fs: &Fs) -> impl Iterator<Item = &ExtentPtr> {
@@ -370,9 +397,9 @@ pub trait BkeyVPtrs: BkeyV<Holds: PtrsVal> {
         })
     }
 
-    fn crcs(&self, fs: &Fs) -> impl Iterator<Item = ExtentCrcUnpacked> {
+    fn crcs<'f>(&self, sizes: impl Into<EntrySizes<'f>>) -> impl Iterator<Item = ExtentCrcUnpacked> {
         let k = self.k();
-        self.extent_entries(fs).filter_map(move |e| crc_unpack(k, e))
+        self.extent_entries(sizes).filter_map(move |e| crc_unpack(k, e))
     }
 
     fn ptrs_decoded(&self, fs: &Fs) -> impl Iterator<Item = DecodedPtr<'_>> {
@@ -499,16 +526,18 @@ pub trait BkeyVPtrsEdit: BkeyVPtrs + BkeyVMut {
         }
     }
 
-    fn extent_entries_mut(&mut self, fs: &Fs) -> impl Iterator<Item = ExtentEntryMut<'_>> {
-        self.extent_entries_mut_at(fs).map(|(_, e)| e)
+    fn extent_entries_mut<'f>(&mut self, sizes: impl Into<EntrySizes<'f>>) -> impl Iterator<Item = ExtentEntryMut<'_>> {
+        self.extent_entries_mut_at(sizes).map(|(_, e)| e)
     }
 
-    fn extent_entries_mut_at<'f>(&mut self, fs: &'f Fs) -> ExtentEntriesMut<'_, 'f, <Self::Holds as BkeyVal>::State> {
-        Self::Holds::ptrs_mut(self.as_s()).into_entries_mut().walk(EntrySizes::of(fs))
+    fn extent_entries_mut_at<'f>(&mut self, sizes: impl Into<EntrySizes<'f>>)
+        -> ExtentEntriesMut<'_, 'f, <Self::Holds as BkeyVal>::State>
+    {
+        Self::Holds::ptrs_mut(self.as_s()).into_entries_mut().walk(sizes.into())
     }
 
-    fn ptrs_mut(&mut self, fs: &Fs) -> impl Iterator<Item = &mut ExtentPtr> {
-        self.extent_entries_mut(fs).filter_map(|e| match e {
+    fn ptrs_mut<'f>(&mut self, sizes: impl Into<EntrySizes<'f>>) -> impl Iterator<Item = &mut ExtentPtr> {
+        self.extent_entries_mut(sizes).filter_map(|e| match e {
             ExtentEntryMut::ptr(p) => Some(p),
             _ => None,
         })
