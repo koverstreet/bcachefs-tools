@@ -243,9 +243,16 @@
  * The key's bpos in the parent gives the child's \emph{maximum} key; the
  * child covers the range \texttt{(prev\_key, this\_key]}.
  *
- * \subsubsection{Node cache and locking}
+ * \subsubsection{Node cache}
  *
  * \bchdoc{btree-node-cache}
+ *
+ * \subsubsection{Node cache memory}
+ * \label{sec:btree-node-cache-memory}
+ *
+ * \bchdoc{btree-node-cache-memory}
+ *
+ * \subsubsection{Locking}
  *
  * \bchdoc{btree-locking}
  *

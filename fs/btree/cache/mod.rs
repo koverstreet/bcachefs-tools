@@ -85,6 +85,158 @@
  * against the expected key to detect reuse.
  */
 
+/* DOC_LATEX(btree-node-cache-memory)
+ * \textbf{Most of bcachefs's memory is usually btree nodes. A clean node can be
+ * freed at any time; a dirty one only once it's been written, and journal
+ * reclaim is what writes them.} So when memory runs short, there are two
+ * questions: are dirty nodes being written fast enough, and are clean ones
+ * being freed?
+ *
+ * The cache has no fixed size. It grows as nodes are read, and only memory
+ * pressure gives its memory back. Each cached node is a buffer of the btree
+ * node size - 256k by default - and a smaller lookup table.
+ *
+ * \paragraph{Why journal reclaim writes dirty nodes.} An update goes into the
+ * journal first, and the node it changed holds that journal entry - a journal
+ * pin, section~\ref{sec:journal} - until the node is written. Journal space is
+ * freed from the oldest entry forward, so writing a node only frees space when
+ * it holds the oldest entry. Writing any other node frees nothing, and costs
+ * journal space: each write after a node's first records the node's new size
+ * through the journal. So journal reclaim writes nodes in journal order, oldest
+ * first, and nothing else writes dirty nodes to get memory back, except node
+ * allocation, as a last resort (below).
+ *
+ * \paragraph{How fast reclaim writes.} Reclaim keeps the journal, and its list
+ * of entries, no more than half full. When more than half the cached nodes are
+ * dirty, it writes more: oldest first, until they're not, or it runs out of
+ * things to flush. It waits while 64 node writes are in flight. The oldest
+ * entry isn't always held by a node: when it's the write buffer's, reclaim
+ * flushes the write buffer, which dirties more nodes.
+ *
+ * Nodes are also written when a split or merge makes them, when an interior
+ * node's update completes, when a node is full and needs compacting, to evict
+ * a node, when allocation takes a dirty node, and when the filesystem goes
+ * read-only. A node is dirty until its write completes.
+ *
+ * \paragraph{What slows updates down.} While more than three quarters of the
+ * cached nodes are dirty, or more than 64 node writes are in flight, ordinary
+ * updates wait, so they can't get too far ahead of the writes. Work that frees
+ * what everything else is waiting on doesn't wait: write buffer and key cache
+ * flushes, which free journal space (section~\ref{sec:journal}); copygc, which
+ * frees disk space; and btree splits and merges - the nodes a split changes
+ * can't be written until it finishes, so it would be waiting on itself.
+ *
+ * \paragraph{How clean nodes are freed.} The kernel's shrinker asks the cache
+ * to free memory, and it frees clean nodes, though a node used since its last
+ * pass gets one more pass first. It doesn't write dirty nodes to free them:
+ * that would be writing them out of journal order. It leaves a reserve of
+ * clean nodes - 16, plus 8 for each btree more than one level deep - so that
+ * allocating a node, and so every btree update, can always make progress.
+ * There's a second shrinker for nodes fsck holds in memory; the kernel counts
+ * those as four times as costly to free, and frees them later.
+ *
+ * The kernel's shrinkers alone haven't freed enough to keep bcachefs from
+ * running out of memory under heavy load, so allocating a node also takes a
+ * clean node instead of new memory when memory is short: under a quarter of
+ * RAM available, with the node cache over a quarter of the memory in use.
+ *
+ * \paragraph{How memory runs out.} Since the cache has no fixed size, the
+ * limits on dirty nodes - reclaim's half, and the three quarters that slows
+ * updates - are fractions of whatever it holds, not of memory; and the cache
+ * grows whenever a node is read and no clean node is there to reuse. The write
+ * buffer is what dirties nodes fastest. Its keys - backpointers, for instance
+ * - land at random places in their btree, so one flush can dirty thousands of
+ * leaves at once, and nothing slows it down. If dirty nodes come faster than
+ * reclaim writes them, clean nodes run out, the shrinker has nothing it can
+ * free, and every read takes new memory, until there's none.
+ *
+ * Journal replay is different: reclaim can't write nodes holding entries that
+ * haven't been replayed yet, so the shrinker writes the dirty nodes it can't
+ * free. Section~\ref{sec:journal-replay} covers memory during replay.
+ *
+ * \paragraph{Getting a node with no memory.} Nothing waits for memory holding
+ * btree locks: every thread that needs those nodes would wait as long as
+ * memory reclaim takes. So allocating a node tries, in order: one from a short
+ * list of nodes just freed; a clean node, if memory is short; new memory
+ * without waiting; then new memory again, with the transaction's locks
+ * dropped. If that fails too, a node read restarts its transaction, which
+ * comes back holding the cannibalize lock. With it, allocation takes a clean
+ * node from the cache - or, if none is clean, writes a dirty one, waits for
+ * the write, and takes it. That way an update always gets its node in the end,
+ * and can finish, and the nodes it held can be written and freed.
+ *
+ * One thread at a time holds the cannibalize lock. A split reserves every node
+ * it needs before it starts, and two splits taking nodes at once could each end
+ * up with part of what the other needs. Node writes take their buffers from
+ * small reserves, so a write can always start, if only one at a time.
+ *
+ * The thresholds:
+ *
+ * \begin{tabular}{p{0.45\textwidth}p{0.5\textwidth}}
+ * \textbf{Threshold} & \textbf{Effect} \\ \hline
+ * Journal, or its list of entries, over half full
+ *   & Reclaim writes nodes, oldest entry first, to bring it back. \\
+ * More than half the cached nodes dirty
+ *   & Reclaim writes more, oldest first, until it's no longer so. \\
+ * 64 node writes in flight
+ *   & Reclaim waits for fewer before writing more. \\
+ * More than three quarters of the cached nodes dirty, or more than 64 node
+ * writes in flight
+ *   & Ordinary updates wait, until it's no longer so and fewer than 48 writes
+ *     are in flight. Not during journal replay. \\
+ * Write buffer a quarter full
+ *   & It flushes. \\
+ * Under a quarter of RAM available, with the node cache over a quarter of the
+ * memory in use
+ *   & Node allocation takes clean nodes instead of new memory. \\
+ * 16 nodes, plus 8 for each btree more than one level deep
+ *   & The reserve: the shrinker leaves that many clean nodes. \\
+ * \end{tabular}
+ *
+ * \subsubsection*{Debugging out of memory}
+ *
+ * Files are in \texttt{/sys/fs/bcachefs/<fs>/}, where \texttt{<fs>} is the
+ * filesystem's uuid if it has more than one device, else its device's name.
+ *
+ * \begin{enumerate}
+ * \item \textbf{Is it the node cache?} \texttt{btree\_cache\_size} is the
+ *   memory in cached nodes. \texttt{internal/btree\_cache} breaks it down:
+ *   \texttt{live} nodes, \texttt{dirty} ones, \texttt{pinned} (held by fsck),
+ *   and each btree's. If it isn't the node cache, look at
+ *   \texttt{internal/btree\_key\_cache} and
+ *   \texttt{internal/btree\_write\_buffer}. With
+ *   \texttt{CONFIG\_MEM\_ALLOC\_PROFILING}, \texttt{/proc/allocinfo} shows
+ *   memory by the code that allocated it.
+ *
+ * \item \textbf{Mostly dirty: writes aren't keeping up.}
+ *   \begin{itemize}
+ *   \item \texttt{in flight} in \texttt{internal/btree\_cache}, steady around
+ *     64: the disks are the limit.
+ *   \item \texttt{btree\_write\_stats}: writes by why. If
+ *     \texttt{journal\_reclaim} isn't climbing, reclaim isn't writing.
+ *   \item \texttt{internal/journal\_debug}: journal space and entries.
+ *   \item \texttt{internal/btree\_write\_buffer}: keys waiting to be flushed,
+ *     for each btree.
+ *   \end{itemize}
+ *
+ * \item \textbf{Mostly clean but not freed: the shrinker.}
+ *   \texttt{internal/btree\_cache}: \texttt{requested} against \texttt{freed},
+ *   and \texttt{not freed}, by reason: \texttt{access\_bit} (used since its
+ *   last pass), \texttt{cache\_reserve}, \texttt{dirty}, \texttt{lock\_intent}
+ *   and \texttt{lock\_write} (in use).
+ *
+ * \item \textbf{Allocation.} \texttt{internal/btree\_cache}:
+ *   \texttt{self reclaim}, the allocations that took a clean node because
+ *   memory was short, and \texttt{cannibalize lock}. \texttt{counters/}:
+ *   \texttt{trans\_restart\_memory\_allocation\_failure}, node reads that
+ *   couldn't get memory and restarted to cannibalize, and
+ *   \texttt{btree\_cache\_cannibalize\_lock}.
+ *   \texttt{time\_stats/btree\_node\_mem\_alloc}: how long allocations take.
+ *
+ * \item \textbf{During journal replay}, see section~\ref{sec:journal-replay}.
+ * \end{enumerate}
+ */
+
 
 mod alloc;
 mod bufs;
