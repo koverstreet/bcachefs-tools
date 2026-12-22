@@ -132,6 +132,7 @@ use crate::fs::Fs;
 use crate::init::damage;
 use crate::init::error::{fsck_err_report, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
+use crate::bcachefs_ioctl::ProgressUnit;
 use crate::init::progress::ProgressIndicator;
 use crate::locking::{Locked, RwSem};
 use crate::os::kernel::random_u64_below;
@@ -717,7 +718,7 @@ fn delete_dead_snapshot_keys_v1_btree(trans: &TransGuard<'_>, btree: Btree, run:
 fn delete_dead_snapshot_keys_v1(trans: &TransGuard<'_>, run: &Run<'_>) -> Result<(), BchError> {
     let fs = trans.fs();
 
-    fs.snapshots.delete.start_sweep(fs, c"delete_dead_snapshot_keys_v1",
+    fs.snapshots.delete.start_sweep(fs, c"sweeping dead keys, full scan",
                                     crate::BTREE_HAS_SNAPSHOTS_MASK, 1);
 
     let inodes = Btree::inodes;
@@ -749,7 +750,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
     let d = &fs.snapshots.delete;
     let res = DiskReservation::new(fs);
 
-    d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", Btrees::inodes, 2);
+    d.start_sweep(fs, c"sweeping dead keys", Btrees::inodes, 2);
 
     let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
@@ -787,7 +788,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         let _ = write!(msg, "\nfalling back to the v1 scan");
         fsck_err_report(fs, id::snapshot_deleted_but_has_data, &msg);
 
-        d.start_sweep(fs, c"delete_dead_snapshot_keys_v2", bad_btrees, 1);
+        d.start_sweep(fs, c"sweeping dead keys, full scan", bad_btrees, 1);
 
         for btree in bad_btrees {
             delete_dead_snapshot_keys_v1_btree(trans, btree, run)?;
@@ -813,9 +814,13 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         return fs.throw(Errcode::snapshot_delete_cancelled);
     }
 
+    d.start_sweep(fs, c"deleting dead inodes", Btrees::inodes, 2);
+
     let mut iter = BtreeIter::new(trans, Btree::inodes, POS_MIN,
                                   BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS);
     iter.for_each_commit(trans, Some(&res), CommitFlags::NO_ENOSPC, |t, iter, k| {
+        let _ = d.progress.update(t, iter);
+
         res.put();
         sweep_key(t, iter, k, run)
     })
@@ -1072,6 +1077,10 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
         trans.lockrestart_do(|t| check_no_data(t, i.id, "set_no_keys", Some(&run)))?;
     }
 
+    let nr = run.nodes.delete_leaves.len() + run.nodes.delete_interior.len();
+    d.progress.init_count(Some(c"deleting snapshot nodes"), ProgressUnit::keys, nr as u64);
+    d.progress.set_silent();
+
     for &i in run.nodes.delete_leaves.iter() {
         let ret = trans.commit_do(None, CommitFlags::empty(), |t| {
             check_deletable(t, i, false, Some(&run))?;
@@ -1079,10 +1088,12 @@ fn delete_dead_snapshots_locked(fs: &Fs) -> Result<(), BchError> {
         });
         log_refusal_tree(&trans, &ret, i, Some(&run));
         ret?;
+        d.progress.update_count(fs);
     }
 
     for i in run.nodes.delete_interior.iter() {
         trans.commit_do(None, CommitFlags::empty(), |t| node_set_no_keys(t, i.id, &run))?;
+        d.progress.update_count(fs);
     }
 
     Ok(())
