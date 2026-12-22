@@ -682,6 +682,11 @@ impl BtreeTrans<'_> {
 /// What a node costs to recreate, by live list: a pinned one, 4x.
 const SEEKS_MULT: [i32; 2] = [1, 4];
 
+/// Nodes a scan is asked for at once: one, so kswapd's lightest pass - priority
+/// 12, a node cache of a few thousand nodes getting a scan of under two - still
+/// scans it.
+const SCAN_BATCH: usize = 1;
+
 impl Shrink for BtreeCacheShrinker {
     fn shrinker(&self) -> &Shrinker<Self> {
         &self.shrink
@@ -693,6 +698,10 @@ impl Shrink for BtreeCacheShrinker {
 
     fn scan(&self, nr: usize) -> Option<usize> {
         self.container().container().container().btree_cache_scan(self.idx.get() as usize, nr)
+    }
+
+    fn object_bytes(&self) -> usize {
+        self.container().container().container().opts.btree_node_size.get() as usize
     }
 }
 
@@ -709,7 +718,7 @@ impl FsBtreeCache {
         for (s, (list, mult)) in self.shrinkers.iter().zip(lists) {
             let mut name = Printbuf::new();
             prt!(&mut name, "{}-{list}", fs.name().to_str().unwrap_or("?"));
-            Shrinker::register(s, name.as_c_str(), seeks * mult, 0)
+            Shrinker::register(s, name.as_c_str(), seeks * mult, SCAN_BATCH)
                 .map_err(|_| fs.err(Errcode::ENOMEM_fs_btree_cache_init))?;
         }
         Ok(())

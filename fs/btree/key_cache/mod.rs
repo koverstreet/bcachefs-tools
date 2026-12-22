@@ -533,6 +533,10 @@ impl Shrink for BtreeKeyCacheShrinker {
         }
         freed
     }
+
+    fn object_bytes(&self) -> usize {
+        size_of::<BkeyCached>()
+    }
 }
 
 /// shrink_table_work: scan() runs in reclaim, and a smaller table is an

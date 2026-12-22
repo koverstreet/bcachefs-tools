@@ -7,12 +7,17 @@
 //! callbacks are given stays where it is, as long as what it's in. Its
 //! PlacedDrop unregisters it, while what count() and scan() use is still
 //! there; the Shrinker's own drop checks that it did.
+//!
+//! The kernel scans a shrinker in proportion to its count, as it does the page
+//! LRUs a page at a time: so it's told pages - a Shrink's objects times
+//! object_bytes(), its batch too - and its scans are turned back into objects.
 
 use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
 
 use crate::c;
+use crate::os::kernel::PAGE_SIZE;
 use crate::util::alloc::AllocError;
 use crate::util::place::{Contained, PlacedDrop};
 
@@ -29,6 +34,8 @@ pub trait Shrink: Contained + PlacedDrop + Sync {
     /// Free up to @nr: how many were freed - or None, for reclaim to stop
     /// asking for now: SHRINK_STOP.
     fn scan(&self, nr: usize) -> Option<usize>;
+
+    fn object_bytes(&self) -> usize;
 }
 
 /// C's struct shrinker *: null until register(), and after unregister().
@@ -43,8 +50,8 @@ unsafe impl<T> pin_init::Zeroable for Shrinker<T> {}
 
 impl<T: Shrink> Shrinker<T> {
     /// @owner's, named @name, registered: @seeks is what an object costs to
-    /// recreate, DEFAULT_SEEKS 2; @batch how many a scan() is asked to free,
-    /// 0 for the default.
+    /// recreate, DEFAULT_SEEKS 2; @batch how many objects a scan() is asked to
+    /// free, 0 for the default.
     pub fn register(owner: &T, name: &CStr, seeks: i32, batch: usize) -> Result<(), AllocError> {
         let s = unsafe { c::shrinker_alloc(0, c"%s".as_ptr().cast(), name.as_ptr()) };
         if s.is_null() {
@@ -54,7 +61,7 @@ impl<T: Shrink> Shrinker<T> {
             (*s).count_objects = Some(count::<T>);
             (*s).scan_objects  = Some(scan::<T>);
             (*s).seeks         = seeks;
-            (*s).batch         = batch as _;
+            (*s).batch         = (batch * owner.object_bytes() / PAGE_SIZE) as _;
             (*s).private_data  = core::ptr::from_ref(owner).cast_mut().cast();
             c::shrinker_register(s);
         }
@@ -98,11 +105,12 @@ const SHRINK_STOP: c_ulong = !0;
 
 unsafe extern "C" fn count<T: Shrink>(s: *mut c::shrinker, _sc: *mut c::shrink_control) -> c_ulong {
     let owner = unsafe { &*(*s).private_data.cast::<T>() };
-    owner.count() as c_ulong
+    (owner.count() * owner.object_bytes() / PAGE_SIZE) as c_ulong
 }
 
 unsafe extern "C" fn scan<T: Shrink>(s: *mut c::shrinker, sc: *mut c::shrink_control) -> c_ulong {
     let owner = unsafe { &*(*s).private_data.cast::<T>() };
+    let bytes = owner.object_bytes();
     let nr = unsafe { (*sc).nr_to_scan } as usize;
-    owner.scan(nr).map_or(SHRINK_STOP, |freed| freed as c_ulong)
+    owner.scan((nr * PAGE_SIZE).div_ceil(bytes)).map_or(SHRINK_STOP, |freed| (freed * bytes / PAGE_SIZE) as c_ulong)
 }

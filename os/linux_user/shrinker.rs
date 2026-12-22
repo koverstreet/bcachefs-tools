@@ -10,7 +10,8 @@
 //!
 //! The port's reclaim is here too: the registered shrinkers, run when an
 //! allocation fails - run_shrinkers(), alloc.rs's - and once a second by the
-//! shrinkers thread, when free memory's short.
+//! shrinkers thread, when free memory's short. It counts and scans in bytes, a
+//! Shrink's objects times object_bytes().
 
 use core::ffi::{c_int, c_void, CStr};
 use core::marker::PhantomData;
@@ -20,7 +21,6 @@ use crate::locking::{Locked, Mutex};
 
 use super::kthread::kthread_create_name;
 use super::sched::{kthread_should_stop, wake_up_process};
-use crate::os::kernel::PAGE_SIZE;
 use crate::os::time::{Duration, Slack};
 use crate::util::sleep::{sleep_until, Sleep};
 use crate::util::alloc::{flags, AllocError, Flags};
@@ -35,6 +35,8 @@ pub trait Shrink: Contained + PlacedDrop + Sync {
     /// Free up to @nr: how many were freed - or None, for reclaim to stop
     /// asking for now: SHRINK_STOP.
     fn scan(&self, nr: usize) -> Option<usize>;
+
+    fn object_bytes(&self) -> usize;
 }
 
 /// A registered shrinker: its owner, and count::<T>() and scan::<T>() of it.
@@ -64,8 +66,8 @@ unsafe impl<T> pin_init::Zeroable for Shrinker<T> {}
 
 impl<T: Shrink> Shrinker<T> {
     /// @owner's, registered: @seeks is what an object costs to recreate,
-    /// DEFAULT_SEEKS 2; @batch how many a scan() is asked to free, 0 for the
-    /// default. Neither is kept, nor its name: nothing here reads them.
+    /// DEFAULT_SEEKS 2; @batch how many objects a scan() is asked to free, 0
+    /// for the default. Neither is kept, nor its name: nothing here reads them.
     pub fn register(owner: &T, name: &CStr, _seeks: i32, _batch: usize) -> Result<(), AllocError> {
         let s = Box::into_raw(Box::new(Registered {
             owner: core::ptr::from_ref(owner).cast(),
@@ -106,11 +108,14 @@ impl<T> Drop for Shrinker<T> {
 }
 
 unsafe fn count<T: Shrink>(owner: *const ()) -> usize {
-    unsafe { &*owner.cast::<T>() }.count()
+    let owner = unsafe { &*owner.cast::<T>() };
+    owner.count() * owner.object_bytes()
 }
 
-unsafe fn scan<T: Shrink>(owner: *const (), nr: usize) -> Option<usize> {
-    unsafe { &*owner.cast::<T>() }.scan(nr)
+unsafe fn scan<T: Shrink>(owner: *const (), bytes: usize) -> Option<usize> {
+    let owner = unsafe { &*owner.cast::<T>() };
+    let object_bytes = owner.object_bytes();
+    owner.scan(bytes.div_ceil(object_bytes)).map(|freed| freed * object_bytes)
 }
 
 // ── Reclaim ────────────────────────────────────────────────────────────────
@@ -149,7 +154,7 @@ pub fn run_shrinkers(gfp: Flags, allocation_failed: bool) {
     }
 
     for &s in &SHRINKERS.lock().0 {
-        unsafe { ((*s).scan)((*s).owner, want_shrink as usize / PAGE_SIZE) };
+        unsafe { ((*s).scan)((*s).owner, want_shrink as usize) };
     }
 }
 
