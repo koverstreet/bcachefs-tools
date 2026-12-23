@@ -601,7 +601,7 @@ impl Journal {
              */
             let min_nr = (self.reclaim_lock.last_flushed.get().elapsed() > delay ||
                           self.flags.get(JournalFlag::med_on_space) ||
-                          btree_cache_dirty * 2 > btree_cache_live) as usize;
+                          bc.mostly_dirty()) as usize;
 
             let min_key_cache = kc.nr_keys_need_flush().min(128);
 

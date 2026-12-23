@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::sync::atomic::{fence, Ordering::Relaxed};
+use core::sync::atomic::fence;
 use crate::alloc::{accounting, accounting_mem};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
     TransAttempt, UpdateTriggerFlags, Watermark};
+use crate::btree::node::BtreeWriteType;
+use crate::btree::path::{PathIdx, Paths};
+use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::keys::Shard;
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_to_btree,
     BtreeWriteBufferedKey, Buf, Flushing, FlushingGuard, FsBtreeWriteBuffer, IncGuard,
@@ -235,8 +238,8 @@ fn flush_sorted_range(
     cnt:                    &mut FlushCounters,
 ) -> Result<(), BchError> {
     let fs = trans.fs();
-    let bc = &fs.btree.cache;
     let btree = wb_btree_to_btree(wb.wb_btree());
+    let memory_tight = fs.system_memory_usage_high();
     let mut write_locked = false;
     let mut ret = Ok(());
 
@@ -265,18 +268,6 @@ fn flush_sorted_range(
             continue;
         }
 
-        if bc.should_throttle.load(Relaxed) && fs.journal.flags.get(JournalFlag::replay_done) {
-            if write_locked {
-                trans.node_unlock_write(&mut trans.paths(), iter.path, Level::LEAF);
-                write_locked = false;
-            }
-
-            if t.drop_locks_do(|| Ok(trans.wait_until(&bc.nr_in_flight_wait, || bc.writes_caught_up().then_some(()))))
-                .is_err() {
-                t.next();
-            }
-        }
-
         {
             let mut paths = trans.paths();
 
@@ -286,6 +277,7 @@ fn flush_sorted_range(
                 if k.k.k.p > leaf_end {
                     trans.node_unlock_write(&mut paths, iter.path, Level::LEAF);
                     write_locked = false;
+                    write_leaf_under_pressure(trans, &mut paths, iter.path, memory_tight);
                 }
             }
 
@@ -321,10 +313,21 @@ fn flush_sorted_range(
     }
 
     if write_locked {
-        trans.node_unlock_write(&mut trans.paths(), iter.path, Level::LEAF);
+        let mut paths = trans.paths();
+        trans.node_unlock_write(&mut paths, iter.path, Level::LEAF);
+        write_leaf_under_pressure(trans, &mut paths, iter.path, memory_tight);
     }
 
     ret
+}
+
+/// Not a new leaf's first write: that's its interior update's.
+fn write_leaf_under_pressure(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, path: PathIdx, memory_tight: bool) {
+    let written = paths[path].locked_btree_node(Level::LEAF).expect("a leaf the flush holds").written.get() != 0;
+
+    if written && (memory_tight || trans.fs().btree.cache.mostly_dirty()) {
+        node_write_trans(trans, paths, path, Level::LEAF, BtreeWriteType::write_buffer, BtreeWriteFlags::empty());
+    }
 }
 
 /*

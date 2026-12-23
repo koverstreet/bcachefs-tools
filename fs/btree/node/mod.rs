@@ -224,6 +224,7 @@ pub enum BtreeWriteType {
     cache_reclaim = 2,
     journal_reclaim = 3,
     interior = 4,
+    write_buffer = 5,
 }
 
 pub const BTREE_WRITE_TYPE_BITS: u32 = BtreeWriteType::NR.next_power_of_two().ilog2();
