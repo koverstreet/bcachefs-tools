@@ -3,7 +3,9 @@
 //! An interior update made visible and then completed: its new nodes written,
 //! the nodes it frees and the node it updated tracked meanwhile - and once
 //! the writes are in, its pointers committed, in the order the updates were
-//! made visible, and the node it updated unblocked.
+//! made visible, and the node it updated unblocked. The completion goes first
+//! for the locks it waits on, as a node write's does: every update behind it
+//! waits on it.
 
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -30,6 +32,7 @@ use crate::fs::Fs;
 use crate::fs_fatal_error;
 use crate::journal::pins::JournalPinType;
 use crate::locking::six::SixLockType::{SIX_LOCK_intent, SIX_LOCK_read};
+use crate::os::time::Instant;
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::types::{Le16, Le64};
 use crate::util::vstructs::Head;
@@ -406,6 +409,7 @@ fn nodes_written(fs: &Fs, owner: UpdateBox) {
         let _commit_lock = fs.btree.interior_updates.commit_lock.lock();
 
         let ret = trans.lockrestart_do(|t| {
+            trans.locking_wait.start_time.set(Instant::MIN);
             let mut held = Held::new();
             nodes_written_trans(t, u, &mut held)?;
             t.commit_journal(Some(&u.disk_res), CommitJournal { flush: None, pin: Some(&u.journal) }, CommitOpts::new()

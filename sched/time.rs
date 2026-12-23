@@ -82,6 +82,8 @@ const fn rescale(v: u64, from: u64, to: u64, round_up: bool) -> u64 {
 }
 
 impl<C: Clock> Instant<C> {
+    pub const MIN: Self = Instant { ticks: 0, _c: PhantomData };
+
     pub fn now() -> Self {
         Instant { ticks: C::read(), _c: PhantomData }
     }

@@ -8,6 +8,10 @@
 //! bvecs till then, and a split writes two or three nodes: with a pool's
 //! reserve drawn, the next write would wait on what its own transaction holds,
 //! so the task's started at once.
+//!
+//! A write's completion goes first for the locks it waits on: six locks wake
+//! the oldest transaction first, and it gives itself the earliest start time -
+//! the node's memory, and the interior updates behind its write, wait on it.
 
 use core::mem::offset_of;
 use core::pin::Pin;
@@ -255,7 +259,10 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     if fs.journal.error().is_ok() &&
         (!first || !failed.is_empty())
     {
-        let ret = trans.lockrestart_do(|t| write_update_key(t, &key, &failed, &b));
+        let ret = trans.lockrestart_do(|t| {
+            trans.locking_wait.start_time.set(Instant::MIN);
+            write_update_key(t, &key, &failed, &b)
+        });
         if ret.is_err() {
             b.flags.set_noevict(true, Relaxed);
         }
@@ -268,6 +275,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     fs.time(TimeStat::btree_node_write).update(start_time);
 
     trans.lockrestart_do(|_| {
+        trans.locking_wait.start_time.set(Instant::MIN);
         /* identity pinned: write_in_flight (cleared below) blocks reclaim */
         let mut paths = trans.paths();
         let idx = trans.node_lock_with_path(&mut paths, &b.c, SixLockType::SIX_LOCK_read, 0)?;
