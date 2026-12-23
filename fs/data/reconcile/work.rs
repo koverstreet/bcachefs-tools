@@ -31,6 +31,10 @@
 //! requested, a device or option change - kicks the thread, and a pass that
 //! sees one starts over from the first phase.
 //!
+//! reconcile_hold_work, for tests: scans still find work, but none is done
+//! until it's cleared. Clearing it doesn't wake reconcile;
+//! trigger_reconcile_wakeup does.
+//!
 //! # Work entries
 //!
 //! The buffered phases - phys, normal - read their entries ahead, a batch of
@@ -135,6 +139,11 @@ impl Fs {
 
 // ── Phases ───────────────────────────────────────────────────────────────
 
+crate::module_param! {
+    pub(crate) static reconcile_hold_work: bool = false;
+    perm = 0o644, desc = "Reconcile scans, but does no work until released and kicked";
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PhaseKind {
     Scan,
@@ -167,6 +176,10 @@ impl Phase {
     /// Work waiting on a configuration change: walked only after a pending scan.
     fn is_pending(&self) -> bool {
         self.priority == w::pending
+    }
+
+    fn held(&self) -> bool {
+        self.kind != PhaseKind::Scan && reconcile_hold_work.get()
     }
 }
 
@@ -661,7 +674,8 @@ fn phys_dev(fs: &Fs, phase: &Phase, dev: u32) -> Result<(), BchError> {
                                Some(&fs.reconcile.thread))?;
     let mut walker = Walker::new(&ctxt)?;
     let mut work_pos = Bbpos { btree: phase.btree, pos: pos(dev.into(), 0) };
-    let running = || ctxt.ratelimit().is_ok() && fs.reconcile_enabled() && !fs.flags.get(FsFlag::going_ro);
+    let running = || ctxt.ratelimit().is_ok() && fs.reconcile_enabled() && !fs.flags.get(FsFlag::going_ro) &&
+        !phase.held();
 
     while running() {
         let trans = ctxt.trans();
@@ -731,7 +745,8 @@ struct Pass<'a, 'f> {
 /// Why the phases stopped short, most final first.
 #[derive(Clone, Copy)]
 enum Interrupt {
-    /// Ratelimited - which a stop is too - or going read-only: the pass ends.
+    /// Ratelimited - which a stop is too - going read-only, or work held:
+    /// the pass ends.
     Stopped,
     /// Reconcile disabled, or on battery: the phases wait until it isn't.
     Disabled,
@@ -785,7 +800,7 @@ impl<'f> Reconciler<'f, '_> {
         let mut work_pos = Bbpos { btree: phase.btree, pos: phase.start };
         let (freelist, copygc) = (&fs.allocator.freelist_events, &fs.copygc);
 
-        while self.interrupted(p.kick).is_none() {
+        while self.interrupted(p.kick).is_none() && !phase.held() {
             let trans = self.ctxt.trans();
             let freed = freelist.snapshot();
 
@@ -954,6 +969,10 @@ impl<'f> Reconciler<'f, '_> {
         }
 
         for phase in &PHASES {
+            if phase.held() {
+                return Ok(Some(Interrupt::Stopped));
+            }
+
             // The pending phases run only when something requested a pending
             // scan - they're last, so that's the phases through
             if phase.is_pending() && p.pending.is_none() {
@@ -985,7 +1004,7 @@ fn hipri_work_pending(fs: &Fs) -> bool {
 /// sixty-fourth of the smallest RW device's capacity - 64MiB of writes, with
 /// none - or a kick. reconcile_wait().
 fn wait(fs: &Fs, me: &Daemon, kick: u32) {
-    if hipri_work_pending(fs) {
+    if hipri_work_pending(fs) && !reconcile_hold_work.get() {
         cond_resched();
         return;
     }
