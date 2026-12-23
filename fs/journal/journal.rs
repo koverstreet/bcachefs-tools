@@ -1675,7 +1675,7 @@ impl Journal {
         let buf_size = self.lock.buf_size_want.get();
 
         drop(g);
-        let new = jset_buf_alloc(buf_size, flags::NOIO);
+        let new = jset_buf_alloc(buf_size);
         g = self.lock.lock();
 
         let Ok((buf, write)) = new else {
@@ -1826,6 +1826,8 @@ impl Journal {
                         wait_on: &mut dyn FnMut(&EventCount, &mut dyn FnMut() -> bool, Option<Deadline<Coarse>>) -> bool)
         -> Result<(), BchError>
     {
+        let _noio = MemallocFlags::noio();
+
         if flags.contains(JournalResFlags::NONBLOCK) {
             return self.__res_get(res, watermark, flags);
         }

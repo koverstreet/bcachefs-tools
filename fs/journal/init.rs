@@ -17,7 +17,7 @@ use crate::journal::read::replay_devs;
 use crate::journal::write::jset_buf_alloc;
 use crate::locking::Guard as _;
 use crate::os::{bio::BioSet, time::Instant};
-use crate::util::{alloc::Flags, sleep::Sleep};
+use crate::util::sleep::Sleep;
 use crate::{fsck_err_on, message, warn_on};
 use cstruct_macros::MaybeZeroable;
 
@@ -233,7 +233,7 @@ impl Journal {
         let enomem = || fs.err(Errcode::ENOMEM_journal_buf);
         let size = JOURNAL_ENTRY_SIZE_MIN;
 
-        let (buf, write) = jset_buf_alloc(size, Flags::empty()).map_err(|_| enomem())?;
+        let (buf, write) = jset_buf_alloc(size).map_err(|_| enomem())?;
 
         /* the old ones freed outside the lock: kvfree can sleep */
         let old = {

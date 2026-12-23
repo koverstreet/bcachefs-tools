@@ -75,9 +75,8 @@ impl crate::data_structures::dst_room::Storage for MappedPages {
 impl MappedPages {
     /// @size bytes of them, zeroed - failing as the page allocator does, or
     /// vmap() does.
-    pub fn new(size: usize, gfp: Flags) -> Result<Self, Errno> {
-        let gfp = gfp | flags::ZERO;
-        let mut vecs = pages::alloc(PAGE_SIZE as u32, size, gfp)?;
+    pub fn new(size: usize) -> Result<Self, Errno> {
+        let mut vecs = pages::alloc(PAGE_SIZE as u32, size, flags::ZERO)?;
         let mut bio = BioBox::<Bio<Pages>>::new::<Errno, _>(0, 0, |at: BioInPlace| at.init())?;
         bio.as_mut().get_mut().swap_pages(&mut vecs);
 

@@ -37,14 +37,14 @@ use crate::journal::journal::{Journal, JournalBuf, JournalCycleFlags, JournalFla
 use crate::journal::pins::PinsRead;
 use crate::journal::reclaim::JournalSpaceFrom::journal_space_discarded;
 use crate::journal::validate::jset_validate;
-use crate::locking::{ExclusiveGuard, Guard as _, LockedBy, MemallocFlags, Mutex, Noio};
+use crate::locking::{noio, ExclusiveGuard, Guard as _, InNoio, LockedBy, MemallocFlags, Mutex, Noio};
 use crate::os::bio::{BioHead, BioRange, MappedPages};
 use crate::os::kernel::{unlikely, WRITE};
 use crate::os::time::{Deadline, Duration, Instant, Slack, UNIX_EPOCH};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
 use crate::sb::{members::{DevIoRef, DevWriteRefKind}, members_format::MEMBERS_MAX};
-use crate::util::alloc::{flags, init_with, AllocError, AllocGfp, Box, Flags, Global};
+use crate::util::alloc::{init_with, AllocError, Box, Global};
 use crate::util::gather::Gather;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::place::Placed;
@@ -71,9 +71,9 @@ pub type JsetBuf = DstRoomIn<Jset<Unvalidated>, Box<MappedPages>>;
 
 #[cstruct_macros::incoherent]
 impl JsetBuf {
-    pub fn new(size: u32, gfp: Flags) -> Result<Self, BchError> {
-        let pages = MappedPages::new(size as usize, gfp)?;
-        Ok(DstRoomIn::from_storage(Box::into_unflagged(Box::init_in(init_with(|| pages), Global.with_flags(gfp))?)))
+    pub fn new(size: u32) -> Result<Self, BchError> {
+        let pages = MappedPages::new(size as usize)?;
+        Ok(DstRoomIn::from_storage(Box::init_in(init_with(|| pages), Global)?))
     }
 
     /// The bio it's written from, split: by clones, which borrow the range.
@@ -126,9 +126,9 @@ impl JsetBuf {
 }
 
 /// An entry's buffer of @size, and the write that writes it.
-pub fn jset_buf_alloc(size: u32, gfp: Flags) -> Result<(JsetBuf, MaybeRcuAlloc<JournalWrite>), BchError> {
-    let buf = JsetBuf::new(size, gfp)?;
-    let write = MaybeRcuAlloc::new_gfp(JournalWrite::new(), gfp)?;
+pub fn jset_buf_alloc(size: u32) -> Result<(JsetBuf, MaybeRcuAlloc<JournalWrite>), BchError> {
+    let buf = JsetBuf::new(size)?;
+    let write = MaybeRcuAlloc::new(JournalWrite::new())?;
     Ok((buf, write))
 }
 
@@ -574,7 +574,12 @@ fn buf_realloc(j: &Journal, data: &mut JsetBuf) {
      * the btree write buffer's flush need, so sitting in reclaim for a bigger
      * buffer stalls them. Take the failure immediately instead.
      */
-    let Ok(mut new_buf) = JsetBuf::new(new_size, flags::NOIO | flags::NORETRY | flags::NOWARN) else {
+    let new_buf = {
+        let _noreclaim = MemallocFlags::noreclaim();
+        let _nowarn = MemallocFlags::nowarn();
+        JsetBuf::new(new_size)
+    };
+    let Ok(mut new_buf) = new_buf else {
         return;
     };
 
@@ -987,7 +992,6 @@ fn write_opf(fs: &Fs, data: &JsetBuf, key: &JsetExtent, separate_flush: bool) ->
 /// @devs, which the entry's going to, submitted to @g.
 fn write_preflush(w: &JournalBuf, devs: &DevsList, g: &Gather<PreflushErrs, waiter::Async>) {
     let fs = w.journal().fs();
-    let _noio = MemallocFlags::noio();
 
     for ca in fs.rw_members() {
         /*
@@ -1202,8 +1206,6 @@ fn write_start(w: &JournalBuf, seq: u64, b: BufLockGuard<'_>, closed: &Closed, w
     let fs = j.fs();
     let nr_rw_members = fs.allocator.rw_devs[DataType::free].count_ones();
 
-    let _noio = MemallocFlags::noio();
-
     let data = &mut written.data;
     ebug_assert!(seq == data.seq(), "journal buf for seq {seq} holding {}", data.seq());
     buf_realloc(j, data);
@@ -1373,7 +1375,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
 #[pin_data]
 pub struct JournalWrite {
     #[pin]
-    task: TaskInPlace<'static, WriteFut>,
+    task: TaskInPlace<'static, InNoio<WriteFut>>,
     /*
      * The buffer start() moves in, till the task takes it: the write buffer's
      * flush reads it here till then.
@@ -1399,7 +1401,7 @@ impl JournalWrite {
         assert!(w.data.get_mut().replace(data).is_none(), "a journal write started, holding the last one's buffer");
 
         let at = caller.map_or(Spawn::Queue(&j.wq), Spawn::Leased);
-        w.task.start(at, j.fs().tasks(), move || write_task(buf, seq), write_task_done)
+        w.task.start(at, j.fs().tasks(), move || noio(write_task(buf, seq)), write_task_done)
             .expect("a task on a workqueue: only a thread's fails");
     }
 
@@ -1412,7 +1414,7 @@ impl JournalWrite {
 }
 
 /// The write's done, where its task finished: on the journal's workqueue.
-fn write_task_done(_: NonNull<Task<'static, WriteFut>>, written: Written) {
+fn write_task_done(_: NonNull<Task<'static, InNoio<WriteFut>>>, written: Written) {
     write_done(written.buf, written);
 }
 

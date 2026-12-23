@@ -20,8 +20,17 @@
 //! PF__HOLE__ bits, so the page allocator doesn't know them - util::alloc
 //! applies them. What can't sleep - spinlocks, RCU, preemption or interrupts
 //! off - holds a NORECLAIM scope with its guard.
+//!
+//! The scope is the thread's, so its guard isn't Send - not held across an
+//! await, where the task can move or the thread run another. A task's scope
+//! is InMemalloc, its future polled in it: noio().
 
 use core::ffi::CStr;
+use core::future::Future;
+use core::marker::PhantomData;
+use core::pin::Pin;
+use core::task::{Context, Poll};
+use pin_init::pin_data;
 use crate::locking::{AsLocked, Exclusive, ExclusiveGuard, Locked, Mutex, PercpuRwSem, RawLock, RawLockBase,
     RawReadLock, RawRwLock, RawTryLock, Shared, SharedGuard};
 use crate::os::lockdep::LockClass;
@@ -36,14 +45,15 @@ pub use crate::os::sched::{memalloc_flags_restore, memalloc_flags_save, PF_MEMAL
 /// __GFP_NOWARN.
 #[must_use = "the memalloc scope ends as soon as the guard is dropped"]
 pub struct MemallocFlags {
-    flags: u32,
+    flags:     u32,
     /// Those of @flags already set, which stay set
-    was:   u32,
+    was:       u32,
+    _not_send: PhantomData<*mut ()>,
 }
 
 impl MemallocFlags {
     fn new(flags: u32) -> Self {
-        Self { flags, was: memalloc_flags_save(flags) }
+        Self { flags, was: memalloc_flags_save(flags), _not_send: PhantomData }
     }
 
     pub fn noio() -> Self {
@@ -79,6 +89,28 @@ impl Drop for MemallocFlags {
     fn drop(&mut self) {
         memalloc_flags_restore(self.flags, self.was)
     }
+}
+
+#[must_use = "a future does nothing unless awaited"]
+#[pin_data]
+pub struct InMemalloc<F, const FLAGS: u32> {
+    #[pin]
+    inner: F,
+}
+
+impl<F: Future, const FLAGS: u32> Future for InMemalloc<F, FLAGS> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let _scope = MemallocFlags::new(FLAGS);
+        self.project().inner.poll(cx)
+    }
+}
+
+pub type InNoio<F> = InMemalloc<F, PF_MEMALLOC_NOIO>;
+
+pub fn noio<F: Future>(inner: F) -> InNoio<F> {
+    InMemalloc { inner }
 }
 
 /// Lock @R, held in a PF_MEMALLOC_* scope of @FLAGS: the flags are saved
