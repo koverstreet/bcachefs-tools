@@ -988,9 +988,7 @@ impl BtreeTrans<'_> {
 
     fn path_alloc(&self, paths: &mut Paths<'_>, pos: PathIdx) -> PathIdx {
         let (allocated, nr) = self.paths_allocated();
-        let Some(idx) = allocated[..nr].first_zero().map(|i| i as PathIdx).or_else(|| self.paths_realloc(paths)) else {
-            return 0;
-        };
+        let idx = allocated[..nr].first_zero().map(|i| i as PathIdx).unwrap_or_else(|| self.paths_realloc(paths));
 
         /*
          * Do this before marking the new path as allocated, since it won't be
@@ -1005,17 +1003,16 @@ impl BtreeTrans<'_> {
         idx
     }
 
-    /// The table grown, for its first new path: None at BTREE_ITER_MAX.
+    /// The table grown, for its first new path.
     #[inline(never)]
-    fn paths_realloc(&self, paths: &mut Paths<'_>) -> Option<PathIdx> {
+    fn paths_realloc(&self, paths: &mut Paths<'_>) -> PathIdx {
         if self.nr_paths.get() as u32 == BTREE_ITER_MAX {
             self.path_overflow(paths);
-            return None;
         }
 
         let idx = self.nr_paths.get();
         paths.grow();
-        Some(idx)
+        idx
     }
 
     fn path_init(&self, paths: &mut Paths<'_>, pos: PathIdx, idx: PathIdx) {
@@ -1030,9 +1027,10 @@ impl BtreeTrans<'_> {
 
     #[cold]
     #[inline(never)]
-    fn path_overflow(&self, paths: &mut Paths<'_>) {
+    fn path_overflow(&self, paths: &mut Paths<'_>) -> ! {
         self.dump_paths_updates(paths);
-        self.fs().log().err(crate::message!("trans path overflow"));
+        panic!("{}: btree transaction path overflow: all {BTREE_ITER_MAX} paths in use - the code that \
+                allocated them (dumped above) leaks paths", self.fn_name());
     }
 
     fn path_clone(&self, paths: &mut Paths<'_>, src: PathIdx, intent: bool, ip: usize) -> PathIdx {
