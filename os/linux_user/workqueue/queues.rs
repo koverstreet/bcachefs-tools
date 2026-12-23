@@ -58,7 +58,7 @@ struct Worker {
 #[allow(non_camel_case_types)]
 pub struct work_struct {
     data: AtomicUsize,
-    func: Option<super::WorkFn>,
+    pub(super) func: Option<super::WorkFn>,
 }
 
 #[repr(C)]

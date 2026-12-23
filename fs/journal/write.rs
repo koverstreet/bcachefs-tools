@@ -51,7 +51,7 @@ use crate::util::place::Placed;
 use crate::util::ratelimit::Ratelimit;
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{AtomicRef, RefGuard, TryRefcount};
-use crate::util::task::{requeue, waiter, Resume, RunqLease, Spawn, Task, TaskInPlace};
+use crate::util::task::{requeue, waiter, Resume, RunqLease, Spawn, Task, TaskDone, TaskInPlace};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain_mut, cast_plain_slice_mut, plain_bytes,
     plain_bytes_mut, Head, SelfSized, Unvalidated};
@@ -1401,7 +1401,7 @@ impl JournalWrite {
         assert!(w.data.get_mut().replace(data).is_none(), "a journal write started, holding the last one's buffer");
 
         let at = caller.map_or(Spawn::Queue(&j.wq), Spawn::Leased);
-        w.task.start(at, j.fs().tasks(), move || noio(write_task(buf, seq)), write_task_done)
+        w.task.start::<WriteTaskDone>(at, j.fs().tasks(), move || noio(write_task(buf, seq)))
             .expect("a task on a workqueue: only a thread's fails");
     }
 
@@ -1414,8 +1414,12 @@ impl JournalWrite {
 }
 
 /// The write's done, where its task finished: on the journal's workqueue.
-fn write_task_done(_: NonNull<Task<'static, InNoio<WriteFut>>>, written: Written) {
-    write_done(written.buf, written);
+struct WriteTaskDone;
+
+impl TaskDone<'static, InNoio<WriteFut>> for WriteTaskDone {
+    unsafe fn done(_: NonNull<Task<'static, InNoio<WriteFut>>>, written: Written) {
+        write_done(written.buf, written);
+    }
 }
 
 fn waitlist_splice(from: &JournalBuf, to: &JournalBuf) -> bool {

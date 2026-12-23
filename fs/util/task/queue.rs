@@ -40,7 +40,7 @@ use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
 use crate::util::rcu;
 use crate::util::sleep::{sleep_until, Sleep, SleepEnd};
-use crate::util::task::{Header, Resume, Target, TaskRef};
+use crate::util::task::{Header, TaskRef};
 use cstruct_macros::Init;
 use pin_init::{pin_data, pinned_drop};
 
@@ -124,7 +124,7 @@ impl SingleThreadQueue {
             while self.has_ready() {
                 // oldest first, in the order they were woken
                 for Dispatched(t) in self.ready.take() {
-                    unsafe { t.run(t.0.as_ref().target.get()) };
+                    unsafe { t.run() };
                 }
             }
             self.running.store(false, Relaxed);
@@ -244,7 +244,7 @@ impl CallerQueue {
     pub fn run_ready(&self) {
         while self.has_ready() {
             for Dispatched(t) in self.ready.take() {
-                unsafe { t.run(Target::of(Resume::caller(NonNull::from(self)))) };
+                unsafe { t.run() };
             }
         }
     }

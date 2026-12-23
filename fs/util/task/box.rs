@@ -39,7 +39,8 @@ use crate::util::rcu_pending::{RcuPool, RcuRealloc};
 use crate::util::errno::Errno;
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
-use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, StartList, Task, TaskList, TaskRef, Waiter};
+use crate::util::task::{waiter, CompletionReturn, DoneWith, Spawn, StartList, Task, TaskDone, TaskList, TaskRef,
+    Waiter};
 use pin_init::PinInit;
 
 /// The future @M makes, for a home of @H: its borrow of the home erased, as
@@ -64,7 +65,6 @@ struct WithTask<'q, H, F: Future, A: Alloc + Copy> {
     #[rcu_head]
     task:  MaybeUninit<Task<'q, F>>,
     home:  H,
-    done:  Option<unsafe fn(NonNull<H>)>,
     /// A ref the box holds for its task till it's done: start_in()'s on its
     /// scope, as into_raw() made it, or start_held()'s
     held:  *const (),
@@ -72,11 +72,17 @@ struct WithTask<'q, H, F: Future, A: Alloc + Copy> {
     given: usize,
 }
 
-impl<H, F: Future, A: Alloc + Copy> WithTask<'_, H, F, A> {
+impl<'q, H, F: Future, A: Alloc + Copy> WithTask<'q, H, F, A> {
     /// # Safety
     /// @home is a WithTask<H, F>'s.
     unsafe fn of_home(home: NonNull<H>) -> NonNull<Self> {
         unsafe { home.byte_sub(core::mem::offset_of!(Self, home)).cast() }
+    }
+
+    /// # Safety
+    /// @task is a WithTask<H, F, A>'s.
+    unsafe fn of_task(task: NonNull<Task<'q, F>>) -> *mut Self {
+        unsafe { task.byte_sub(core::mem::offset_of!(Self, task)).cast().as_ptr() }
     }
 }
 
@@ -143,18 +149,18 @@ where
         Ok(Self { home, free: free_slot::<H, FutureOf<M, H>, A>, _p: PhantomData })
     }
 
-    /// The task of the future @make makes from the home, to run @at. @done is
-    /// the box's owner's cue that the task is done and it may drop the box;
-    /// with none, the box frees itself. What @make holds outlives the box,
-    /// unstarted: started, start_unchecked() says how long the task runs.
-    pub fn init(self, at: Spawn<'q, '_>, list: &'q TaskList, make: M, done: Option<unsafe fn(NonNull<H>)>)
+    /// The task of the future @make makes from the home, to run @at. @O is
+    /// told when the task is done, and may drop the box then; with NoOwner
+    /// the box frees itself. What @make holds outlives the box, unstarted:
+    /// started, start_unchecked() says how long the task runs.
+    pub fn init<O: OwnerDone<H>>(self, at: Spawn<'q, '_>, list: &'q TaskList, make: M)
         -> Result<TaskBox<'q, H>, Errno>
     where
         M: 'q,
     {
         let home = ManuallyDrop::new(self).home;
         unsafe {
-            let task = init_task::<H, _, A>(home, at, list, move || make(home.as_ref()), done, task_done::<H, _, A>)?;
+            let task = init_task::<H, _, A, BoxDone<H, A, O>>(home, at, list, move || make(home.as_ref()))?;
             Ok(TaskBox { home, task, free: free::<H, FutureOf<M, H>, A>, _q: PhantomData })
         }
     }
@@ -163,13 +169,13 @@ where
     /// the box holds, lending it only as &H, till it's dropped after the
     /// future: so they last the task, but for its work returning, which the
     /// queue's drain waits on.
-    pub fn init_held(self, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M,
-                     done: Option<unsafe fn(NonNull<H>)>) -> Result<TaskBox<'q, H>, Errno>
+    pub fn init_held<O: OwnerDone<H>>(self, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M)
+        -> Result<TaskBox<'q, H>, Errno>
     where
         M: 'q,
     {
         let (q, list) = on(unsafe { self.home.as_ref() });
-        self.init(Spawn::Queue(q), list, make, done)
+        self.init::<O>(Spawn::Queue(q), list, make)
     }
 }
 
@@ -204,8 +210,7 @@ where
     {
         let home = ManuallyDrop::new(self).home;
         unsafe {
-            init_task::<H, _, A>(home, at, list, move || make(Pin::new_unchecked(&mut *home.as_ptr())), None,
-                                 task_done::<H, _, A>)
+            init_task::<H, _, A, BoxDone<H, A>>(home, at, list, move || make(Pin::new_unchecked(&mut *home.as_ptr())))
                 .expect("a task: only a thread's fails to start")
                 .start()
         }
@@ -228,9 +233,8 @@ where
     {
         let home = ManuallyDrop::new(self).home;
         unsafe {
-            let task = init_task::<H, _, A>(home, at, list,
-                                            move || make.make(&(), Pin::new_unchecked(&mut *home.as_ptr())),
-                                            None, scoped_done::<H, _, A, T, Wt, W>)
+            let task = init_task::<H, _, A, ScopedDone<H, A, T, Wt, W>>(
+                home, at, list, move || make.make(&(), Pin::new_unchecked(&mut *home.as_ptr())))
                 .expect("a task: only a thread's fails to start");
             let w = WithTask::<H, F, A>::of_home(home).as_ptr();
             (&raw mut (*w).held).write(s.get().into_raw().cast());
@@ -299,8 +303,8 @@ where
             r.write(held);
             let r = &*r;
             let at = on(r);
-            init_task::<H, _, A>(home, at, list, move || make.make(r, Pin::new_unchecked(&mut *home.as_ptr())),
-                                 None, held_done::<H, _, A, R>)
+            init_task::<H, _, A, HeldDone<H, A, R>>(home, at, list,
+                                                    move || make.make(r, Pin::new_unchecked(&mut *home.as_ptr())))
                 .expect("a task: only a thread's fails to start")
         }
     }
@@ -392,15 +396,12 @@ impl<H, F: Future, A: Alloc + Copy> Drop for UninitSlot<'_, H, F, A> {
 /// # Safety
 /// @home is an UninitSlot::<H, F, A>'s, made, its task not, and @make's future
 /// borrows nothing of it but the home.
-unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
+unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy, D: TaskDone<'q, F>>(
     home: NonNull<H>, at: Spawn<'q, '_>, list: &TaskList, make: impl FnOnce() -> F,
-    done: Option<unsafe fn(NonNull<H>)>, task_done: unsafe fn(NonNull<Task<'q, F>>, F::Output),
 ) -> Result<TaskRef, Errno> {
     unsafe {
         let w = WithTask::<'q, H, F, A>::of_home(home).as_ptr();
-        (&raw mut (*w).done).write(done);
-        let task = Task::new(at, list, make, task_done);
-        if let Err(e) = init_at(task, (&raw mut (*w).task).cast()) {
+        if let Err(e) = init_at(Task::new::<D>(at, list, make), (&raw mut (*w).task).cast()) {
             free_slot::<H, F, A>(home);
             return Err(e);
         }
@@ -408,18 +409,30 @@ unsafe fn init_task<'q, H, F: Future + Send, A: Alloc + Copy>(
     }
 }
 
-/// A box's task's done: its owner's, or the box freed.
-///
-/// # Safety
-/// The executor's, as the task's done function: @task is finished.
-unsafe fn task_done<'q, H, F: Future<Output = ()>, A: Alloc + Copy>(task: NonNull<Task<'q, F>>, (): ()) {
-    unsafe {
-        let w = task.as_ptr().byte_sub(core::mem::offset_of!(WithTask<'q, H, F, A>, task))
-            .cast::<WithTask<'q, H, F, A>>();
-        let home = NonNull::new_unchecked(&raw mut (*w).home);
-        match (*w).done {
-            Some(done) => done(home),
-            None => free::<H, F, A>(home),
+/// A box's owner, told when its task is done so it can drop the box. FREE
+/// means there's no owner: the box frees itself.
+pub trait OwnerDone<H> {
+    const FREE: bool = false;
+
+    /// # Safety
+    /// @home's task has finished.
+    unsafe fn done(_home: NonNull<H>) {}
+}
+
+pub struct NoOwner;
+
+impl<H> OwnerDone<H> for NoOwner {
+    const FREE: bool = true;
+}
+
+/// A box's task finishing: frees the box, or tells its owner.
+struct BoxDone<H, A, O = NoOwner>(PhantomData<(fn() -> H, A, O)>);
+
+impl<'q, H, F: Future<Output = ()>, A: Alloc + Copy, O: OwnerDone<H>> TaskDone<'q, F> for BoxDone<H, A, O> {
+    unsafe fn done(task: NonNull<Task<'q, F>>, (): ()) {
+        unsafe {
+            let home = NonNull::new_unchecked(&raw mut (*WithTask::<H, F, A>::of_task(task)).home);
+            if O::FREE { free::<H, F, A>(home) } else { O::done(home) }
         }
     }
 }
@@ -448,41 +461,41 @@ unsafe fn free_slot<H, F: Future, A: Alloc + Copy>(home: NonNull<H>) {
     }
 }
 
-/// A scope's task's done: the task and its home dropped, as start_in()'s
-/// home is at once, and last @out put to the scope - so nothing the scope
-/// lent is touched once it's put.
-///
-/// # Safety
-/// The executor's, as the task's done function: @task is finished, and its
-/// box's held ref written by start_in().
-unsafe fn scoped_done<'q, H, F, A, T, Wt, W>(task: NonNull<Task<'q, F>>, out: T::Item)
+/// A scope's task finishing: drops the task and its home at once, then puts
+/// the output to the scope through the ref start_in() left in the box - last,
+/// so nothing the scope lent is touched once it's put.
+struct ScopedDone<H, A, T, Wt, W>(PhantomData<(fn() -> H, A, T, Wt, W)>);
+
+impl<'q, H, F, A, T, Wt, W> TaskDone<'q, F> for ScopedDone<H, A, T, Wt, W>
 where
     F: Future<Output = T::Item>,
     A: Alloc + Copy,
-    T: Fold,
+    T: Fold + 'q,
     Wt: Waiter,
     W: Width,
 {
-    unsafe {
-        let w = task.byte_sub(core::mem::offset_of!(WithTask<'q, H, F, A>, task)).cast::<WithTask<'q, H, F, A>>();
-        let r = GatherRef::<'q, T, Wt, W>::from_raw((*w.as_ptr()).held.cast());
-        free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w.as_ptr()).home));
-        r.put(out);
+    unsafe fn done(task: NonNull<Task<'q, F>>, out: T::Item) {
+        unsafe {
+            let w = WithTask::<H, F, A>::of_task(task);
+            let r = GatherRef::<'q, T, Wt, W>::from_raw((*w).held.cast());
+            free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w).home));
+            r.put(out);
+        }
     }
 }
 
-/// A held task's done: off its list, and its future dropped - the box freed,
-/// then the ref start_held() kept for it dropped, the last of the task's.
-///
-/// # Safety
-/// The executor's, as the task's done function: @task is finished, and its
-/// box's held ref written by start_held().
-unsafe fn held_done<'q, H, F: Future<Output = ()>, A: Alloc + Copy, R>(task: NonNull<Task<'q, F>>, (): ()) {
-    unsafe {
-        let w = task.byte_sub(core::mem::offset_of!(WithTask<'q, H, F, A>, task)).cast::<WithTask<'q, H, F, A>>();
-        let r = (&raw const (*w.as_ptr()).held).cast::<R>().read();
-        free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w.as_ptr()).home));
-        drop(r);
+/// A held task finishing: frees the box, then drops the ref start_held()
+/// kept for it, the task's last.
+struct HeldDone<H, A, R>(PhantomData<(fn() -> H, A, R)>);
+
+impl<'q, H, F: Future<Output = ()>, A: Alloc + Copy, R> TaskDone<'q, F> for HeldDone<H, A, R> {
+    unsafe fn done(task: NonNull<Task<'q, F>>, (): ()) {
+        unsafe {
+            let w = WithTask::<H, F, A>::of_task(task);
+            let r = (&raw const (*w).held).cast::<R>().read();
+            free::<H, F, A>(NonNull::new_unchecked(&raw mut (*w).home));
+            drop(r);
+        }
     }
 }
 
@@ -640,7 +653,7 @@ where
     M: for<'h> AsyncFnOnce<(&'h H,), Output = ()> + 'static,
     for<'h> <M as AsyncFnOnce<(&'h H,)>>::CallOnceFuture: Send,
 {
-    TaskSlot::alloc::<_, Errno>(held)?.init_held(on, make, None)?.start();
+    TaskSlot::alloc::<_, Errno>(held)?.init_held::<NoOwner>(on, make)?.start();
     Ok(())
 }
 

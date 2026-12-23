@@ -29,7 +29,7 @@ use crate::debug::trace::events;
 use crate::sb::{errors::SbErrorId, members::{DevIoRef, DevWriteRefKind}};
 use crate::util::alloc::{Global, KBox};
 use crate::util::rcu::read_lock;
-use crate::util::task::{waiter, Resume, Spawn, UninitSlot};
+use crate::util::task::{waiter, OwnerDone, Resume, Spawn, UninitSlot};
 use crate::util::vstructs::Validated;
 use crate::{message, btree_trans, fs_inconsistent, prt};
 use crate::data_structures::array_vec::ArrayVec;
@@ -491,12 +491,16 @@ unsafe fn teardown(s: &StripeNew) {
     s.release();
 }
 
-/// # Safety
-/// @s is the stripe of a task that's done.
-pub(crate) unsafe fn stripe_done(s: NonNull<StripeNew>) {
-    // the filesystem outlives the stripe's box: see stripe_new.rs
-    let fs: *const Fs = &**unsafe { s.as_ref() }.fs_ref();
-    let fs = unsafe { &*fs };
-    drop(new_stripes_take(fs, s));
-    fs.ec.new_stripes_changed.wake();
+/// A stripe's task finishing: takes the stripe off the filesystem's list and
+/// drops it.
+pub(crate) struct StripeDone;
+
+impl OwnerDone<StripeNew> for StripeDone {
+    unsafe fn done(s: NonNull<StripeNew>) {
+        // the filesystem outlives the stripe's box: see stripe_new.rs
+        let fs: *const Fs = &**unsafe { s.as_ref() }.fs_ref();
+        let fs = unsafe { &*fs };
+        drop(new_stripes_take(fs, s));
+        fs.ec.new_stripes_changed.wake();
+    }
 }

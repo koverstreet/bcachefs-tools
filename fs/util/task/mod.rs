@@ -13,8 +13,15 @@
 //!
 //! When the future returns, the executor takes its output, marks the task
 //! finished - its last access to the task - and calls the owner's done
-//! function with the output: where the owner learns the task has finished,
-//! and may free it. Dropping a task that started and hasn't finished panics.
+//! function with the output, a TaskDone: where the owner learns the task has
+//! finished, and may free it. Dropping a task that started and hasn't
+//! finished panics.
+//!
+//! A task is entered by one function, its future's and its done's: its
+//! header's work function, which a workqueue runs and every other dispatcher
+//! calls - the one indirect call a run makes. It polls, parks and finishes
+//! the task with direct calls; what's the same for every task is out of line,
+//! not generic: park(), finishing(), and the header's drop.
 //!
 //! # Where a task runs
 //!
@@ -51,30 +58,30 @@
 //! never polled twice at once.
 //!
 //! An await of a Completion that isn't done names its Done in the poll's
-//! Polled - lent to every poll through Context::ext() - and returns Pending.
-//! An await waits on one thing: two named in one poll is a bug, and panics -
-//! eager!() starts a future without awaiting it. When the poll returns,
-//! run() publishes the Done in @waiting - not before, because only then has
-//! every level of the state machine stored where it resumes. The IO's
-//! completer marks the Done and calls wake(), which takes @waiting from that
-//! Done to null if that's what it holds, and dispatches the task. If the task
-//! isn't parked on that Done - it's running, and will see the Done when it
-//! next looks, or it's parked on another - wake() writes nothing.
+//! Polled - lent to every poll through its Context's Waker - and returns
+//! Pending. An await waits on one thing: two named in one poll is a bug, and
+//! panics - eager!() starts a future without awaiting it. When the poll
+//! returns, park() publishes the Done in @waiting - not before, because only
+//! then has every level of the state machine stored where it resumes.
+//! The IO's completer marks the Done and calls wake(), which takes @waiting
+//! from that Done to null if that's what it holds, and dispatches the task.
+//! If the task isn't parked on that Done - it's running, and will see the
+//! Done when it next looks, or it's parked on another - wake() writes nothing.
 //!
-//! The two sides are the wait_event()/wake_up() protocol: run() stores
+//! The two sides are the wait_event()/wake_up() protocol: park() stores
 //! @waiting, then checks the Done; the completer stores the Done, then checks
 //! @waiting. Each side's store must be ordered before its load, or both can
-//! miss the other and the wakeup is lost. run()'s store is SeqCst, an xchg on
-//! x86 as smp_store_mb() is; the completer's compare-exchange is a full
-//! barrier by itself. If run() finds the Done completed after publishing, it
-//! races the completer for @waiting with the same compare-exchange.
+//! miss the other and the wakeup is lost. park()'s store is SeqCst, an xchg
+//! on x86 as smp_store_mb() is; the completer's compare-exchange is a full
+//! barrier by itself. If park() finds the Done completed after publishing,
+//! it races the completer for @waiting with the same compare-exchange.
 //!
 //! Each side reads memory the other may already be finished with. Once
 //! @waiting is published, a completer can take the task, run it to the end
-//! and free it before run() checks the Done; once the Done is marked, the task
-//! can see it, finish and be freed before the completer reads @waiting. So a
-//! task - and so every Done in its memory - is freed only after an RCU grace
-//! period, and both sides make that last access under rcu_read_lock().
+//! and free it before park() checks the Done; once the Done is marked, the
+//! task can see it, finish and be freed before the completer reads @waiting.
+//! So a task - and so every Done in its memory - is freed only after an RCU
+//! grace period, and both sides make that last access under rcu_read_lock().
 //!
 //! Its owner may reuse the memory for another task at once, though: a task
 //! made where a finished one was. A late completer of the old one then
@@ -119,7 +126,8 @@ pub use select::{Select, SelectWait};
 pub use start_list::StartList;
 pub use wait_llist::{WaitLlist, WaitLlistCompletion};
 pub use waitlist::{Complete, DynComplete, WaitList, WaitlistCompletion};
-pub use r#box::{spawn, Exclusive, Join, MakeTask, PooledTask, Shared, TaskBox, TaskPool, TaskSlot, UninitSlot};
+pub use r#box::{spawn, Exclusive, Join, MakeTask, NoOwner, OwnerDone, PooledTask, Shared, TaskBox, TaskPool, TaskSlot,
+    UninitSlot};
 
 use core::cell::Cell;
 use core::fmt;
@@ -132,7 +140,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use crate::data_structures::{fast_list::Listed, llist::LlistNode};
 use crate::os::kthread::KthreadRef;
-use crate::os::workqueue::{run_raw, Queue, WorkAt};
+use crate::os::workqueue::{run_raw, Queue, WorkAt, WorkFn};
 use crate::util::errno::Errno;
 use crate::util::{alloc::init_at, place::Placed};
 use crate::util::rcu::{self, HasRcuHead, RcuHead, RcuMember, RcuWorkHead};
@@ -400,10 +408,10 @@ pub enum Spawn<'q, 'n> {
 #[pin_data]
 #[derive(cstruct_macros::Init)]
 #[init(error = Errno)]
-#[init_args(target: Target, vtable: &'static TaskVtable)]
+#[init_args(target: Target, entry: WorkFn, name: fn() -> &'static str)]
 pub struct Header {
     #[pin]
-    #[init(RcuWorkHead::new_work(new_work!(run_raw::<Header>, "bcachefs task")))]
+    #[init(RcuWorkHead::new_work(new_work!(entry, "bcachefs task")))]
     work:      RcuWorkHead,
     waiting:   AtomicPtr<Done>,
     /* where it runs next; a Spawn::Leased task's is its CallerQueue for good, holding its lease */
@@ -420,8 +428,8 @@ pub struct Header {
     listed:    Placed<Listed<Header>, crate::at!(Header.listed)>,
     #[init(LlistNode::new())]
     runq_next: LlistNode,
-    #[init(vtable)]
-    vtable:    &'static TaskVtable,
+    #[init(name)]
+    name:      fn() -> &'static str,
     #[init(RcuMember::default())]
     _rcu:      RcuMember,
 }
@@ -430,6 +438,26 @@ pub struct Header {
 // dispatching it, dropping it - and @waiting, its lock, hands it from one to
 // the next
 unsafe impl Sync for Header {}
+
+impl Header {
+    /// The task is being dropped: if it never started, takes it off its list
+    /// and stops its thread. Returns whether it never started - a started
+    /// task dropped its future when it finished.
+    #[inline(never)]
+    fn dropping(&mut self) -> bool {
+        let started = self.started.get();
+        assert!(!started || self.finished.load(Ordering::Acquire), "a task freed while it runs");
+        if !started {
+            self.unlist();
+        }
+        if let Some(thread) = self.thread.take() {
+            if !started {
+                thread.stop();
+            }
+        }
+        !started
+    }
+}
 
 impl Target {
     /// A Spawn::Leased task's caller's queue: its lease.
@@ -441,13 +469,6 @@ impl Target {
     }
 }
 
-/// What the executor calls on a task without knowing its future's type.
-pub struct TaskVtable {
-    poll:   unsafe fn(NonNull<Header>, &mut Context<'_>) -> Poll<()>,
-    finish: unsafe fn(NonNull<Header>),
-    name:   fn() -> &'static str,
-}
-
 // The free's head is @work, dead once the task has finished: only dispatch()
 // queues it. What's still reached locklessly after - a late completer's
 // compare-exchange of @waiting, which then fails - must stay outside the head.
@@ -456,32 +477,42 @@ impl HasRcuHead for Header {
     const WORK: bool = true;
 }
 
-/// The future, and once it's Ready, what it returned: never both.
-#[repr(C)]
-union Body<F, O> {
-    future: ManuallyDrop<F>,
-    output: ManuallyDrop<O>,
-}
-
 #[repr(C)]
 #[pin_data(PinnedDrop)]
 #[derive(RcuHead)]
 pub struct Task<'q, F: Future> {
     #[pin]
     #[rcu_head]
-    header:     Header,
+    header: Header,
     #[pin]
-    body:       Body<F, F::Output>,
-    owner_done: unsafe fn(NonNull<Self>, F::Output),
-    _q:         PhantomData<&'q Queue>,
+    future: ManuallyDrop<F>,
+    _q:     PhantomData<&'q Queue>,
 }
 
 unsafe impl<F: Future + Send> Send for Task<'_, F> where F::Output: Send {}
 unsafe impl<F: Future + Send> Sync for Task<'_, F> where F::Output: Send {}
 
+/// What a task does when its future returns: given the task and the output.
+pub trait TaskDone<'q, F: Future> {
+    /// # Safety
+    /// @task has finished, and the executor doesn't touch it again.
+    unsafe fn done(task: NonNull<Task<'q, F>>, out: F::Output);
+}
+
+struct Entry<'q, F, D>(PhantomData<(&'q Queue, F, D)>);
+
+impl<'q, F: Future + Send, D: TaskDone<'q, F>> WorkAt for Entry<'q, F, D> {
+    const WORK: usize = core::mem::offset_of!(Header, work);
+
+    #[inline(always)]
+    unsafe fn run(entry: NonNull<Self>) {
+        unsafe { Task::<'q, F>::run::<D>(entry.cast()) };
+    }
+}
+
 impl<'q, F: Future + Send> Task<'q, F> {
-    pub fn new<'n>(spawn: Spawn<'q, 'n>, list: &'n TaskList, make: impl FnOnce() -> F + 'n,
-                   owner_done: unsafe fn(NonNull<Self>, F::Output)) -> impl PinInit<Self, Errno> + 'n
+    pub fn new<'n, D: TaskDone<'q, F>>(spawn: Spawn<'q, 'n>, list: &'n TaskList, make: impl FnOnce() -> F + 'n)
+        -> impl PinInit<Self, Errno> + 'n
     where
         F: 'n,
         'q: 'n,
@@ -496,25 +527,22 @@ impl<'q, F: Future + Send> Task<'q, F> {
         };
         // made where it lives, by @make: a future is its whole state machine,
         // and a move of one is a copy of all of it
-        let body = unsafe {
-            pin_init_from_closure(move |slot: *mut Body<F, F::Output>| {
-                (&raw mut (*slot).future).cast::<F>().write(make());
+        let future = unsafe {
+            pin_init_from_closure(move |slot: *mut ManuallyDrop<F>| {
+                slot.cast::<F>().write(make());
                 Ok::<_, core::convert::Infallible>(())
             })
         };
         pin_init!(Self {
-            header <- Header::init(target, const {
-                &TaskVtable { poll: Self::poll, finish: Self::finish, name: core::any::type_name::<F> }
-            }),
-            body <- body,
-            owner_done,
+            header <- Header::init(target, run_raw::<Entry<'q, F, D>>, core::any::type_name::<F>),
+            future <- future,
             _q:     PhantomData,
         }? Errno)
         .pin_chain(move |task| {
             list.add(&task.header.listed);
             if let Some(name) = thread {
                 let task_ref = task.task();
-                let thread_fn = move || unsafe { task_ref.run_thread() };
+                let thread_fn = move || unsafe { Self::run_thread::<D>(task_ref) };
                 let thread = unsafe { KthreadRef::create(name, thread_fn) }?;
                 *task.project().header.project().thread = Some(thread);
             }
@@ -526,28 +554,51 @@ impl<'q, F: Future + Send> Task<'q, F> {
         TaskRef(NonNull::from(&self.header))
     }
 
-    unsafe fn poll(header: NonNull<Header>, cx: &mut Context<'_>) -> Poll<()> {
-        let task = header.cast::<Self>().as_ptr();
-        let future = unsafe { (&raw mut (*task).body.future).cast::<F>() };
-        match unsafe { Pin::new_unchecked(&mut *future) }.poll(cx) {
-            Poll::Ready(output) => {
-                unsafe {
-                    core::ptr::drop_in_place(future);
-                    (&raw mut (*task).body.output).write(ManuallyDrop::new(output));
+    /// Polls the task until it finishes, parks, or moves to another target.
+    /// Returns whether it finished, its output given to D.
+    unsafe fn run<D: TaskDone<'q, F>>(header: NonNull<Header>) -> bool {
+        let task = header.cast::<Self>();
+        let h = unsafe { header.as_ref() };
+        debug_assert!(h.waiting.load(Ordering::Relaxed).is_null() && !h.finished.load(Ordering::Relaxed));
+        let running_on = h.target.get();
+        let mut polled = Polled { task: TaskRef(header), parks_on: None };
+
+        loop {
+            let waker = ManuallyDrop::new(unsafe {
+                Waker::from_raw(RawWaker::new((&raw mut polled).cast_const().cast(), &POLLED))
+            });
+            let mut cx = Context::from_waker(&waker);
+            let future = unsafe { (&raw mut (*task.as_ptr()).future).cast::<F>() };
+            match unsafe { Pin::new_unchecked(&mut *future) }.poll(&mut cx) {
+                Poll::Ready(output) => {
+                    unsafe { core::ptr::drop_in_place(future) };
+                    let lease = unsafe { polled.task.finishing() };
+                    unsafe { D::done(task, output) };
+                    drop(lease);
+                    return true;
                 }
-                Poll::Ready(())
+                Poll::Pending => {
+                    if unsafe { polled.task.park(polled.parks_on.take(), running_on) } {
+                        return false;
+                    }
+                }
             }
-            Poll::Pending => Poll::Pending,
         }
     }
 
-    unsafe fn finish(header: NonNull<Header>) {
-        let task = header.cast::<Self>();
-        let (output, owner_done) = unsafe {
-            (ManuallyDrop::into_inner((&raw const (*task.as_ptr()).body.output).read()), (*task.as_ptr()).owner_done)
-        };
-        unsafe { header.as_ref() }.finished.store(true, Ordering::Release);
-        unsafe { owner_done(task, output) };
+    unsafe fn run_thread<D: TaskDone<'q, F>>(task: TaskRef) {
+        let header = unsafe { task.0.as_ref() };
+        // stopped before it started: the drop's stop runs us, here
+        if !header.started.get() {
+            return;
+        }
+        loop {
+            let Ok(()) = sleep_until(Sleep::IDLE.freezable(),
+                || header.waiting.load(Ordering::Acquire).is_null().then_some(()));
+            if unsafe { Self::run::<D>(task.0) } {
+                return;
+            }
+        }
     }
 }
 
@@ -555,16 +606,8 @@ impl<'q, F: Future + Send> Task<'q, F> {
 impl<F: Future> PinnedDrop for Task<'_, F> {
     fn drop(self: Pin<&mut Self>) {
         let task = unsafe { self.get_unchecked_mut() };
-        let started = task.header.started.get();
-        assert!(!started || task.header.finished.load(Ordering::Acquire), "a task freed while it runs");
-        if !started {
-            task.header.unlist();
-            unsafe { ManuallyDrop::drop(&mut task.body.future) };
-        }
-        if let Some(thread) = task.header.thread.take() {
-            if !started {
-                thread.stop();
-            }
+        if task.header.dropping() {
+            unsafe { ManuallyDrop::drop(&mut task.future) };
         }
     }
 }
@@ -588,11 +631,11 @@ pub struct TaskInPlace<'q, F: Future> {
 impl<F: Future + Send + 'static> TaskInPlace<'static, F> {
     /// A task of the future @make makes, made where the last one was - dropped
     /// first - and started.
-    pub fn start<'n>(self: Pin<&mut Self>, spawn: Spawn<'static, 'n>, list: &'static TaskList,
-                     make: impl FnOnce() -> F + 'n, done: fn(NonNull<Task<'static, F>>, F::Output))
+    pub fn start<'n, D: TaskDone<'static, F>>(self: Pin<&mut Self>, spawn: Spawn<'static, 'n>,
+                                              list: &'static TaskList, make: impl FnOnce() -> F + 'n)
         -> Result<(), Errno>
     {
-        let task = self.make(Task::new(spawn, list, make, done))?;
+        let task = self.make(Task::new::<D>(spawn, list, make))?;
         unsafe { task.task().start() };
         Ok(())
     }
@@ -639,7 +682,7 @@ impl TaskRef {
         let h = unsafe { self.0.as_ref() };
         let waiting = h.waiting.load(Ordering::Relaxed);
 
-        prt!(out, "{} ", (h.vtable.name)());
+        prt!(out, "{} ", (h.name)());
         if !h.started.get() {
             prt!(out, "not started\n");
         } else if h.finished.load(Ordering::Relaxed) {
@@ -667,9 +710,7 @@ impl TaskRef {
         }
         let target = header.target.get();
         match target.at.get() {
-            ResumeAt::Inline => {
-                unsafe { self.run(target) };
-            }
+            ResumeAt::Inline => unsafe { self.run() },
             ResumeAt::Queue(wq) => {
                 match target.cpu {
                     Some(cpu) => unsafe { header.work.work().queue_on(wq, cpu) },
@@ -681,54 +722,49 @@ impl TaskRef {
         }
     }
 
-    /// Polls the task, running @running_on, till it parks, finishes, or its
-    /// target moves it.
-    unsafe fn run(self, running_on: Target) -> bool {
-        let header = unsafe { self.0.as_ref() };
-        debug_assert!(header.waiting.load(Ordering::Relaxed).is_null() && !header.finished.load(Ordering::Relaxed));
-        let never_moves = header.thread.is_some();
-        let mut polled = Polled { task: self, parks_on: None };
+    unsafe fn run(self) {
+        unsafe { self.0.as_ref().work.work().run_now() };
+    }
 
-        loop {
-            let ready = {
-                let waker = ManuallyDrop::new(unsafe {
-                    Waker::from_raw(RawWaker::new((&raw mut polled).cast_const().cast(), &POLLED))
-                });
-                let mut cx = Context::from_waker(&waker);
-                unsafe { (header.vtable.poll)(self.0, &mut cx) }.is_ready()
-            };
-            if ready {
-                let finish = header.vtable.finish;
-                // given back after the done function, which may free the task:
-                // the caller then waits for nothing more of ours
-                let lease = header.target.get().caller().map(|q| unsafe { RunqLease::from_raw(q) });
-                header.unlist();
-                unsafe { finish(self.0) };
-                drop(lease);
+    /// Marks the task finished and takes it off its list. A leased task's
+    /// lease is returned to be dropped after the done function: the done
+    /// function may free the task, and dropping the lease lets the caller
+    /// go.
+    #[inline(never)]
+    unsafe fn finishing(self) -> Option<RunqLease> {
+        let header = unsafe { self.0.as_ref() };
+        let lease = header.target.get().caller().map(|q| unsafe { RunqLease::from_raw(q) });
+        header.unlist();
+        header.finished.store(true, Ordering::Release);
+        lease
+    }
+
+    /// After a Pending poll: parks the task on @parks_on, or dispatches it if
+    /// its target is no longer @running_on. Returns false if @parks_on is
+    /// already done and the task should be polled again here.
+    #[inline(never)]
+    unsafe fn park(self, parks_on: Option<NonNull<Done>>, running_on: Target) -> bool {
+        let header = unsafe { self.0.as_ref() };
+        let parked_on = parks_on.expect("a task pending on nothing: nothing will run it again");
+        if !unsafe { parked_on.as_ref() }.done() {
+            let _rcu = rcu::read_lock();
+            header.waiting.store(parked_on.as_ptr(), Ordering::SeqCst);
+            if !unsafe { parked_on.as_ref() }.done_ordered() {
                 return true;
             }
-
-            let parked_on = polled.parks_on.take()
-                .expect("a task pending on nothing: nothing will run it again");
-            if !unsafe { parked_on.as_ref() }.done() {
-                let _rcu = rcu::read_lock();
-                header.waiting.store(parked_on.as_ptr(), Ordering::SeqCst);
-                if !unsafe { parked_on.as_ref() }.done_ordered() {
-                    return false;
-                }
-                let took_it_back = header.waiting
-                    .compare_exchange(parked_on.as_ptr(), null_mut(), Ordering::SeqCst, Ordering::Relaxed)
-                    .is_ok();
-                if !took_it_back {
-                    return false;
-                }
-            }
-
-            if !never_moves && header.target.get() != running_on {
-                unsafe { self.dispatch() };
-                return false;
+            let took_it_back = header.waiting
+                .compare_exchange(parked_on.as_ptr(), null_mut(), Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok();
+            if !took_it_back {
+                return true;
             }
         }
+
+        if header.thread.is_none() && header.target.get() != running_on {
+            unsafe { self.dispatch() };
+            return true;
+        }
+        false
     }
 
     pub(super) unsafe fn wake(self, done: NonNull<Done>) {
@@ -739,31 +775,6 @@ impl TaskRef {
         if was_parked_on_it {
             unsafe { self.dispatch() };
         }
-    }
-
-    unsafe fn run_thread(self) {
-        let header = unsafe { self.0.as_ref() };
-        // stopped before it started: the drop's stop runs us, here
-        if !header.started.get() {
-            return;
-        }
-        loop {
-            let Ok(()) = sleep_until(Sleep::IDLE.freezable(),
-                || header.waiting.load(Ordering::Acquire).is_null().then_some(()));
-            let finished = unsafe { self.run(header.target.get()) };
-            if finished {
-                return;
-            }
-        }
-    }
-}
-
-impl WorkAt for Header {
-    const WORK: usize = core::mem::offset_of!(Header, work);
-
-    #[inline(always)]
-    unsafe fn run(header: NonNull<Self>) {
-        unsafe { TaskRef(header).run(header.as_ref().target.get()) };
     }
 }
 

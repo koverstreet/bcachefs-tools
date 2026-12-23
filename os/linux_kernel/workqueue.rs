@@ -302,6 +302,15 @@ impl RawWork {
         unsafe { kernel::bindings::queue_work_on(cpu as i32, wq.as_ptr().cast(), self.as_ptr().cast()) }
     }
 
+    /// Runs its function now, on this thread, as a queue would.
+    ///
+    /// # Safety
+    /// As queue()'s, and it isn't queued.
+    pub unsafe fn run_now(&self) {
+        let func = unsafe { (*self.as_ptr()).func }.expect("a work_struct with a function");
+        unsafe { func(self.as_ptr()) }
+    }
+
     /// Its last queueing run: flush_work().
     pub fn flush(&self) {
         unsafe { kernel::bindings::flush_work(self.as_ptr().cast()) };

@@ -47,7 +47,7 @@ use crate::util::alloc::{AllocError, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, GatherRef};
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, Spawn, TaskBox, TaskList, TaskSlot, WaitSync};
+use crate::util::task::{waiter, OwnerDone, Spawn, TaskBox, TaskList, TaskSlot, WaitSync};
 use crate::util::Printbuf;
 use pin_init::{init, stack_pin_init};
 
@@ -77,10 +77,14 @@ unsafe impl<E: Send> Sync for JobHome<E> {}
 
 type Job<'env, E> = TaskBox<'env, JobHome<E>>;
 
-/// # Safety
-/// @home is a started job's: its last touch.
-unsafe fn job_done<E>(home: NonNull<JobHome<E>>) {
-    drop(unsafe { (*(*home.as_ptr()).join.get()).take() });
+/// A job finishing: drops its ref on the scope's join, the last thing it
+/// touches.
+struct JobDone;
+
+impl<E> OwnerDone<JobHome<E>> for JobDone {
+    unsafe fn done(home: NonNull<JobHome<E>>) {
+        drop(unsafe { (*(*home.as_ptr()).join.get()).take() });
+    }
 }
 
 /// The body's: not Sync - only the body spawns.
@@ -170,15 +174,16 @@ impl<'scope, 'env, E: JobError> Scope<'scope, 'env, E> {
             Backend::Workqueue(wq) => (Spawn::Queue(wq), Some(worker_desc(name)), false),
         };
         let home = init!(JobHome { ret: UnsafeCell::new(None), join: UnsafeCell::new(None) });
-        let job = TaskSlot::alloc::<_, E>(home)?.init(at, self.tasks, async move |home: &JobHome<E>| {
-            if freezable {
-                kthread::set_freezable();
-            }
-            if let Some(desc) = desc {
-                set_worker_desc(CStr::from_bytes_until_nul(&desc).unwrap_or_default());
-            }
-            unsafe { *home.ret.get() = Some(f()) };
-        }, Some(job_done))?;
+        let job = TaskSlot::alloc::<_, E>(home)?
+            .init::<JobDone>(at, self.tasks, async move |home: &JobHome<E>| {
+                if freezable {
+                    kthread::set_freezable();
+                }
+                if let Some(desc) = desc {
+                    set_worker_desc(CStr::from_bytes_until_nul(&desc).unwrap_or_default());
+                }
+                unsafe { *home.ret.get() = Some(f()) };
+            })?;
         // SAFETY: what @f borrows outlives 'scope, and run_scope() joins or
         // drops every job before 'scope ends - and starts it through its
         // task(), never by TaskBox::start(): a Job<'static> borrows 'scope

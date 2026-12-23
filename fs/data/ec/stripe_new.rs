@@ -97,7 +97,7 @@ use crate::data::ec::open::StripeClaim;
 use crate::data::ec::stripe::{shape, StripeBlockMask, StripeKey, MAX_BLOCKS};
 use crate::data::ec::stripe_new_blocks::new_stripe_key;
 use crate::data::ec::stripe_new_reuse::{OldBuf, Reuse};
-use crate::data::ec::stripe_new_tasks::{stripe_done, stripe_task};
+use crate::data::ec::stripe_new_tasks::{stripe_task, StripeDone};
 use crate::data::moving::MovingIo;
 use crate::errcode::{Errcode, BchError, AtomicError};
 use crate::fs::Fs;
@@ -337,8 +337,8 @@ impl StripeNew {
         }? BchError);
 
         let b = TaskSlot::alloc::<_, BchError>(init)?
-            .init_held(|s| (&s.fs.ec.stripe_create_wq, s.fs.tasks()),
-                       async |s: &StripeNew| stripe_task(s.fs_ref(), s).await, Some(stripe_done))?;
+            .init_held::<StripeDone>(|s| (&s.fs.ec.stripe_create_wq, s.fs.tasks()),
+                                     async |s: &StripeNew| stripe_task(s.fs_ref(), s).await)?;
         {
             let mut s = b.lock();
             new_stripe_key(fs, &mut s.new_stripe, algorithm as u8, nr_data as u8, nr_parity as u8,
