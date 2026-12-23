@@ -108,7 +108,6 @@ impl Fs {
         let bc = &self.btree.cache;
         let mut nr = nr_to_scan;
         let mut freed = 0;
-        let mut touched = 0;
         let mut writeback = 0;
 
         if btree_shrinker_disabled() {
@@ -136,56 +135,41 @@ impl Fs {
             nr = can_free;
         }
 
-        'out: {
-            let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.freeable) };
-            let mut i = 0;
-            while let Some((lists, b)) = walk.next() {
-                /*
-                 * Leave a few nodes on the freeable list, so that a btree split
-                 * won't have to hit the system allocator:
-                 */
-                i += 1;
-                if i <= 3 {
-                    continue;
-                }
-
-                touched += 1;
-
-                if touched >= nr {
-                    break 'out;
-                }
-
-                if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
-                    OwnedNode::take(self, lists, b, held).free(self, lists);
-                    freed += 1;
-                }
+        let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.freeable) };
+        let mut i = 0;
+        while freed < nr && let Some((lists, b)) = walk.next() {
+            /*
+             * Leave a few nodes on the freeable list, so that a btree split
+             * won't have to hit the system allocator:
+             */
+            i += 1;
+            if i <= 3 {
+                continue;
             }
 
-            let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[idx].clean) };
-            while let Some((lists, b)) = walk.next() {
-                if b.flags.permanent(Relaxed) {
-                    continue;
-                }
-
-                touched += 1;
-
-                if b.flags.accessed(Relaxed) {
-                    b.flags.set_accessed(false, Relaxed);
-                    lists.not_freed[NotFreed::access_bit] += 1;
-                    touched -= 1;
-                } else if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
-                    self.btree.evicted_size.record(b.hash_val(),
-                                                   LockedNode::of_hold(b, &held).contents().nr.live_u64s);
-                    OwnedNode::take(self, lists, b, held).free(self, lists);
-                    freed += 1;
-                }
-
-                if touched >= nr {
-                    walk.rotate();
-                    break;
-                }
+            if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
+                OwnedNode::take(self, lists, b, held).free(self, lists);
+                freed += 1;
             }
         }
+
+        let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[idx].clean) };
+        while freed < nr && let Some((lists, b)) = walk.next() {
+            if b.flags.permanent(Relaxed) {
+                continue;
+            }
+
+            if b.flags.accessed(Relaxed) {
+                b.flags.set_accessed(false, Relaxed);
+                lists.not_freed[NotFreed::access_bit] += 1;
+            } else if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
+                self.btree.evicted_size.record(b.hash_val(),
+                                               LockedNode::of_hold(b, &held).contents().nr.live_u64s);
+                OwnedNode::take(self, lists, b, held).free(self, lists);
+                freed += 1;
+            }
+        }
+        walk.rotate();
 
         lists.nr_freed     += freed;
         lists.nr_requested += nr;
