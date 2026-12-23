@@ -2403,14 +2403,15 @@ impl<'t> BtreeNodeIter<'t> {
         Ok(self.peek(t)?.map(|n| BtreeNodeRef::from(n.node())))
     }
 
-    /// At node @b, intent locked; btree_node_dying if @b's been freed. @b's key
-    /// is stable - the caller holds @b, or is writing it - or what's found may
-    /// be another node.
+    /// At node @b, it and its parent intent locked - not every node to the root,
+    /// which every node write's completion would queue on; btree_node_dying if
+    /// @b's been freed. @b's key is stable - the caller holds @b, or is writing
+    /// it - or what's found may be another node.
     pub(crate) fn at_node(t: &'t TransAttempt<'t>, b: &BtreeNode) -> Result<Self, BchError> {
         let level = b.c.level();
         let pos = Bpos::from(b.key_peek().k.p);
-        let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, BTREE_MAX_DEPTH, b.c.level.get().into(),
-                                          BtreeIterFlags::INTENT);
+        let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, u32::from(b.c.level.get()) + 2,
+                                          b.c.level.get().into(), BtreeIterFlags::INTENT);
         iter.raw.traverse(t)?;
 
         /* has node been freed? */
