@@ -946,10 +946,12 @@ impl BtreeTrans<'_> {
 
     #[inline(never)]
     fn commit_btree_write_ratelimit(&self, t: &TransAttempt<'_>) -> Result<(), BchError> {
-        let bc = &self.fs().btree.cache;
+        let fs = self.fs();
+        let bc = &fs.btree.cache;
 
         t.drop_locks_do(|| {
-            self.wait_until(&bc.nr_in_flight_wait, || bc.writes_caught_up().then_some(()));
+            self.wait_until(&bc.nr_in_flight_wait,
+                            || (bc.writes_caught_up() || fs.journal.error().is_err()).then_some(()));
             Ok(())
         })
     }

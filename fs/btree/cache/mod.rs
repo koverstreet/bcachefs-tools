@@ -190,7 +190,7 @@
  * More than three quarters of the cached nodes dirty, or more than 64 node
  * writes in flight
  *   & Ordinary updates wait, until it's no longer so and fewer than 48 writes
- *     are in flight. Not during journal replay. \\
+ *     are in flight, or the journal's halted. Not during journal replay. \\
  * Write buffer a quarter full
  *   & It flushes. \\
  * Under a quarter of RAM available, with the node cache over a quarter of the

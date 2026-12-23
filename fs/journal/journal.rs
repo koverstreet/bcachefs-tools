@@ -1612,6 +1612,8 @@ impl Journal {
             waiters.wake();
         }
         self.reclaim_flush_wait.wake();
+        // commits throttled on node writes, which won't come now
+        self.fs().btree.cache.nr_in_flight_wait.wake();
     }
 
     pub fn halt(&self) {
