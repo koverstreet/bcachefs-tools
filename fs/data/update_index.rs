@@ -19,6 +19,12 @@
 //! @insert's pointers and ends its brand, so every mask is remapped afresh for
 //! the next. Both copies have room for what set_needs_reconcile() adds.
 //!
+//! Encrypted data's nonce is its key's version. Data encrypted for the first
+//! time - a nocow file's, stored plain - was encrypted under a version its
+//! write took, so @insert with no version takes @new's; one that has a
+//! version can't take data written under another - a second update of the
+//! same plain extent, raced - and the key is skipped.
+//!
 //! Each key is an attempt of the transaction's walk, committed inside it, as
 //! C's: the trace and where the walk goes on from come after the commit.
 //!
@@ -53,7 +59,7 @@ use crate::util::{Printbuf, ToText};
 use core::mem::size_of;
 use core::ops::ControlFlow;
 use core::sync::atomic::{fence, Ordering};
-use crate::format::{Bpos, REPLICAS_MAX};
+use crate::format::{Bpos, Bversion, REPLICAS_MAX};
 
 /// Room past a key for set_needs_reconcile(): an entry, and a padding pointer
 /// per replica.
@@ -298,6 +304,14 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
 
     if !extents_match(fs, k.as_sc(), old) {
         count_key_fail(fs, op, u, k.as_sc(), new.as_sc(), insert.as_sc(), "no match:");
+        return Ok(next_pos);
+    }
+
+    let (have, wrote) = (insert.k().bversion, new.k().bversion);
+    if have == Bversion::default() {
+        insert.k_mut().bversion = wrote;
+    } else if wrote != have && wrote != Bversion::default() {
+        count_key_fail(fs, op, u, k.as_sc(), new.as_sc(), insert.as_sc(), "version changed:");
         return Ok(next_pos);
     }
 
