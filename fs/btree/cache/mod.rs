@@ -62,17 +62,28 @@
  *        insert can fail (collision, or no memory); on failure b->hash_val is
  *        reset and b ends up in FREEABLE.
  *
- * The clean heaps are least recently used first, lazily: a lookup stores
- * when it found a node, b->accessed, and only on a new tick, and the heap
- * goes by the time it had when it was keyed. Reclaim looks at the top: one
- * accessed since is keyed again by its access and resifted, one reclaim
- * can't take is keyed by now, and anything else is taken. A heap is the
- * clean nodes of one kind of read lock, pcpu or not, so its top is always
- * one an allocation can use. Its entries point back to their nodes, and
- * each node holds its index, b->clean_idx, so it leaves its heap as it
- * leaves CLEAN. The heaps have room for every struct the cache has,
- * bc->nr_structs[pcpu], reserved as each is allocated, so going CLEAN never
- * allocates.
+ * The clean heaps are LRU-2: by a node's second most recent access, then its
+ * most recent. A scan uses each node once, so its nodes go before any the
+ * working set has used twice.
+ *
+ * One use of a node is many lookups: a scan's, one for each key or read that
+ * lands in a leaf, for as long as it takes to get through the leaf - every
+ * read of a file is a lookup from the root. So lookups within ACCESS_PERIOD
+ * of a node's last access are the same access: a lookup stores the time in
+ * b->accessed, the one before moving to b->accessed_prev, only once the
+ * period has passed - and stores nothing otherwise. Allocating a node is its
+ * first access, so the lookup that read it in doesn't count again, and a
+ * prefetched node goes with the other nodes used once, by when it came in.
+ *
+ * The heaps are lazy, keyed by the accesses a node had when it went in.
+ * Reclaim looks at the top: one accessed since is keyed again by its accesses
+ * and resifted, one reclaim can't take is keyed as if accessed twice now, and
+ * anything else is taken. A heap is the clean nodes of one kind of read lock,
+ * pcpu or not, so its top is always one an allocation can use. Its entries
+ * point back to their nodes, and each node holds its index, b->clean_idx, so
+ * it leaves its heap as it leaves CLEAN. The heaps have room for every struct
+ * the cache has, bc->nr_structs[pcpu], reserved as each is allocated, so going
+ * CLEAN never allocates.
  *
  * Freeing a node's buffers splits the transition: OwnedNode::take() goes to
  * NONE, undoing the old state's bookkeeping while data is still attached, then
@@ -156,11 +167,12 @@
  * everything else, can need the journal space that pin holds.
  *
  * \paragraph{How clean nodes are freed.} The kernel's shrinker asks the cache
- * to free memory, and it frees clean nodes, the least recently used first.
- * It doesn't write dirty nodes to free them:
- * that would be writing them out of journal order. It leaves a reserve of
- * clean nodes - 16, plus 8 for each btree more than one level deep - so that
- * allocating a node, and so every btree update, can always make progress.
+ * to free memory, and it frees clean nodes, the least recently used first -
+ * by their second most recent use, so the nodes a scan read go first. It
+ * doesn't write dirty nodes to free them: that would be writing them out of
+ * journal order. It leaves a reserve of clean nodes - 16, plus 8 for each
+ * btree more than one level deep - so that allocating a node, and so every
+ * btree update, can always make progress.
  * There's a second shrinker for nodes fsck holds in memory; the kernel counts
  * those as four times as costly to free, and frees them later.
  *
@@ -362,17 +374,30 @@ pub enum BtreeCacheNotFreedReason {
 /// while the fs runs.
 pub type BtreeNodeList = crate::list!(BtreeNode, list);
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Accesses {
+    pub prev: Option<Instant<Coarse>>,
+    pub last: Option<Instant<Coarse>>,
+}
+
+impl Accesses {
+    fn twice_now() -> Self {
+        let now = Some(Instant::now());
+        Accesses { prev: now, last: now }
+    }
+}
+
 pub struct CleanNode {
-    pub accessed: Instant<Coarse>,
+    pub accesses: Accesses,
     pub node:     BackRef<BtreeNode>,
 }
 
 #[derive(Default, MaybeZeroable)]
-pub struct ByAccessed;
+pub struct ByAccesses;
 
-impl Order<CleanNode> for ByAccessed {
+impl Order<CleanNode> for ByAccesses {
     fn before(&mut self, a: &CleanNode, b: &CleanNode) -> bool {
-        a.accessed < b.accessed
+        a.accesses < b.accesses
     }
 
     fn placed(&mut self, e: &CleanNode, i: usize) {
@@ -380,7 +405,7 @@ impl Order<CleanNode> for ByAccessed {
     }
 }
 
-pub type CleanHeap = Heap<Vec<CleanNode>, ByAccessed>;
+pub type CleanHeap = Heap<Vec<CleanNode>, ByAccesses>;
 
 #[derive(MaybeZeroable)]
 pub struct BtreeCacheList {

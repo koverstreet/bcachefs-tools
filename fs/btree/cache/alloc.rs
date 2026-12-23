@@ -9,7 +9,8 @@ use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
 use sum_refinements::Form;
 use crate::btree::cache::bufs::cache_node_struct_alloc;
 use crate::btree::cache::reclaim::ReclaimFlags;
-use crate::btree::cache::{cached_node, BtreeCacheGuard, BtreeNodeCacheState as State, BtreeNodeList};
+use crate::btree::cache::{cached_node, Accesses, BtreeCacheGuard, BtreeNodeCacheState as State,
+    BtreeNodeList};
 use crate::btree::iter::BtreeTrans;
 use crate::btree::node::{BtreeNode, BtreeWriteType, NodeBufs};
 use crate::btree::path::{LockedNode, PathIdx, Paths, Write};
@@ -64,19 +65,21 @@ impl Fs {
 
         for _ in 0..looks {
             let (keyed, c) = heaps.iter()
-                .filter_map(|&c| Some((lists.live[live].clean[c].peek()?.accessed, c)))
+                .filter_map(|&c| Some((lists.live[live].clean[c].peek()?.accesses, c)))
                 .min()?;
             let b = lists.clean_first(self, live, c)?;
 
-            let rekey = match b.accessed.load(Relaxed).filter(|&a| a > keyed) {
-                Some(accessed) => accessed,
-                None => match self.btree_node_reclaim(lists, b, flags) {
+            let accesses = b.accesses();
+            let rekey = if accesses.last > keyed.last {
+                accesses
+            } else {
+                match self.btree_node_reclaim(lists, b, flags) {
                     Ok(held) => return Some((b, held)),
-                    Err(_)   => Instant::now(),
-                },
+                    Err(_)   => Accesses::twice_now(),
+                }
             };
             if let Some(mut top) = lists.live[live].clean[c].peek_mut() {
-                top.accessed = rekey;
+                top.accesses = rekey;
             }
         }
 
@@ -352,7 +355,7 @@ impl BtreeTrans<'_> {
         let mut locked = n.locked();
         let b = locked.node();
         b.flags.store(Default::default(), Relaxed);
-        b.mark_accessed();
+        b.mark_allocated();
         b.written.set(0);
         let contents = locked.contents_mut();
         if let Some(bufs) = new_bufs {

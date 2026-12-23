@@ -5,18 +5,20 @@ use core::sync::atomic::{fence, Ordering::{Relaxed, SeqCst}};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_hash_val, BtreeCacheGuard,
-    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList, CleanNode};
+    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList, CleanNode, Accesses};
 use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _, MemallocFlags};
 use crate::os::kernel::is_vmalloc_addr;
-use crate::os::time::Instant;
+use crate::os::time::{Coarse, Duration, Instant};
 use crate::prt;
 use crate::util::{alloc::AllocError, backref::BackRef, projections::VolatileWriter, rcu::read_lock};
 
 pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>>;
+
+const ACCESS_PERIOD: Duration<Coarse> = Duration::from_millis(100);
 
 // set_hash_val() writes it only while the node isn't in the table
 crate::keyed_by_value!(BtreeNode, |b| b.hash_val.get() => u64);
@@ -43,10 +45,20 @@ impl BtreeNode {
     }
 
     pub fn mark_accessed(&self) {
-        let now = Some(Instant::now());
-        if self.accessed.load(Relaxed) != now {
-            self.accessed.store(now, Relaxed);
+        let (now, last) = (Instant::now(), self.accessed.load(Relaxed));
+        if last.is_none_or(|last| now >= last.saturating_add(ACCESS_PERIOD)) {
+            self.accessed_prev.store(last, Relaxed);
+            self.accessed.store(Some(now), Relaxed);
         }
+    }
+
+    pub(super) fn mark_allocated(&self) {
+        self.accessed_prev.store(None, Relaxed);
+        self.accessed.store(Some(Instant::now()), Relaxed);
+    }
+
+    pub(super) fn accesses(&self) -> Accesses {
+        Accesses { prev: self.accessed_prev.load(Relaxed), last: self.accessed.load(Relaxed) }
     }
 
     pub(super) fn pcpu_read_locks(&self) -> bool {
@@ -135,10 +147,7 @@ impl BtreeCacheGuard<'_> {
             assert!(core::ptr::eq(&*e.node, b), "a clean node's index, another node's");
         }
         if to == State::CLEAN {
-            let e = CleanNode {
-                accessed: b.accessed.load(Relaxed).unwrap_or_else(Instant::now),
-                node:     unsafe { BackRef::new(b) },
-            };
+            let e = CleanNode { accesses: b.accesses(), node: unsafe { BackRef::new(b) } };
             if self.live[pinned as usize].clean[pcpu as usize].push_within_capacity(e).is_err() {
                 panic!("no room in a clean heap: reserve_clean() makes it as structs are allocated");
             }

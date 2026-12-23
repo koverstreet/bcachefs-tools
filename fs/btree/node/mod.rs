@@ -126,6 +126,8 @@ pub struct BtreeNode {
 
     #[init(AtomicInstant::new(None))]
     pub accessed: AtomicInstant<Coarse>,
+    #[init(AtomicInstant::new(None))]
+    pub accessed_prev: AtomicInstant<Coarse>,
     pub clean_idx: Volatile<usize>,
 
     /* its place in bc->nodes, from before it's made */
