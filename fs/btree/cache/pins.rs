@@ -104,9 +104,12 @@ impl BtreeCachePins<'_> {
         let mut lists = self.0.btree.cache.lock.lock();
         lists.pinned_nodes_mask = [crate::Btrees::empty(); 2];
 
-        for state in [BtreeNodeCacheState::CLEAN, BtreeNodeCacheState::DIRTY] {
-            BtreeNodeList::drain(&mut lists, |l| l.live_list(state == BtreeNodeCacheState::DIRTY, true),
-                                 |l, b| l.set_node_state(b, state, false));
+        BtreeNodeList::drain(&mut lists, |l| &mut l.live[1].dirty,
+                             |l, b| l.set_node_state(b, BtreeNodeCacheState::DIRTY, false));
+        for c in 0..2 {
+            while let Some(b) = lists.clean_first(self.0, 1, c) {
+                lists.set_node_state(b, BtreeNodeCacheState::CLEAN, false);
+            }
         }
     }
 }

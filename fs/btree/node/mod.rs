@@ -69,6 +69,7 @@ use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, Bset, Btre
 use crate::fs::Fs;
 use crate::journal::pins::Pin;
 use crate::locking::{six::SixLockInitFlags, LockedBy, Publish};
+use crate::os::time::{AtomicInstant, Coarse};
 use crate::util::{alloc::Flags, place::Placed, projections::Volatile, Printbuf, ToText};
 use crate::util::thin::{ThinMut, ThinRef};
 use crate::util::vstructs::{Head, State, Unsized};
@@ -122,6 +123,10 @@ pub struct BtreeNode {
     pub list: ListLinks,
 
     pub cache_state: LockedBy<BtreeNodeCacheState, (), BtreeCacheLockAt>,
+
+    #[init(AtomicInstant::new(None))]
+    pub accessed: AtomicInstant<Coarse>,
+    pub clean_idx: Volatile<usize>,
 
     /* its place in bc->nodes, from before it's made */
     #[pin]
@@ -242,7 +247,6 @@ pub struct BtreeNodeFlags {
     will_make_reachable: bool,
     noevict: bool,
     #[bits(2)] write_idx: u8,
-    accessed: bool,
     write_in_flight: bool,
     write_in_flight_inner: bool,
     just_written: bool,
@@ -260,7 +264,7 @@ pub struct BtreeNodeFlags {
     /* a write behind the accumulating one: one the journal's flushed */
     prev_write_pending: bool,
     prev_write_blocked: bool,
-    #[bits(3)] __: u8,
+    #[bits(4)] __: u8,
 }
 
 const _: () = assert!(BtreeNodeFlags::WRITE_TYPE_OFFSET == 0 &&

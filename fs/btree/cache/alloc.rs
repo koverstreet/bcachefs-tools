@@ -41,7 +41,7 @@ impl Fs {
         let mut walk = unsafe { Walk::new(lists, list) };
         while let Some((lists, b)) = walk.next() {
             let b = unsafe { cached_node(self, b) };
-            if pcpu_read_locks != b.c.lock.six().readers.allocated() {
+            if pcpu_read_locks != b.pcpu_read_locks() {
                 continue;
             }
             if let Ok(held) = self.btree_node_reclaim(lists, b, flags) {
@@ -52,12 +52,48 @@ impl Fs {
         None
     }
 
+    pub(super) fn btree_node_reclaim_clean(&self, lists: &mut BtreeCacheGuard<'_>, live: usize,
+                                           pcpu_read_locks: Option<bool>, flags: ReclaimFlags)
+        -> Option<(&BtreeNode, SixHold<'_>)>
+    {
+        let heaps: &[usize] = match pcpu_read_locks {
+            Some(pcpu) => &[pcpu as usize],
+            None       => &[0, 1],
+        };
+        let looks: usize = heaps.iter().map(|&c| lists.live[live].clean[c].len()).sum();
+
+        for _ in 0..looks {
+            let (keyed, c) = heaps.iter()
+                .filter_map(|&c| Some((lists.live[live].clean[c].peek()?.accessed, c)))
+                .min()?;
+            let b = lists.clean_first(self, live, c)?;
+
+            let rekey = match b.accessed.load(Relaxed).filter(|&a| a > keyed) {
+                Some(accessed) => accessed,
+                None => match self.btree_node_reclaim(lists, b, flags) {
+                    Ok(held) => return Some((b, held)),
+                    Err(_)   => Instant::now(),
+                },
+            };
+            if let Some(mut top) = lists.live[live].clean[c].peek_mut() {
+                top.accessed = rekey;
+            }
+        }
+
+        None
+    }
+
     fn btree_node_grab(&self, list: impl for<'l, 'g> Fn(&'l mut BtreeCacheGuard<'g>) -> &'l mut BtreeNodeList,
                        pcpu_read_locks: bool) -> Option<OwnedNode> {
         let mut lists = self.btree.cache.lock.lock();
         let (b, held) = self.btree_node_reclaim_first(&mut lists, list, pcpu_read_locks, ReclaimFlags::empty())?;
+        Some(OwnedNode::take(self, &mut lists, b, held))
+    }
 
-        self.btree.evicted_size.record(b.hash_val(), LockedNode::of_hold(b, &held).contents().nr.live_u64s);
+    fn btree_node_grab_clean(&self, live: usize, pcpu_read_locks: bool) -> Option<OwnedNode> {
+        let mut lists = self.btree.cache.lock.lock();
+        let (b, held) = self.btree_node_reclaim_clean(&mut lists, live, Some(pcpu_read_locks),
+                                                      ReclaimFlags::empty())?;
         Some(OwnedNode::take(self, &mut lists, b, held))
     }
 
@@ -111,9 +147,12 @@ impl OwnedNode<Write> {
     }
 
     /// @b, write locked by @held, taken out of the cache: unhashed, off its
-    /// list.
+    /// list - its size remembered for merges, if it was hashed.
     pub(super) fn take(fs: &Fs, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode, held: SixHold<'_>) -> Self {
         assert!(!b.flags.prev_write_pending(Relaxed), "taking a node with a pending write out of the cache");
+        if b.hash_val() != 0 {
+            fs.btree.evicted_size.record(b.hash_val(), LockedNode::of_hold(b, &held).contents().nr.live_u64s);
+        }
         let _ = fs.btree_node_transition_state(Some(lists), b, State::NONE);
         Self::new(b, held)
     }
@@ -201,7 +240,7 @@ impl BtreeTrans<'_> {
 
         loop {
             for i in 0..2 {
-                if let Some(got) = fs.btree_node_grab(|l| &mut l.live[i].clean, pcpu_read_locks) {
+                if let Some(got) = fs.btree_node_grab_clean(i, pcpu_read_locks) {
                     return got;
                 }
             }
@@ -259,7 +298,7 @@ impl BtreeTrans<'_> {
              */
             if unlikely(fs.system_memory_usage_high()) {
                 bc.nr_self_reclaim.fetch_add(1, Relaxed);
-                if let Some(n) = fs.btree_node_grab(|l| &mut l.live[0].clean, pcpu_read_locks) {
+                if let Some(n) = fs.btree_node_grab_clean(0, pcpu_read_locks) {
                     break 'got_mem (n, None);
                 }
             }
@@ -313,6 +352,7 @@ impl BtreeTrans<'_> {
         let mut locked = n.locked();
         let b = locked.node();
         b.flags.store(Default::default(), Relaxed);
+        b.mark_accessed();
         b.written.set(0);
         let contents = locked.contents_mut();
         if let Some(bufs) = new_bufs {

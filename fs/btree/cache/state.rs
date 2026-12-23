@@ -5,15 +5,16 @@ use core::sync::atomic::{fence, Ordering::{Relaxed, SeqCst}};
 use crate::btree::bbpos::Bbpos;
 use crate::btree::bkey::{BkeyI, BkeySC};
 use crate::btree::cache::{btree_ptr_hash_val, cached_node, node_hash_val, BtreeCacheGuard,
-    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList};
+    BtreeCacheLists, BtreeNodeCacheState as State, BtreeNodeList, CleanNode};
 use crate::btree::node::BtreeNode;
 use crate::data_structures::cuckoo::{Cuckoo, Entry};
 use crate::errcode::{BchError, Errcode};
 use crate::fs::Fs;
 use crate::locking::{six::{six_lock_counts, six_lock_wakeup_all, SixLockType}, Guard as _, MemallocFlags};
 use crate::os::kernel::is_vmalloc_addr;
+use crate::os::time::Instant;
 use crate::prt;
-use crate::util::{projections::VolatileWriter, rcu::read_lock};
+use crate::util::{alloc::AllocError, backref::BackRef, projections::VolatileWriter, rcu::read_lock};
 
 pub(crate) type NodeTable = Cuckoo<Entry<BtreeNode>>;
 
@@ -40,6 +41,17 @@ impl BtreeNode {
     fn set_cache_state(&self, lists: &mut BtreeCacheGuard<'_>, s: State) {
         *lists.get_mut_of(&self.cache_state) = s
     }
+
+    pub fn mark_accessed(&self) {
+        let now = Some(Instant::now());
+        if self.accessed.load(Relaxed) != now {
+            self.accessed.store(now, Relaxed);
+        }
+    }
+
+    pub(super) fn pcpu_read_locks(&self) -> bool {
+        self.c.lock.six().readers.allocated()
+    }
 }
 
 /* Pinning */
@@ -61,10 +73,18 @@ fn node_pinned(lists: &BtreeCacheLists, b: &BtreeNode) -> bool {
  */
 #[cstruct_macros::incoherent]
 impl BtreeCacheGuard<'_> {
-    /// The live list of nodes dirty or clean, pinned or not.
-    pub(crate) fn live_list(&mut self, dirty: bool, pinned: bool) -> &mut BtreeNodeList {
-        let l = &mut self.live[pinned as usize];
-        if dirty { &mut l.dirty } else { &mut l.clean }
+    pub(super) fn reserve_clean(&mut self, pcpu_read_locks: bool) -> Result<(), AllocError> {
+        let nr = self.nr_structs[pcpu_read_locks as usize] + 1;
+        for l in &mut self.live {
+            let heap = &mut l.clean[pcpu_read_locks as usize];
+            heap.reserve(nr - heap.len())?;
+        }
+        self.nr_structs[pcpu_read_locks as usize] = nr;
+        Ok(())
+    }
+
+    pub(super) fn clean_first<'f>(&self, fs: &'f Fs, pinned: usize, pcpu: usize) -> Option<&'f BtreeNode> {
+        self.live[pinned].clean[pcpu].peek().map(|e| unsafe { cached_node(fs, &*e.node) })
     }
 
     /// The count of nodes in @state, pinned or not: none for FREED and NONE.
@@ -108,12 +128,27 @@ impl BtreeCacheGuard<'_> {
             *nr += 1;
         }
 
-        let pcpu = b.c.lock.six().readers.allocated();
+        let pcpu = b.pcpu_read_locks();
+        if from == State::CLEAN {
+            let e = self.live[was_pinned as usize].clean[pcpu as usize].remove(b.clean_idx.get())
+                .expect("a clean node's index, past its heap");
+            assert!(core::ptr::eq(&*e.node, b), "a clean node's index, another node's");
+        }
+        if to == State::CLEAN {
+            let e = CleanNode {
+                accessed: b.accessed.load(Relaxed).unwrap_or_else(Instant::now),
+                node:     unsafe { BackRef::new(b) },
+            };
+            if self.live[pinned as usize].clean[pcpu as usize].push_within_capacity(e).is_err() {
+                panic!("no room in a clean heap: reserve_clean() makes it as structs are allocated");
+            }
+        }
+
         let (list, front) = match to {
-            State::CLEAN | State::DIRTY => (Some(self.live_list(to == State::DIRTY, pinned)), false),
+            State::DIRTY    => (Some(&mut self.live[pinned as usize].dirty), false),
             State::FREEABLE => (Some(&mut self.freeable), true),
             State::FREED    => (Some(if pcpu { &mut self.freed_pcpu } else { &mut self.freed_nonpcpu }), true),
-            State::NONE     => (None, false),
+            State::CLEAN | State::NONE => (None, false),
         };
         unsafe {
             BtreeNodeList::unlink(b);

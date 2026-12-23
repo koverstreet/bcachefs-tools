@@ -36,9 +36,9 @@
  *                 released. Not counted (freed lists are unbounded scratch).
  *     FREEABLE  — bc->freeable, NOT hashed, b->data set. Buffer cache for hot
  *                 alloc/free churn. Counted in bc->nr_freeable.
- *     CLEAN     — bc->live[btree_node_pinned(b)].clean, hashed, b->data set,
- *                 BTREE_NODE_dirty clear. Findable by lookup; the shrinker
- *                 walks this list to reclaim. Counted in
+ *     CLEAN     — bc->live[btree_node_pinned(b)].clean[pcpu], a heap, hashed,
+ *                 b->data set, BTREE_NODE_dirty clear. Findable by lookup;
+ *                 reclaim takes from the heaps. Counted in
  *                 bc->live_nr[pinned].nr_clean and bc->nr_by_btree[].
  *     DIRTY     — bc->live[btree_node_pinned(b)].dirty, hashed, b->data set,
  *                 BTREE_NODE_dirty set. Counted in bc->live_nr[pinned].nr_dirty
@@ -61,6 +61,18 @@
  *        can't make it. Lookups that find b meanwhile block on its lock. The
  *        insert can fail (collision, or no memory); on failure b->hash_val is
  *        reset and b ends up in FREEABLE.
+ *
+ * The clean heaps are least recently used first, lazily: a lookup stores
+ * when it found a node, b->accessed, and only on a new tick, and the heap
+ * goes by the time it had when it was keyed. Reclaim looks at the top: one
+ * accessed since is keyed again by its access and resifted, one reclaim
+ * can't take is keyed by now, and anything else is taken. A heap is the
+ * clean nodes of one kind of read lock, pcpu or not, so its top is always
+ * one an allocation can use. Its entries point back to their nodes, and
+ * each node holds its index, b->clean_idx, so it leaves its heap as it
+ * leaves CLEAN. The heaps have room for every struct the cache has,
+ * bc->nr_structs[pcpu], reserved as each is allocated, so going CLEAN never
+ * allocates.
  *
  * Freeing a node's buffers splits the transition: OwnedNode::take() goes to
  * NONE, undoing the old state's bookkeeping while data is still attached, then
@@ -144,8 +156,8 @@
  * everything else, can need the journal space that pin holds.
  *
  * \paragraph{How clean nodes are freed.} The kernel's shrinker asks the cache
- * to free memory, and it frees clean nodes, though a node used since its last
- * pass gets one more pass first. It doesn't write dirty nodes to free them:
+ * to free memory, and it frees clean nodes, the least recently used first.
+ * It doesn't write dirty nodes to free them:
  * that would be writing them out of journal order. It leaves a reserve of
  * clean nodes - 16, plus 8 for each btree more than one level deep - so that
  * allocating a node, and so every btree update, can always make progress.
@@ -247,9 +259,8 @@
  *
  * \item \textbf{Mostly clean but not freed: the shrinker.}
  *   \texttt{internal/btree\_cache}: \texttt{requested} against \texttt{freed},
- *   and \texttt{not freed}, by reason: \texttt{access\_bit} (used since its
- *   last pass), \texttt{cache\_reserve}, \texttt{dirty}, \texttt{lock\_intent}
- *   and \texttt{lock\_write} (in use).
+ *   and \texttt{not freed}, by reason: \texttt{cache\_reserve}, \texttt{dirty},
+ *   \texttt{lock\_intent} and \texttt{lock\_write} (in use).
  *
  * \item \textbf{Allocation.} \texttt{internal/btree\_cache}:
  *   \texttt{self reclaim}, the allocations that took a clean node because
@@ -292,7 +303,7 @@ use crate::btree::node::bset::BsetStats;
 use crate::btree::node::{BtreeNode, BtreeNodeFlags, NodeContentsView};
 use crate::btree::FsBtree;
 use crate::data::extents_format::BtreePtrV2;
-use crate::data_structures::{enum_array::EnumArray, fast_list::FastList};
+use crate::data_structures::{enum_array::EnumArray, fast_list::FastList, heap::{Heap, Order}};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BkeyType, Btree};
@@ -302,7 +313,9 @@ use crate::locking::{Exclusive, ExclusiveGuard, Locked, Memalloc, Mutex, PF_MEMA
 use crate::os::{kernel::{AtomicThreadId, SetOnce}, shrinker::{Shrink, Shrinker}};
 use crate::prt;
 use crate::types::CacheAligned;
-use crate::util::alloc::{Box, Global};
+use crate::os::time::{Coarse, Instant};
+use crate::util::alloc::{Box, Global, Vec};
+use crate::util::backref::BackRef;
 use crate::util::futex::EventCount;
 use crate::util::place::{Contained, Placed, PlacedDrop};
 use crate::util::sleep::Sleep;
@@ -342,7 +355,6 @@ pub enum BtreeCacheNotFreedReason {
     noevict,
     write_blocked,
     will_make_reachable,
-    access_bit,
 }
 
 /// The node cache's lists: intrusive, one of list.rs's exceptions - a node
@@ -350,9 +362,29 @@ pub enum BtreeCacheNotFreedReason {
 /// while the fs runs.
 pub type BtreeNodeList = crate::list!(BtreeNode, list);
 
+pub struct CleanNode {
+    pub accessed: Instant<Coarse>,
+    pub node:     BackRef<BtreeNode>,
+}
+
+#[derive(Default, MaybeZeroable)]
+pub struct ByAccessed;
+
+impl Order<CleanNode> for ByAccessed {
+    fn before(&mut self, a: &CleanNode, b: &CleanNode) -> bool {
+        a.accessed < b.accessed
+    }
+
+    fn placed(&mut self, e: &CleanNode, i: usize) {
+        e.node.clean_idx.set(i)
+    }
+}
+
+pub type CleanHeap = Heap<Vec<CleanNode>, ByAccessed>;
+
 #[derive(MaybeZeroable)]
 pub struct BtreeCacheList {
-    pub clean: BtreeNodeList,
+    pub clean: [CleanHeap; 2],
     pub dirty: BtreeNodeList,
 }
 
@@ -373,6 +405,8 @@ pub struct BtreeCacheLists {
     pub freeable: BtreeNodeList,
     pub freed_pcpu: BtreeNodeList,
     pub freed_nonpcpu: BtreeNodeList,
+
+    pub nr_structs: [usize; 2],
 
     pub nr_vmalloc: usize,
     pub nr_by_btree: EnumArray<Btree, BtreeCacheLiveNr>,

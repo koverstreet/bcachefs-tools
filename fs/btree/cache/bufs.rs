@@ -316,6 +316,12 @@ pub(super) fn cache_node_struct_alloc(fs: &Fs, pcpu_read_locks: bool, gfp: Flags
     let flags = if pcpu_read_locks { SixLockInitFlags::pcpu } else { SixLockInitFlags::empty() };
     let b = <BtreeNode as RcuFreeing>::alloc::<Global, BchError>(BtreeNode::init(fs, slot, flags, gfp), gfp).ok()?;
     let b = unsafe { cached_node(fs, b.as_ptr()) };
+
+    // by the read locks it got, which may not be those asked for: its clean heap
+    if fs.btree.cache.lock.lock().reserve_clean(b.pcpu_read_locks()).is_err() {
+        unsafe { node_mem_free(NonNull::from(b)) };
+        return None;
+    }
     b.listed.publish();
     Some(b)
 }

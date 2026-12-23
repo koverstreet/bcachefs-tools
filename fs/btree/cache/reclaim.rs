@@ -153,23 +153,11 @@ impl Fs {
             }
         }
 
-        let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[idx].clean) };
-        while freed < nr && let Some((lists, b)) = walk.next() {
-            if b.flags.permanent(Relaxed) {
-                continue;
-            }
-
-            if b.flags.accessed(Relaxed) {
-                b.flags.set_accessed(false, Relaxed);
-                lists.not_freed[NotFreed::access_bit] += 1;
-            } else if let Ok(held) = self.btree_node_reclaim(lists, b, ReclaimFlags::SHRINKER) {
-                self.btree.evicted_size.record(b.hash_val(),
-                                               LockedNode::of_hold(b, &held).contents().nr.live_u64s);
-                OwnedNode::take(self, lists, b, held).free(self, lists);
-                freed += 1;
-            }
+        while freed < nr &&
+              let Some((b, held)) = self.btree_node_reclaim_clean(&mut lists, idx, None, ReclaimFlags::SHRINKER) {
+            OwnedNode::take(self, &mut lists, b, held).free(self, &mut lists);
+            freed += 1;
         }
-        walk.rotate();
 
         lists.nr_freed     += freed;
         lists.nr_requested += nr;

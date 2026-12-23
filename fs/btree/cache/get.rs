@@ -172,10 +172,7 @@ impl BtreeTrans<'_> {
 
                     let held = held.expect("btree_node_lock(): a lock, a restart, or the node reused");
 
-                    /* avoid atomic set bit if it's not needed: */
-                    if !b.flags.accessed(Relaxed) {
-                        b.flags.set_accessed(true, Relaxed);
-                    }
+                    b.mark_accessed();
                     (b, held)
                 }
             };
@@ -291,10 +288,7 @@ impl BtreeTrans<'_> {
             return self.btree_node_get_slowpath(paths, idx, k, level, lock_type, flags);
         }
 
-        /* avoid atomic set bit if it's not needed: */
-        if !f.accessed() {
-            b.flags.set_accessed(true, Relaxed);
-        }
+        b.mark_accessed();
 
         let locked = LockedNode::of_hold(b, &held);
         prefetch_aux(locked);
@@ -355,8 +349,6 @@ impl BtreeTrans<'_> {
 
         self.node_lock_write(paths, idx, level)?;
 
-        let live_u64s = paths[idx].locked_btree_node(level).expect("a level just write locked").contents().nr.live_u64s;
-        fs.btree.evicted_size.record(b.hash_val(), live_u64s);
         let (_, held) = paths[idx].take_level(level).expect("a level just write locked");
         {
             let mut lists = fs.btree.cache.lock.lock();

@@ -301,7 +301,7 @@ impl<'t> InteriorUpdate<'t> {
 
         let mut locked = node.locked();
         let n = locked.node();
-        n.flags.set_accessed(true, Relaxed);
+        n.mark_accessed();
 
         let contents = locked.contents_mut();
         n.bset_init_first(contents);

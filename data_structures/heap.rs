@@ -11,6 +11,7 @@
 //! index is the remover's to clear.
 
 use core::ops::{Deref, DerefMut};
+use pin_init::Zeroable;
 
 pub trait Order<T> {
     fn before(&mut self, a: &T, b: &T) -> bool;
@@ -96,9 +97,16 @@ fn sift_up<T>(v: &mut [T], mut i: usize, order: &mut impl Order<T>) {
     }
 }
 
+#[derive(Zeroable)]
 pub struct Heap<S: Stack, O: Order<S::Elem>> {
     v:     S,
     order: O,
+}
+
+impl<S: Stack + Default, O: Order<S::Elem> + Default> Default for Heap<S, O> {
+    fn default() -> Self {
+        Heap::new(S::default(), O::default())
+    }
 }
 
 impl<S: Stack, O: Order<S::Elem>> Heap<S, O> {

@@ -137,14 +137,18 @@ impl PlacedDrop for FsBtreeCache {
             let mut lists = bc.lock.lock();
 
             for i in 0..lists.live.len() {
-                for dirty in [true, false] {
-                    let mut walk = unsafe {
-                        Walk::new(&mut lists, |l| if dirty { &mut l.live[i].dirty } else { &mut l.live[i].clean })
-                    };
-                    while let Some((lists, b)) = walk.next() {
+                let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[i].dirty) };
+                while let Some((lists, b)) = walk.next() {
+                    b.flags.set_permanent(false, Relaxed);
+                    fs.btree_cache_exit_drain_node(&mut updates, lists, b);
+                }
+
+                for c in 0..2 {
+                    while let Some(b) = lists.clean_first(fs, i, c) {
                         b.flags.set_permanent(false, Relaxed);
-                        fs.btree_cache_exit_drain_node(&mut updates, lists, b);
+                        fs.btree_cache_exit_drain_node(&mut updates, &mut lists, b);
                     }
+                    drop(core::mem::take(&mut lists.live[i].clean[c]));
                 }
             }
 
