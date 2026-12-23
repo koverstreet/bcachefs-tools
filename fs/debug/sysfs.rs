@@ -163,6 +163,7 @@ fn trans_stats_json(c: &Fs, out: &mut Printbuf) {
         out.write_bytes(name);
         write!(out, "\":{{");
 
+        write!(out, "\"max_paths\":{},", t.stats[i].lock.nr_max_paths.get());
         write!(out, "\"max_mem\":{},", t.stats[i].lock.max_mem.get());
 
         write!(out, "\"duration\":");
