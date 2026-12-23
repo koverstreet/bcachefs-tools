@@ -11,7 +11,6 @@ use crate::btree::bbpos::Blbpos;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyValidateContext, BkeyValidateFrom, ValidateFlags};
 use crate::btree::bkey_buf::copy_key;
-use crate::btree::cache::BTREE_WRITE_IO_LIMIT;
 use crate::btree::interior::{merge, split_leaf};
 use crate::btree::iter::{BtreeTrans, CommitFlags, CommitOpts, UpdateTriggerFlags,
     TransAttempt};
@@ -950,10 +949,7 @@ impl BtreeTrans<'_> {
         let bc = &self.fs().btree.cache;
 
         t.drop_locks_do(|| {
-            self.wait_until(&bc.nr_in_flight_wait, || {
-                (bc.nr_in_flight_inner.load(Relaxed) < (BTREE_WRITE_IO_LIMIT * 3 / 4) as isize &&
-                    !bc.should_throttle.load(Relaxed)).then_some(())
-            });
+            self.wait_until(&bc.nr_in_flight_wait, || bc.writes_caught_up().then_some(()));
             Ok(())
         })
     }

@@ -121,10 +121,16 @@
  * \paragraph{What slows updates down.} While more than three quarters of the
  * cached nodes are dirty, or more than 64 node writes are in flight, ordinary
  * updates wait, so they can't get too far ahead of the writes. Work that frees
- * what everything else is waiting on doesn't wait: write buffer and key cache
- * flushes, which free journal space (section~\ref{sec:journal}); copygc, which
- * frees disk space; and btree splits and merges - the nodes a split changes
- * can't be written until it finishes, so it would be waiting on itself.
+ * what everything else is waiting on doesn't wait: key cache flushes, which
+ * free journal space (section~\ref{sec:journal}); copygc, which frees disk
+ * space; and btree splits and merges - the nodes a split changes can't be
+ * written until it finishes, so it would be waiting on itself.
+ *
+ * Write buffer flushes do wait, between keys: their keys land at random, so a
+ * flush dirties more nodes at once than anything else. That can't stop the
+ * writes they wait for. While a flush waits the write buffer fills, and the
+ * journal then blocks reservations below the reclaim watermark; node write and
+ * interior update completions commit above it.
  *
  * \paragraph{How clean nodes are freed.} The kernel's shrinker asks the cache
  * to free memory, and it frees clean nodes, though a node used since its last
@@ -182,8 +188,8 @@
  *   & Reclaim waits for fewer before writing more. \\
  * More than three quarters of the cached nodes dirty, or more than 64 node
  * writes in flight
- *   & Ordinary updates wait, until it's no longer so and fewer than 48 writes
- *     are in flight. Not during journal replay. \\
+ *   & Ordinary updates and write buffer flushes wait, until it's no longer so
+ *     and fewer than 48 writes are in flight. Not during journal replay. \\
  * Write buffer a quarter full
  *   & It flushes. \\
  * Under a quarter of RAM available, with the node cache over a quarter of the
@@ -578,6 +584,13 @@ impl FsBtreeCache {
         if throttle != self.should_throttle.load(Relaxed) {
             self.should_throttle.store(throttle, Relaxed);
         }
+    }
+
+    /// Node writes caught up with, after should_throttle: what a throttled
+    /// update waits on nr_in_flight_wait for.
+    pub fn writes_caught_up(&self) -> bool {
+        self.nr_in_flight_inner.load(Relaxed) < (BTREE_WRITE_IO_LIMIT * 3 / 4) as isize &&
+            !self.should_throttle.load(Relaxed)
     }
 
     /// Ask the shrinker to free @nr nodes, as memory pressure would. Not

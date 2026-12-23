@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use core::sync::atomic::fence;
+use core::sync::atomic::{fence, Ordering::Relaxed};
 use crate::alloc::{accounting, accounting_mem};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
@@ -235,6 +235,7 @@ fn flush_sorted_range(
     cnt:                    &mut FlushCounters,
 ) -> Result<(), BchError> {
     let fs = trans.fs();
+    let bc = &fs.btree.cache;
     let btree = wb_btree_to_btree(wb.wb_btree());
     let mut write_locked = false;
     let mut ret = Ok(());
@@ -262,6 +263,18 @@ fn flush_sorted_range(
             k.k.is::<accounting::Accounting>() {
             cnt.slowpath += 1;
             continue;
+        }
+
+        if bc.should_throttle.load(Relaxed) && fs.journal.flags.get(JournalFlag::replay_done) {
+            if write_locked {
+                trans.node_unlock_write(&mut trans.paths(), iter.path, Level::LEAF);
+                write_locked = false;
+            }
+
+            if t.drop_locks_do(|| Ok(trans.wait_until(&bc.nr_in_flight_wait, || bc.writes_caught_up().then_some(()))))
+                .is_err() {
+                t.next();
+            }
         }
 
         {

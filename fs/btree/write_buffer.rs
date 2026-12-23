@@ -7,6 +7,13 @@
  * updates are written to the write buffer rather than directly to the btree;
  * the buffer is sorted and flushed periodically, coalescing updates to the
  * same key and amortizing the cost of btree traversal across many updates.
+ *
+ * A flush is throttled on node writes as user commits are - between keys, its
+ * locks dropped: its keys land at random, so a flush dirties more leaves at
+ * once than anything else. It can wait on node writes because they never wait
+ * on it: their completions, and interior update completions, commit at
+ * Watermark::interior_updates, above the reclaim watermark the journal takes
+ * when the write buffer fills.
  */
 
 mod flush;
