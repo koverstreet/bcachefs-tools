@@ -4,10 +4,13 @@
 //! owning a Dio - the user's pages, each bvecs' worth of them written by a
 //! write op of its own - in a box from a pool of the module's: freed when its
 //! task is done, after the dio's ended, when the filesystem may be gone. It
-//! writes a bvecs' worth of pages at a time, in order, awaiting each write: the
-//! first in its caller's context, started inline, the rest in a worker, in
-//! the caller's address space. Then it's ended, as a read dio is: the
-//! kiocb's completion, or the caller waiting for it.
+//! writes a bvecs' worth of pages at a time, in order, awaiting each write.
+//! An async write's task starts inline, in its caller's context, and goes on
+//! in workers, in the caller's address space: its caller goes back to
+//! submitting. A sync write's runs in its caller's thread start to finish -
+//! leased a CallerQueue, which the caller runs till it's done - so it never
+//! switches context. Then it's ended, as a read dio is: the kiocb's
+//! completion, or the caller waiting for it.
 
 use crate::btree::{bkey::{pos, spos}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::btree_trans;
@@ -23,7 +26,7 @@ use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{BioRange, BioVecs, Bvec, BvecMempool, Holds};
 use crate::util::alloc::AllocError;
 use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, requeue, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::task::{exclusive_size, requeue, CallerQueue, Exclusive, Resume, Spawn, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely};
@@ -39,7 +42,7 @@ use super::file::InodeFile;
 use core::ops::ControlFlow;
 use core::pin::Pin;
 use cstruct_macros::{args_stored_once, in_place};
-use pin_init::{pin_data, pin_init};
+use pin_init::{pin_data, pin_init, stack_pin_init};
 
 /// P is what its bvecs have of the user's pages: Pinned, a user-backed iter's,
 /// or the caller's. Its task's box's home: made in the box, then its task
@@ -408,8 +411,12 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
         d.sync = sync;
 
         // c->writes, held by the task's future till it's done
-        k.take_on(sync, |end| task.start(Spawn::Inline, fs.tasks(), Start(write_ref, end)))
-            .transpose()
+        k.take_on(sync, |end| if sync {
+            stack_pin_init!(let runq = CallerQueue::init());
+            task.start(Spawn::Leased(runq.lend()), fs.tasks(), Start(write_ref, end));
+        } else {
+            task.start(Spawn::Inline, fs.tasks(), Start(write_ref, end));
+        }).transpose()
     };
 
     drop(locked);
