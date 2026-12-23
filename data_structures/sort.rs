@@ -13,11 +13,11 @@ use crate::heap::sift_down;
 pub fn heapsort_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     let mut after = |l: &T, r: &T| cmp(l, r) == Ordering::Greater;
     for i in (0..v.len() / 2).rev() {
-        sift_down(v, i, &mut after, &mut |_, _| {});
+        sift_down(v, i, &mut after);
     }
     for end in (1..v.len()).rev() {
         v.swap(0, end);
-        sift_down(&mut v[..end], 0, &mut after, &mut |_, _| {});
+        sift_down(&mut v[..end], 0, &mut after);
     }
 }
 

@@ -13,7 +13,7 @@ use crate::c;
 use crate::data::{extents_format::{BtreePtrV2, ExtentPtr}, ptrs::extent_ptr_to_text};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::data_structures::eytzinger::Eytzinger0;
-use crate::data_structures::heap::{MinHeap, PeekMut};
+use crate::data_structures::heap::{Heap, Order, PeekMut};
 use crate::data_structures::sort::dedup_by;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BTREE_ID_NR_MAX, BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, DataType, Level,
@@ -347,7 +347,7 @@ pub fn read_btree_nodes(fs: &Fs, found: Found<'_>) -> Result<(), BchError> {
 }
 
 fn handle_overwrites(l: &mut FoundBtreeNode,
-                     heap: &mut MinHeap<FoundBtreeNode, impl FnMut(&FoundBtreeNode, &FoundBtreeNode) -> Ordering>) {
+                     heap: &mut Heap<Vec<FoundBtreeNode>, impl Order<FoundBtreeNode>>) {
     while let Some(mut r) = heap.peek_mut().filter(|r| l.overlaps(r)) {
         match l.time().cmp(&r.time()) {
             Ordering::Less => {
@@ -431,8 +431,8 @@ fn scan_for_btree_nodes(fs: &Fs) -> Result<(), BchError> {
 
     dump_nodes(fs, "nodes after merging replicas", &nodes);
 
-    let mut heap = MinHeap::new(replace(&mut *nodes, Vec::new()),
-                                |l: &FoundBtreeNode, r: &FoundBtreeNode| l.pos().cmp(&r.pos()));
+    let mut heap = Heap::new(replace(&mut *nodes, Vec::new()),
+                             |l: &FoundBtreeNode, r: &FoundBtreeNode| l.pos() < r.pos());
     while let Some(n) = heap.pop() {
         let i = nodes.len();
         nodes.push(n)?;

@@ -1,133 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A min-heap over a Vec, ordered by a comparator, as the kernel's min_heap;
-//! its sift is bcachefs-data-structures'.
+//! bcachefs-data-structures' heap, over our Vec.
 
-use core::cmp::Ordering;
-use core::ops::{Deref, DerefMut};
-use crate::util::alloc::Vec;
+pub use bcachefs_data_structures::heap::{Heap, Order, PeekMut, Stack};
+use crate::data_structures::array_vec::LenUint;
+use crate::util::alloc::{Alloc, AllocError, Vec};
 
-pub struct MinHeap<T, F: FnMut(&T, &T) -> Ordering> {
-    v:   Vec<T>,
-    cmp: F,
-}
+impl<T, A: Alloc, L: LenUint> Stack for Vec<T, A, L> {
+    type Elem = T;
+    type Error = AllocError;
 
-impl<T, F: FnMut(&T, &T) -> Ordering> MinHeap<T, F> {
-    /// @v as a heap, least first by @cmp: min_heapify_all().
-    pub fn new(v: Vec<T>, cmp: F) -> Self {
-        let mut heap = MinHeap { v, cmp };
-        for i in (0..heap.v.len() / 2).rev() {
-            heap.sift_down(i);
-        }
-        heap
+    fn as_slice(&self) -> &[T] {
+        self
     }
 
-    pub fn len(&self) -> usize {
-        self.v.len()
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        self
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.v.is_empty()
+    fn push_within_capacity(&mut self, t: T) -> Result<(), T> {
+        Vec::push_within_capacity(self, t).map_err(|e| e.0)
     }
 
-    pub fn peek(&self) -> Option<&T> {
-        self.v.first()
+    fn pop(&mut self) -> Option<T> {
+        Vec::pop(self)
     }
 
-    /// The least, to change in place: it's sifted back down when the PeekMut
-    /// drops.
-    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T, F>> {
-        (!self.v.is_empty()).then(|| PeekMut { heap: Some(self) })
-    }
-
-    pub fn pop(&mut self) -> Option<T> {
-        let last = self.v.len().checked_sub(1)?;
-        self.v.swap(0, last);
-        let min = self.v.pop();
-        if !self.v.is_empty() {
-            self.sift_down(0);
-        }
-        min
-    }
-
-    fn sift_down(&mut self, node: usize) {
-        let MinHeap { v, cmp } = self;
-        bcachefs_data_structures::heap::sift_down(v, node, &mut |l, r| cmp(l, r) == Ordering::Less, &mut |_, _| {});
-    }
-}
-
-pub struct PeekMut<'a, T, F: FnMut(&T, &T) -> Ordering> {
-    /* None once popped: nothing left to sift */
-    heap: Option<&'a mut MinHeap<T, F>>,
-}
-
-impl<T, F: FnMut(&T, &T) -> Ordering> PeekMut<'_, T, F> {
-    pub fn pop(mut this: Self) -> T {
-        let heap = this.heap.take().expect("a PeekMut's heap");
-        heap.pop().expect("a PeekMut's heap is not empty")
-    }
-
-    fn heap(&self) -> &MinHeap<T, F> {
-        self.heap.as_deref().expect("a PeekMut's heap")
-    }
-}
-
-impl<T, F: FnMut(&T, &T) -> Ordering> Deref for PeekMut<'_, T, F> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.heap().v[0]
-    }
-}
-
-impl<T, F: FnMut(&T, &T) -> Ordering> DerefMut for PeekMut<'_, T, F> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.heap.as_deref_mut().expect("a PeekMut's heap").v[0]
-    }
-}
-
-impl<T, F: FnMut(&T, &T) -> Ordering> Drop for PeekMut<'_, T, F> {
-    fn drop(&mut self) {
-        if let Some(heap) = self.heap.take() {
-            heap.sift_down(0);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MinHeap, PeekMut};
-    use crate::util::alloc;
-
-    // A wrong heap is silent: node scan would resolve overlapping nodes out
-    // of order and keep the wrong one.
-    #[test]
-    fn min_heap_pops_in_order() {
-        let mut s: u64 = 1;
-        for n in 0..200 {
-            let mut v = alloc::Vec::new();
-            let mut want = Vec::new();
-            for _ in 0..n {
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let x = (s >> 40) as u32 % 50;
-                v.push(x).unwrap();
-                want.push(x);
-            }
-            let mut heap = MinHeap::new(v, |l: &u32, r: &u32| l.cmp(r));
-
-            /* raising the least re-sifts it, as node scan trims a node's start */
-            if let Some(mut min) = heap.peek_mut() {
-                let i = want.iter().position(|&x| x == *min).unwrap();
-                *min += 25;
-                want[i] = *min;
-            }
-            crate::data_structures::sort::insertion_sort(&mut want);
-
-            let mut got = Vec::new();
-            while let Some(min) = heap.peek_mut() {
-                got.push(PeekMut::pop(min));
-            }
-            assert_eq!(got, want, "n = {n}");
-        }
+    fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
+        Vec::reserve(self, additional)
     }
 }

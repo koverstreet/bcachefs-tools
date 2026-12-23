@@ -16,7 +16,7 @@
 //! from a kthread.
 
 use super::executor::{self, Executor};
-use bcachefs_data_structures::heap;
+use bcachefs_data_structures::heap::{Heap, Order};
 use crate::time::{Coarse, Deadline, Instant};
 use crate::{futex_wait, futex_wake, Sleep};
 use core::cell::{Cell, UnsafeCell};
@@ -43,22 +43,23 @@ const NOT_PENDING: usize = usize::MAX;
 
 type Entry = (Deadline<Coarse>, NonNull<Timer>);
 
-struct Heap(Vec<Entry>);
+struct ByLatest;
 
-fn before(a: &Entry, b: &Entry) -> bool {
-    a.0.latest() < b.0.latest()
+impl Order<Entry> for ByLatest {
+    fn before(&mut self, a: &Entry, b: &Entry) -> bool {
+        a.0.latest() < b.0.latest()
+    }
+
+    fn placed(&mut self, &(_, t): &Entry, i: usize) {
+        unsafe { *t.as_ref().idx.get() = i };
+    }
 }
 
-fn place(&(_, t): &Entry, i: usize) {
-    unsafe { *t.as_ref().idx.get() = i };
-}
+struct Pending(Heap<Vec<Entry>, ByLatest>);
 
-impl Heap {
+impl Pending {
     fn push(&mut self, d: Deadline<Coarse>, t: &Timer) {
-        let i = self.0.len();
-        self.0.push((d, NonNull::from(t)));
-        place(&self.0[i], i);
-        heap::sift_up(&mut self.0, i, &mut before, &mut place);
+        let Ok(()) = self.0.push((d, NonNull::from(t)));
     }
 
     fn remove(&mut self, t: &Timer) -> bool {
@@ -66,19 +67,13 @@ impl Heap {
         if i == NOT_PENDING {
             return false;
         }
-        let last = self.0.pop().expect("a pending timer, in the heap");
-        if i < self.0.len() {
-            self.0[i] = last;
-            place(&self.0[i], i);
-            heap::sift_down(&mut self.0, i, &mut before, &mut place);
-            heap::sift_up(&mut self.0, i, &mut before, &mut place);
-        }
+        self.0.remove(i).expect("a pending timer, in the heap");
         true
     }
 }
 
 struct State {
-    pending: Heap,
+    pending: Pending,
     running: *const Timer,
 }
 
@@ -90,9 +85,9 @@ pub(super) struct TimerBase {
 }
 
 impl TimerBase {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         TimerBase {
-            state: Mutex::new(State { pending: Heap(Vec::new()), running: ptr::null() }),
+            state: Mutex::new(State { pending: Pending(Heap::new(Vec::new(), ByLatest)), running: ptr::null() }),
             ran:   AtomicU32::new(0),
         }
     }
@@ -107,7 +102,7 @@ impl TimerBase {
             let now = Instant::now();
             let t = {
                 let mut s = self.lock();
-                let Some(&(_, t)) = s.pending.0.first().filter(|(d, _)| d.until <= now) else { return };
+                let Some(&(_, t)) = s.pending.0.peek().filter(|(d, _)| d.until <= now) else { return };
                 s.pending.remove(unsafe { t.as_ref() });
                 s.running = t.as_ptr();
                 t
@@ -123,7 +118,7 @@ impl TimerBase {
 
     /// When the loop has to wake: the end of the tightest window.
     pub(super) fn wake_by(&self) -> Option<Instant<Coarse>> {
-        self.lock().pending.0.first().map(|(d, _)| d.latest())
+        self.lock().pending.0.peek().map(|(d, _)| d.latest())
     }
 }
 
@@ -176,16 +171,16 @@ impl Drop for Timer {
 
 #[cfg(test)]
 mod test {
-    use super::{Heap, Timer, NOT_PENDING};
+    use super::{ByLatest, Heap, Pending, Timer, NOT_PENDING};
     use crate::time::{Deadline, Duration, Instant};
 
     unsafe fn nothing(_: *mut Timer) {}
 
-    fn check(h: &Heap) {
-        for (i, (d, t)) in h.0.iter().enumerate() {
+    fn check(h: &Pending) {
+        for (i, (d, t)) in h.0.as_slice().iter().enumerate() {
             assert_eq!(unsafe { *t.as_ref().idx.get() }, i, "a timer's index, not where it is");
             if i > 0 {
-                assert!(h.0[(i - 1) / 2].0.latest() <= d.latest(), "a heap out of order at {i}");
+                assert!(h.0.as_slice()[(i - 1) / 2].0.latest() <= d.latest(), "a heap out of order at {i}");
             }
         }
     }
@@ -194,7 +189,7 @@ mod test {
     fn heap() {
         let timers: Vec<Timer> = (0..64).map(|_| Timer::new(nothing)).collect();
         let now = Instant::now();
-        let mut h = Heap(Vec::new());
+        let mut h = Pending(Heap::new(Vec::new(), ByLatest));
 
         for (i, t) in timers.iter().enumerate() {
             let at = now.saturating_add(Duration::from_ticks((i as u64 * 37) % 64));
@@ -208,7 +203,7 @@ mod test {
         }
 
         let mut last = now;
-        while let Some(&(d, t)) = h.0.first() {
+        while let Some(&(d, t)) = h.0.peek() {
             assert!(d.latest() >= last, "popped out of order");
             last = d.latest();
             assert!(h.remove(unsafe { t.as_ref() }));
