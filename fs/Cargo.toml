@@ -27,6 +27,7 @@ std = ["bcachefs-errno/std", "dep:zeroize", "dep:linux-keyutils"]
 [dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
 bcachefs-sched = { path = "../sched" }
+bcachefs-data-structures = { path = "../data_structures" }
 bcachefs-vstructs = { path = "../vstructs" }
 bcachefs-cstruct-macros = { path = "cstruct-macros" }
 sum-refinements = { path = "../sum_refinements" }

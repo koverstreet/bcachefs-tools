@@ -4,12 +4,13 @@
 //! make install_dkms and dkms-reload-interactive - what the module build
 //! needs, a directory at a time:
 //!
-//!  - fs/, errno/, sched/, vstructs/ and os/, at DEST/src/fs/bcachefs,
-//!    DEST/src/fs/errno, DEST/src/fs/sched, DEST/src/fs/vstructs and
-//!    DEST/src/fs/os: what git has or would have - tracked, or untracked and
-//!    not ignored - or, outside a git tree (a release tarball, made of what
-//!    git tracked), all but dotfiles and objects; but not os/'s
-//!    userspace-only parts, USERSPACE_ONLY;
+//!  - fs/, errno/, data_structures/, sched/, vstructs/ and os/, at
+//!    DEST/src/fs/bcachefs, DEST/src/fs/errno, DEST/src/fs/data_structures,
+//!    DEST/src/fs/sched, DEST/src/fs/vstructs and DEST/src/fs/os: what git
+//!    has or would have - tracked, or untracked and not ignored - or,
+//!    outside a git tree (a release tarball, made of what git tracked), all
+//!    but dotfiles and objects; but not os/'s userspace-only parts,
+//!    USERSPACE_ONLY;
 //!  - a workspace of them, and the module build's bindgen, at DEST/src/fs,
 //!    with the crates they depend on vendored: vendor();
 //!  - dkms/Makefile, at DEST;
@@ -263,7 +264,8 @@ fn run() -> Result<()> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("dkms/ has no parent")?;
     let src = dest.join("src/fs");
 
-    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("sched", "sched"), ("vstructs", "vstructs"),
+    for (dir, to) in [("fs", "bcachefs"), ("errno", "errno"), ("data_structures", "data_structures"),
+                      ("sched", "sched"), ("vstructs", "vstructs"),
                       ("sum_refinements", "sum_refinements"), ("os", "os")] {
         for f in files(top, dir)?.into_iter()
             .filter(|f| f.starts_with(RESOLVED_ONLY) || !USERSPACE_ONLY.iter().any(|d| f.starts_with(d))) {

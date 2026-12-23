@@ -5,14 +5,13 @@
 //! goes wrong goes wrong as use-after-free. New code wants a vector - Vec,
 //! DArray - and the lists we have are to become vectors. This exists for
 //! what can't be one: util/task's WaitList, whose entries live in their
-//! waiters' memory so that waiting can't fail to allocate, and C's lists
-//! while C has them. Anything new needs an extremely good reason, said where
-//! it's used.
+//! waiters' memory so that waiting can't fail to allocate. Anything new needs
+//! an extremely good reason, said where it's used.
 //!
 //! include/linux/list.h's circular doubly linked list, in Rust, typed:
 //! List<T, OFFSET> is a list of T linked through the links at OFFSET in each,
-//! made by list!(T, member), which checks the member is links - ListLinks, or
-//! C's struct list_head. Laid out as C's, so C's lists are these too.
+//! made by list!(T, member), which checks the member is ListLinks. Laid out
+//! as C's struct list_head.
 //!
 //! What's safe, and why:
 //!
@@ -33,7 +32,6 @@ use core::cell::Cell;
 use core::cmp::Ordering;
 use core::marker::PhantomData;
 use core::ptr;
-use crate::c;
 use pin_init::Zeroable;
 
 /// struct list_head.
@@ -42,9 +40,6 @@ struct ListHead {
     next: Cell<*const ListHead>,
     prev: Cell<*const ListHead>,
 }
-
-const _: () = assert!(size_of::<ListHead>() == size_of::<c::list_head>() &&
-                      align_of::<ListHead>() == align_of::<c::list_head>());
 
 impl ListHead {
     const fn new() -> Self {
@@ -132,11 +127,6 @@ impl ListLinks {
     }
 }
 
-/// What list!() accepts as a member: links, Rust's or C's.
-pub trait IsLinks {}
-impl IsLinks for ListLinks {}
-impl IsLinks for c::list_head {}
-
 /// A list of T, linked through the links at OFFSET in each: list!().
 #[repr(transparent)]
 pub struct List<T, const OFFSET: usize> {
@@ -148,8 +138,8 @@ pub struct List<T, const OFFSET: usize> {
 #[macro_export]
 macro_rules! list {
     ($T:ty, $member:ident) => {
-        $crate::data_structures::list::List<$T, {
-            fn _member_is_links<'a>(t: &'a $T) -> &'a dyn $crate::data_structures::list::IsLinks { &t.$member }
+        $crate::list::List<$T, {
+            fn _member_is_links<'a>(t: &'a $T) -> &'a $crate::list::ListLinks { &t.$member }
             ::core::mem::offset_of!($T, $member)
         }>
     };

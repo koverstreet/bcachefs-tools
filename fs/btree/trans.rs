@@ -36,7 +36,8 @@ use crate::btree::path::{table_arrays, trans_paths_exit, trans_paths_init, BTREE
 use crate::btree::trans_attempt::AttemptKey;
 use crate::btree::update::{BtreeInsertEntry, BtreeTransSubbuf, CommitHook};
 use crate::btree::FsBtree;
-use crate::c::{self, rcu_head};
+use crate::c::rcu_head;
+use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use bitvec::slice::BitSlice;
 use crate::debug::trace::events;
@@ -248,7 +249,7 @@ pub struct BtreeTrans<'f> {
     pub dep_map: crate::locking::LockdepMap,
     /* Entries before this are zeroed out on every bch2_trans_get() call */
 
-    pub list: c::list_head,
+    pub list: ListLinks,
     pub ref_: crate::util::refcount::AtomicRef<()>,
     pub rcu: rcu_head,
 

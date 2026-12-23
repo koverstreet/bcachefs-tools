@@ -26,6 +26,8 @@ rustix        = { version = "1.1.4", features = ["event", "thread", "time"] }
 [target.'cfg(kernel)'.dependencies]
 bcachefs-errno = { path = "../errno", default-features = false }
 
-# Times are Plain: a lock publishes them, as any word.
 [dependencies]
+# Timers are a heap.
+bcachefs-data-structures = { path = "../data_structures" }
+# Times are Plain: a lock publishes them, as any word.
 bcachefs-vstructs = { path = "../vstructs" }

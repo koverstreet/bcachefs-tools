@@ -73,4 +73,7 @@ fn emit_userspace_config_cfgs() {
     for n in &set {
         println!("cargo::rustc-cfg={n}");
     }
+    if set.iter().any(|n| n == "CONFIG_BCACHEFS_DEBUG") {
+        println!("cargo::rustc-cfg=debug_invariants");
+    }
 }

@@ -7,7 +7,7 @@
 //! place, no recursion, O(n log n), not stable.
 
 use core::cmp::Ordering;
-use bcachefs_sched::heap::sift_down;
+use crate::heap::sift_down;
 
 /// @v sorted by @cmp, as sort_unstable_by().
 pub fn heapsort_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {

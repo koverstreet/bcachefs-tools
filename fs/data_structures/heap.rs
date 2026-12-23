@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A min-heap over a Vec, ordered by a comparator, as the kernel's min_heap;
-//! its sift is bcachefs-sched's.
+//! its sift is bcachefs-data-structures'.
 
 use core::cmp::Ordering;
 use core::ops::{Deref, DerefMut};
@@ -52,7 +52,7 @@ impl<T, F: FnMut(&T, &T) -> Ordering> MinHeap<T, F> {
 
     fn sift_down(&mut self, node: usize) {
         let MinHeap { v, cmp } = self;
-        bcachefs_sched::heap::sift_down(v, node, &mut |l, r| cmp(l, r) == Ordering::Less, &mut |_, _| {});
+        bcachefs_data_structures::heap::sift_down(v, node, &mut |l, r| cmp(l, r) == Ordering::Less, &mut |_, _| {});
     }
 }
 

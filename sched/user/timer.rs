@@ -16,7 +16,7 @@
 //! from a kthread.
 
 use super::executor::{self, Executor};
-use crate::heap;
+use bcachefs_data_structures::heap;
 use crate::time::{Coarse, Deadline, Instant};
 use crate::{futex_wait, futex_wake, Sleep};
 use core::cell::{Cell, UnsafeCell};

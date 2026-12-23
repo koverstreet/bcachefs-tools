@@ -712,13 +712,7 @@ pub fn kvzalloc<T: ?Sized>(size: usize) -> Result<core::ptr::NonNull<u8>, AllocE
     kvrealloc_zeroed::<T>(core::ptr::null_mut(), 0, size)
 }
 
-/// @init run on @slot: PinInit's __init().
-///
-/// # Safety
-/// As PinInit's: @slot is a T's, and stays put if @init needs it to.
-pub unsafe fn init_at<T: ?Sized, E>(init: impl PinInit<T, E>, slot: *mut T) -> Result<(), E> {
-    unsafe { init.__init(slot) }
-}
+pub use bcachefs_data_structures::init_at;
 
 /// @init, failing with what @f makes of its error: Result::map_err().
 pub fn init_map_err<T: ?Sized, E, F>(init: impl PinInit<T, E>, f: impl FnOnce(E) -> F) -> impl PinInit<T, F> {

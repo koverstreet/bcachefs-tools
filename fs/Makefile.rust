@@ -256,6 +256,9 @@ bch-rust-allow-features = -Zallow-features=$(rust_allowed_features),auto_traits,
 # exists on one side only.
 RUSTFLAGS_mod.o += $(foreach f,$(bcachefs-config-cppflags),--cfg $(firstword $(subst =, ,$(patsubst -D%,%,$(f)))))
 
+# A debug build checks invariant!()s: ours, or an in-tree build's .config's.
+RUSTFLAGS_mod.o += $(if $(or $(BCACHEFS_DEBUG),$(CONFIG_BCACHEFS_DEBUG)),--cfg debug_invariants)
+
 # The kernel version checks, cfg(linux_ge = "7.3"): scripts/linux_version_cfgs.rs,
 # rescanning the sources every build and rewriting the argfile only when the
 # cfgs change. Ours, and the vendored kernel crate's (Makefile.rust.vendor),

@@ -23,6 +23,8 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(__KERNEL__)");
     // Built as a module, as for C: what only a module has, its unload.
     println!("cargo::rustc-check-cfg=cfg(MODULE)");
+    // A debug build's: invariant!() checks rather than assumes.
+    println!("cargo::rustc-check-cfg=cfg(debug_invariants)");
     // core::intrinsics::return_address(), for C's _RET_IP_: rustc 1.97+.
     println!("cargo::rustc-check-cfg=cfg(bch_return_address)");
     if rustc_version() >= (1, 97) {

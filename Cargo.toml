@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "dkms", "errno", "fs", "fs/cstruct-macros", "sched", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_kernel/bindgen", "os/linux_user/shim", "doc/docgen"]
-default-members = [".", "errno", "fs", "sched", "vstructs"]
+members = [".", "data_structures", "dkms", "errno", "fs", "fs/cstruct-macros", "sched", "sum_refinements", "sum_refinements/macros", "vstructs", "os/linux_kernel/bindgen", "os/linux_user/shim", "doc/docgen"]
+default-members = [".", "data_structures", "errno", "fs", "sched", "vstructs"]
 
 [workspace.dependencies]
 # The kernel's pin-init, upstream: unreleased - crates.io has the legacy

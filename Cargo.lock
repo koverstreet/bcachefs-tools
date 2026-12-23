@@ -135,6 +135,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcachefs-data-structures"
+version = "0.1.0"
+dependencies = [
+ "pin-init",
+]
+
+[[package]]
 name = "bcachefs-dkms"
 version = "0.0.0"
 dependencies = [
@@ -158,6 +165,7 @@ version = "0.1.0"
 dependencies = [
  "backtrace",
  "bcachefs-cstruct-macros",
+ "bcachefs-data-structures",
  "bcachefs-errno",
  "bcachefs-sched",
  "bcachefs-shim",
@@ -196,6 +204,7 @@ dependencies = [
 name = "bcachefs-sched"
 version = "0.1.0"
 dependencies = [
+ "bcachefs-data-structures",
  "bcachefs-errno",
  "bcachefs-vstructs",
  "corosensei",

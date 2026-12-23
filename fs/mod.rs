@@ -72,6 +72,9 @@
 #![cfg_attr(not(kernel), deny(unexpected_cfgs))]
 #![cfg_attr(kernel, allow(unexpected_cfgs))]
 
+#[macro_use]
+extern crate bcachefs_data_structures;
+
 #[cfg(kernel)]
 const __LOG_PREFIX: &[u8] = b"bcachefs\0";
 
@@ -92,30 +95,6 @@ macro_rules! ebug_assert {
     ($($arg:tt)*) => {
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             assert!($($arg)*);
-        }
-    };
-}
-
-/// An invariant - of a node's format, its keys, its sets; of a buffer sized
-/// for what's written to it: checked in CONFIG_BCACHEFS_DEBUG builds,
-/// otherwise assumed, and the checks it implies optimized out - code that
-/// breaks it is then undefined behaviour, as in C. Each is a precondition for
-/// formal verification to prove.
-/// Several are checked together, so the optimizer can merge their compares,
-/// and assumed one by one - it doesn't split an assumed conjunction. A
-/// condition is evaluated before it's assumed: its own arithmetic stays
-/// checked, so it compares values the code computes anyway. The conditions
-/// are the message, with the caller's location: a message's arguments would
-/// cost the fastpaths they're on.
-///
-/// A check validate makes, of a value in state S, is State::check()'s:
-/// assumed of a Validated value, an error of an Unvalidated one.
-macro_rules! invariant {
-    ($($cond:expr),+ $(,)?) => {
-        if !cfg!(CONFIG_BCACHEFS_DEBUG) {
-            $(#[allow(unused_unsafe)] unsafe { core::hint::assert_unchecked($cond) };)+
-        } else if !($($cond)&&+) {
-            panic!(concat!("invariant failed: ", $(stringify!($cond), "; "),+))
         }
     };
 }
@@ -236,6 +215,7 @@ pub mod locking;
 #[cfg_attr(kernel, path = "../os/linux_kernel/mod.rs")]
 #[cfg_attr(not(kernel), path = "../os/linux_user/mod.rs")]
 pub mod os;
+pub use bcachefs_data_structures::list;
 pub use bcachefs_vstructs::{typeinfo, vstruct_family};
 pub mod util;
 /// The VFS, for its Rust entry points - kernel only.
