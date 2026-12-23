@@ -34,19 +34,18 @@
 // kernel's own bindings crate. Userspace's are clean, so there it warns.
 #![cfg_attr(kernel, allow(improper_ctypes))]
 // util/rcu.rs's FreeAnytime, an auto trait, which its frees specialize on
-// (rustc_attrs is #[rustc_specialization_trait]), and util/task's
-// Context::ext(), how a poll finds its task - its ContextBuilder is
-// local_waker's, too. And #[in_place]'s futures: what holds a task in place,
-// or a pool sized for a task's box, says its future's type. And util/task's
-// TaskBox names the future an async closure makes from its home
-// (async_fn_traits, in the trait's unboxed_closures form). And util/alloc's
+// (rustc_attrs is #[rustc_specialization_trait]). And #[in_place]'s futures:
+// what holds a task in place, or a pool sized for a task's box, says its
+// future's type. And util/task's TaskBox names the future an async closure
+// makes from its home (async_fn_traits, in the trait's unboxed_closures
+// form). And util/alloc's
 // allocators are core's Allocator (allocator_api). And a vstruct family's
 // impls for X<Whole> and for X<S: InPlace> don't overlap only as Whole isn't
 // InPlace (with_negative_coherence). Unstable, as the kernel's own features
 // are: the kernel build has RUSTC_BOOTSTRAP=1, and so does ours
 // (.cargo/config.toml).
-#![feature(auto_traits, negative_impls, min_specialization, rustc_attrs, context_ext, local_waker,
-           type_alias_impl_trait, async_fn_traits, unboxed_closures, allocator_api, marker_trait_attr,
+#![feature(auto_traits, negative_impls, min_specialization, rustc_attrs, type_alias_impl_trait,
+           async_fn_traits, unboxed_closures, allocator_api, marker_trait_attr,
            with_negative_coherence, associated_type_defaults, unsize, coerce_unsized)]
 #![allow(internal_features)]
 // os/linux_kernel/alloc_tag.rs: a type's codetag has its name, type_name(), as

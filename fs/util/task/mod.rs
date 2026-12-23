@@ -84,9 +84,12 @@
 //! and parks again. That's a spurious wakeup, which the protocol takes like
 //! any other: even on an Inline target nothing past the await runs.
 //!
-//! A poll finds its task through Context::ext() (current_task()), not through
-//! a Waker. Nothing wakes a task through a Waker, so the Context's is
-//! Waker::noop().
+//! A poll finds its task through its Context's Waker (current_task()), which
+//! is one of ours: its vtable is POLLED, which is how a poll knows it's in a
+//! task of ours - a pointer compare, not a downcast's virtual call - and its
+//! data is the run's Polled. Nothing wakes a task through a Waker: POLLED's
+//! wakes do nothing, and its clone is Waker::noop(), as a clone may outlive
+//! the poll.
 //!
 //! A kthread task's thread runs the task whenever @waiting is null - which,
 //! as the task runs nowhere else, means it's been dispatched there - and
@@ -126,7 +129,7 @@ use core::mem::ManuallyDrop;
 use core::pin::Pin;
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use core::task::{Context, ContextBuilder, Poll, Waker};
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use crate::data_structures::{fast_list::Listed, llist::LlistNode};
 use crate::os::kthread::KthreadRef;
 use crate::os::workqueue::{run_raw, Queue, WorkAt};
@@ -688,7 +691,10 @@ impl TaskRef {
 
         loop {
             let ready = {
-                let mut cx = ContextBuilder::from_waker(Waker::noop()).ext(&mut polled).build();
+                let waker = ManuallyDrop::new(unsafe {
+                    Waker::from_raw(RawWaker::new((&raw mut polled).cast_const().cast(), &POLLED))
+                });
+                let mut cx = Context::from_waker(&waker);
                 unsafe { (header.vtable.poll)(self.0, &mut cx) }.is_ready()
             };
             if ready {
@@ -831,12 +837,21 @@ struct Polled {
     parks_on: Option<NonNull<Done>>,
 }
 
+static POLLED: RawWakerVTable = RawWakerVTable::new(
+    |_| RawWaker::new(Waker::noop().data(), Waker::noop().vtable()),
+    |_| {}, |_| {}, |_| {});
+
+fn polled_in<'a>(cx: &'a mut Context<'_>) -> Option<&'a mut Polled> {
+    let w = cx.waker();
+    core::ptr::eq(w.vtable(), &POLLED).then(|| unsafe { &mut *w.data().cast_mut().cast::<Polled>() })
+}
+
 fn task_in(cx: &mut Context<'_>) -> Option<TaskRef> {
-    cx.ext().downcast_mut::<Polled>().map(|polled| polled.task)
+    polled_in(cx).map(|polled| polled.task)
 }
 
 fn polled_of<'a>(cx: &'a mut Context<'_>) -> &'a mut Polled {
-    cx.ext().downcast_mut::<Polled>().expect("polled outside a task of ours")
+    polled_in(cx).expect("polled outside a task of ours")
 }
 
 fn park_on(cx: &mut Context<'_>, done: &Done) {
