@@ -73,6 +73,13 @@
 //!    per_dev_fragmentation_lru, accounting only counts sectors. v1 does
 //!    inodes last too: fsck assumes it.
 //!
+//!    Updates race the sweep. Splitting a dying node's key, or an ancestor's
+//!    key it hides, writes keys to the node that can land behind the cursor -
+//!    but the split key stays ahead, and only the sweep removes a dying node's
+//!    keys. So v2 sweeps each inum until a pass finds nothing. Still open:
+//!    __rm_snapshot() of an ancestor version writes to the node with nothing
+//!    left ahead.
+//!
 //! 3. Delete the leaves, mark the interiors no_keys.
 //!
 //! Refusals - check_no_data(): the sweep left something accounted to the
@@ -682,20 +689,22 @@ pub fn delete_dead_key<'a, 't>(
 }
 
 fn sweep_key<'a>(t: &'a TransAttempt<'_>, iter: &BtreeIter<'a>, k: BkeySC<'_>, run: &Run<'_>)
-    -> Result<(), BchError>
+    -> Result<bool, BchError>
 {
     let fs = t.fs();
 
     if !fs.snapshots.exists(k.k.p.snapshot) &&
        check_snapshots::check_key_has_snapshot(t, Some(iter), k)? {
-        return t.commit_lazy(None, CommitFlags::NO_ENOSPC);
+        t.commit_lazy(None, CommitFlags::NO_ENOSPC)?;
+        return Ok(false);
     }
 
     let Some(dying) = dying_node(run, k.k.p.snapshot) else {
-        return Ok(());
+        return Ok(false);
     };
 
-    delete_dead_key(t, iter, k, dying.live_child)
+    delete_dead_key(t, iter, k, dying.live_child)?;
+    Ok(true)
 }
 
 fn delete_dead_snapshot_keys_v1_btree(trans: &TransGuard<'_>, btree: Btree, run: &Run<'_>)
@@ -711,7 +720,7 @@ fn delete_dead_snapshot_keys_v1_btree(trans: &TransGuard<'_>, btree: Btree, run:
         let _ = d.progress.update(t, iter);
 
         res.put();
-        sweep_key(t, iter, k, run)
+        sweep_key(t, iter, k, run).map(drop)
     })
 }
 
@@ -736,13 +745,30 @@ fn delete_dead_snapshot_keys_range(
     start: Bpos,
     end:   Bpos,
     run:   &Run<'_>,
-) -> Result<(), BchError> {
+) -> Result<bool, BchError> {
     let flags = BtreeIterFlags::PREFETCH | BtreeIterFlags::ALL_SNAPSHOTS;
     let mut iter = BtreeIter::new(trans, btree, start, flags);
+    let mut swept = false;
     iter.for_each_max_commit(trans, end, flags, Some(res), CommitFlags::NO_ENOSPC, |t, iter, k| {
         res.put();
-        sweep_key(t, iter, k, run)
-    })
+        swept |= sweep_key(t, iter, k, run)?;
+        Ok(())
+    })?;
+    Ok(swept)
+}
+
+fn delete_dead_snapshot_keys_inum(trans: &TransGuard<'_>, res: &DiskReservation<&Fs>, inum: u64, run: &Run<'_>)
+    -> Result<bool, BchError>
+{
+    let (start, end) = (pos(inum, 0), pos(inum, u64::MAX));
+    let mut swept = false;
+
+    for btree in [Btree::extents, Btree::dirents, Btree::xattrs] {
+        swept |= delete_dead_snapshot_keys_range(trans, res, btree, start, end, run)?;
+    }
+    swept |= delete_dead_snapshot_keys_range(trans, res, Btree::damage,
+                                             pos(0, inum), spos(0, inum, u32::MAX), run)?;
+    Ok(swept)
 }
 
 fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result<(), BchError> {
@@ -766,14 +792,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         let Some(p) = p else { break };
 
         if dying_node(run, p.snapshot).is_some() {
-            let start = pos(p.offset, 0);
-            let end   = pos(p.offset, u64::MAX);
-
-            delete_dead_snapshot_keys_range(trans, &res, Btree::extents, start, end, run)?;
-            delete_dead_snapshot_keys_range(trans, &res, Btree::dirents, start, end, run)?;
-            delete_dead_snapshot_keys_range(trans, &res, Btree::xattrs, start, end, run)?;
-            delete_dead_snapshot_keys_range(trans, &res, Btree::damage,
-                                            pos(0, p.offset), spos(0, p.offset, u32::MAX), run)?;
+            while delete_dead_snapshot_keys_inum(trans, &res, p.offset, run)? {}
 
             iter.set_pos(pos(0, p.offset + 1));
         } else {
@@ -822,7 +841,7 @@ fn delete_dead_snapshot_keys_v2(trans: &TransGuard<'_>, run: &Run<'_>) -> Result
         let _ = d.progress.update(t, iter);
 
         res.put();
-        sweep_key(t, iter, k, run)
+        sweep_key(t, iter, k, run).map(drop)
     })
 }
 
