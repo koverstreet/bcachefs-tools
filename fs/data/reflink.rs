@@ -32,7 +32,7 @@ use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, AnyVal, BkeyI,
     BkeySC, BkeyV, BkeyVMut, POS_MAX, POS_MIN, BkeyOps};
 use sum_refinements::sum_refinement;
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
                          TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
@@ -424,7 +424,11 @@ impl BkeyOps for ReflinkP {
         gc_idx(t, p, p.refd(), UpdateTriggerFlags::empty(), true)
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&REFLINK_P);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::reflink_p);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        trigger_reflink_p(t, op)
+    }
 }
 
 // ── indirect extents ─────────────────────────────────────────────────────
@@ -451,7 +455,14 @@ impl BkeyOps for ReflinkV {
 
     crate::data::ptrs::ptrs_ops!();
 
-    const TRIGGER: Option<&'static Trigger> = Some(&REFLINK_V);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::reflink_v);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::INSERT) {
+            check_indirect_extent_deleting(op);
+        }
+        crate::alloc::buckets::trigger_extent(t, op)
+    }
 }
 
 /*
@@ -474,7 +485,12 @@ impl BkeyOps for IndirectInlineData {
         indirect_inline_data_to_text(out, &k.v().refcount, k.v().inline_data())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::indirect_inline_data);
+
+    fn trigger(_t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        check_indirect_extent_deleting(op);
+        Ok(())
+    }
 }
 
 impl BkeyOps for IndirectInlineDataV2 {
@@ -487,7 +503,7 @@ impl BkeyOps for IndirectInlineDataV2 {
         indirect_inline_data_to_text(out, &k.v().refcount, k.v().inline_data())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&INDIRECT_INLINE_DATA);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::indirect_inline_data);
 }
 
 // ── lookup ───────────────────────────────────────────────────────────────
@@ -723,8 +739,6 @@ fn trigger_reflink_p(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result
     Ok(())
 }
 
-static REFLINK_P: Trigger = Trigger(trigger_reflink_p);
-
 // ── indirect extent trigger ──────────────────────────────────────────────
 
 /// An indirect extent whose refcount reaches zero is deleted, not inserted.
@@ -738,23 +752,6 @@ fn check_indirect_extent_deleting(op: &mut TriggerOp<'_, '_>) {
         op.flags -= UpdateTriggerFlags::INSERT;
     }
 }
-
-fn trigger_reflink_v(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
-    if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::INSERT) {
-        check_indirect_extent_deleting(op);
-    }
-
-    crate::alloc::buckets::trigger_extent(t, op)
-}
-
-static REFLINK_V: Trigger = Trigger(trigger_reflink_v);
-
-fn trigger_indirect_inline_data(_t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
-    check_indirect_extent_deleting(op);
-    Ok(())
-}
-
-static INDIRECT_INLINE_DATA: Trigger = Trigger(trigger_indirect_inline_data);
 
 // ── create ───────────────────────────────────────────────────────────────
 

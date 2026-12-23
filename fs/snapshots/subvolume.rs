@@ -74,10 +74,10 @@ use crate::btree::cow_key::CowKey;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, KeyFn,
     Keys, LoopControl, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::util::errno::Errno;
 use crate::errcode::{BchError, Errcode, Found};
-use crate::format::{Bpos, Btree, MetadataVersion, Set};
+use crate::format::{BkeyType, Bpos, Btree, MetadataVersion, Set};
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::{count_fsck_err, id, BkeyValidate};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
@@ -207,34 +207,32 @@ impl BkeyOps for Subvolume {
         }
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&SUBVOLUME);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::subvolume);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
+            passes::clear_btree_clean(t.fs(), Btree::subvolumes);
+
+            let old = children_pos(op.old);
+            let new = children_pos(BkeySC::from(&op.new));
+
+            if old != new {
+                if let Some(p) = old {
+                    t.bit_mod(Btree::subvolume_children, p, false)?;
+                }
+                if let Some(p) = new {
+                    t.bit_mod(Btree::subvolume_children, p, true)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn children_pos(k: BkeySC<'_>) -> Option<Bpos> {
     let parent = val(k)?.fs_path_parent().get();
     (parent != 0).then(|| pos(parent as u64, k.k.p.offset))
 }
-
-fn trigger(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
-    if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
-        passes::clear_btree_clean(t.fs(), Btree::subvolumes);
-
-        let old = children_pos(op.old);
-        let new = children_pos(BkeySC::from(&op.new));
-
-        if old != new {
-            if let Some(p) = old {
-                t.bit_mod(Btree::subvolume_children, p, false)?;
-            }
-            if let Some(p) = new {
-                t.bit_mod(Btree::subvolume_children, p, true)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-static SUBVOLUME: Trigger = Trigger(|t, op| trigger(t, op));
 
 #[cold]
 fn report_missing(fs: &Fs, subvol: u32) -> Result<(), BchError> {

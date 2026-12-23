@@ -5,7 +5,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bpos_eq, AnyKeySC, AnyVal, AnyVal_match, BKEY_U64S, BkeyS, BkeySC, BkeyVal, In,
     POS_MAX, POS_MIN, SPOS_MAX};
 use crate::btree::iter::{BtreeIter, TransAttempt};
-use crate::btree::trigger::Trigger;
+use crate::btree::trigger::TriggerOp;
 use crate::debug::params::key_merging_disabled;
 use crate::errcode::BchError;
 use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, DiskBpos, Error,
@@ -89,7 +89,14 @@ pub trait BkeyOps: SumRefinement<AnyVal<Unvalidated>, Of: BkeyVal<State = Unvali
         Ok(())
     }
 
-    const TRIGGER: Option<&'static Trigger> = None;
+    /// The type whose trigger its keys run: types share one, and an update
+    /// from one to another of them runs it once, with both keys.
+    const TRIGGER: Option<BkeyType> = None;
+
+    /// Its trigger, if it's the type TRIGGER names.
+    fn trigger(_t: &TransAttempt<'_>, _op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        Ok(())
+    }
 }
 
 /// A value that's nothing but its key: hash_whiteout's, set's.

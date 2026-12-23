@@ -5,8 +5,8 @@
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_ge, bkey_gt, bkey_le, bkey_lt, AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal,
     BkeyVMut, BkeyI, BkeyOps};
-use crate::btree::trigger::Trigger;
-use crate::btree::iter::{KeyCursor, NoRoom, TransBkey};
+use crate::btree::trigger::TriggerOp;
+use crate::btree::iter::{KeyCursor, NoRoom, TransAttempt, TransBkey};
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr, CRC128_SIZE_MAX,
     CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::ReflinkP;
@@ -546,5 +546,9 @@ impl BkeyOps for Reservation {
         true
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&crate::alloc::buckets::RESERVATION);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::reservation);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        crate::alloc::buckets::trigger_reservation(t, op)
+    }
 }

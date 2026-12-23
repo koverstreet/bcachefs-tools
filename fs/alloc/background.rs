@@ -502,9 +502,9 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, AnyKeySC, BkeyI, BkeyS, BkeyOps, BkeySC, BkeyVal, BkeyWhole, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, LoopFlow, TransAttempt, TransBkey,
     UpdateTriggerFlags};
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_U64s, Backpointer, Bkey, Bpos, Btree, DataType, JSET_KEYS_U64s,
+use crate::format::{BKEY_U64s, Backpointer, Bkey, BkeyType, Bpos, Btree, DataType, JSET_KEYS_U64s,
     MetadataVersion};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::error::BkeyValidate;
@@ -801,7 +801,7 @@ impl BkeyOps for Alloc {
         alloc_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::alloc_v4);
 }
 
 impl BkeyOps for AllocV2 {
@@ -813,7 +813,7 @@ impl BkeyOps for AllocV2 {
         alloc_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::alloc_v4);
 }
 
 impl BkeyOps for AllocV3 {
@@ -825,7 +825,7 @@ impl BkeyOps for AllocV3 {
         alloc_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::alloc_v4);
 }
 
 impl BkeyOps for AllocV4 {
@@ -859,7 +859,11 @@ impl BkeyOps for AllocV4 {
         }
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&ALLOC);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::alloc_v4);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        trigger_alloc(t, op)
+    }
 }
 
 /// @a, read from alloc key @k: what's printed of a v4's later fields depends
@@ -1590,8 +1594,6 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
     }
     Ok(())
 }
-
-static ALLOC: Trigger = Trigger(trigger_alloc);
 
 /// Device @dev's need_discard entries: keyed by journal seq, so found by
 /// scanning.

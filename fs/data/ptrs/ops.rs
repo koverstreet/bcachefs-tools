@@ -8,9 +8,9 @@ use crate::{bkey_fsck_err, bkey_fsck_err_on};
 use crate::data::reconcile::trigger::{extent_rebalance_v1_to_text, extent_reconcile_to_text,
                                       extent_reconcile_validate};
 use crate::data::durability::BkeyVDurability;
-use crate::btree::{bkey::{BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::Trigger};
+use crate::btree::{bkey::{BkeyOps, ValidateFlags, BkeyValidateFrom}, trigger::TriggerOp};
 use crate::util::{vstructs::Unvalidated, rcu::ReadGuard, Printbuf, ToText};
-use crate::format::{Btree, MetadataVersion, BKEY_PTRS_MAX,
+use crate::format::{BkeyType, Btree, MetadataVersion, BKEY_PTRS_MAX,
     REPLICAS_MAX};
 
 // ── validate ─────────────────────────────────────────────────────────────
@@ -340,7 +340,7 @@ impl BkeyOps for BtreePtr {
 
     ptrs_ops!();
 
-    const TRIGGER: Option<&'static Trigger> = Some(&crate::alloc::buckets::EXTENT);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::extent);
 }
 
 impl BkeyOps for BtreePtrV2 {
@@ -392,7 +392,7 @@ impl BkeyOps for BtreePtrV2 {
 
     ptrs_ops!();
 
-    const TRIGGER: Option<&'static Trigger> = Some(&crate::alloc::buckets::EXTENT);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::extent);
 }
 
 impl BkeyOps for Extent {
@@ -411,7 +411,11 @@ impl BkeyOps for Extent {
 
     ptrs_ops!();
 
-    const TRIGGER: Option<&'static Trigger> = Some(&crate::alloc::buckets::EXTENT);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::extent);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        crate::alloc::buckets::trigger_extent(t, op)
+    }
 }
 
 // ── byte swapping ────────────────────────────────────────────────────────

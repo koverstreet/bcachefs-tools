@@ -23,7 +23,7 @@ use crate::alloc::buckets::bucket_to_u64;
 use crate::alloc::lru::{lru_change, LruId};
 use crate::alloc::replicas::{bkey_to_replicas, ReplicasPadded};
 use crate::btree::bkey::{pos, BkeyS, BkeySC, BkeyV, BkeyVMut};
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
 use crate::data::ec::format::Stripe;
 use crate::alloc::format::AllocV4;
@@ -352,7 +352,7 @@ fn mark_stripe_buckets(t: &TransAttempt<'_>, old: Option<StripeK<'_>>, new: Opti
     Ok(())
 }
 
-fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(super) fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
     use UpdateTriggerFlags as F;
     let fs = t.fs();
     let flags = op.flags;
@@ -477,8 +477,6 @@ fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchEr
 
     mark_stripe_buckets(t, old, new, flags)
 }
-
-pub(super) static STRIPE: Trigger = Trigger(trigger);
 
 /// While gc's running: allocated before the commit whose trigger fills it in.
 pub fn ec_stripe_mem_alloc(t: &TransAttempt<'_>, iter: &BtreeIter<'_>) -> Result<(), BchError> {

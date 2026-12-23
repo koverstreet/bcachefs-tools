@@ -59,7 +59,7 @@ use crate::{message, ratelimit, trans_inconsistent,
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::util::{varint, Printbuf, ToText};
 use core::mem::{offset_of, align_of, size_of};
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::init::progress::Progress;
 use crate::btree::iter::{
     BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
@@ -825,7 +825,7 @@ impl BkeyOps for Inode {
         inode_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&INODE);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::inode_v3);
 }
 
 impl BkeyOps for InodeV2 {
@@ -838,7 +838,7 @@ impl BkeyOps for InodeV2 {
         inode_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&INODE);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::inode_v3);
 }
 
 /// The fields start past the fixed ones, within the value.
@@ -860,7 +860,11 @@ impl BkeyOps for InodeV3 {
         inode_to_text(out, fs, k.into())
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&INODE);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::inode_v3);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        self::trigger(t, op)
+    }
 }
 
 impl BkeyOps for InodeGeneration {
@@ -1254,8 +1258,6 @@ pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
 
     Ok(())
 }
-
-static INODE: Trigger = Trigger(trigger);
 
 // ── Deleting inodes ──────────────────────────────────────────────────────
 //

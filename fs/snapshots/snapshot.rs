@@ -337,12 +337,12 @@ use crate::btree::bkey::{bkey_gt, bkey_lt, pos, spos, BkeyI, BkeyOps, BkeySC,
     BkeyVal, BkeyValidateFrom, BkeyWhole, BposFields, POS_MAX, POS_MIN};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::util::errno::Errno;
 use crate::util::projections::Volatile;
 use bitvec::array::BitArray;
 use crate::errcode::{BchError, Errcode, Found};
-use crate::format::{Bpos, Btree, MetadataVersion};
+use crate::format::{BkeyType, Bpos, Btree, MetadataVersion};
 use crate::fs::{Fs, FsFlag};
 use crate::init::{error::BkeyValidate, passes::{self, RecoveryPass, RunRecoveryPassFlags}};
 use crate::locking::{ExclusiveGuard, Mutex};
@@ -1064,20 +1064,18 @@ impl BkeyOps for Snapshot {
         write!(out, "{}", k.v());
     }
 
-    const TRIGGER: Option<&'static Trigger> = Some(&SNAPSHOT);
-}
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::snapshot);
 
-fn trigger(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
-    if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
-        passes::clear_btree_clean(t.fs(), Btree::snapshots);
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        if op.flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
+            passes::clear_btree_clean(t.fs(), Btree::snapshots);
+        }
+        if op.flags.contains(UpdateTriggerFlags::ATOMIC) {
+            mark_snapshot(t.fs(), BkeySC::from(&op.new))?;
+        }
+        Ok(())
     }
-    if op.flags.contains(UpdateTriggerFlags::ATOMIC) {
-        mark_snapshot(t.fs(), BkeySC::from(&op.new))?;
-    }
-    Ok(())
 }
-
-static SNAPSHOT: Trigger = Trigger(|t, op| trigger(t, op));
 
 impl BkeyOps for SnapshotTree {
     fn validate(v: &BkeyValidate<'_, '_, SnapshotTree<Unvalidated>>) -> Result<(), BchError> {

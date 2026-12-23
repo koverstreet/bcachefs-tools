@@ -4,7 +4,7 @@ use core::ptr::NonNull;
 
 use crate::alloc::buckets::trigger_snapshot_nr_keys;
 use crate::btree::bbpos::Blbpos;
-use crate::btree::bkey::{bkey_to_text, AnyVal_match, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
+use crate::btree::bkey::{bkey_to_text, BKEY_U64S, BkeyI, BkeyOps, BkeySC};
 use crate::btree::check_allocations::{GcPhase, GcPos};
 use crate::btree::iter::{TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::btree::journal_overlay;
@@ -12,7 +12,7 @@ use crate::btree::path::Paths;
 use crate::btree::update::{peek_slot_exact, BtreeInsertEntry};
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::errcode::BchError;
-use crate::format::{Bkey, Bpos, Btree, Deleted};
+use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Btree, Deleted};
 use crate::prt;
 use crate::util::Printbuf;
 
@@ -87,28 +87,40 @@ impl<'a, 't> TriggerOp<'a, 't> {
     }
 }
 
-/// A key type's trigger - a static: types share a trigger, and an update from
-/// one to another of them runs it once, with both keys, so it's compared by
-/// address, which a static's is unique to it and a fn's isn't.
-pub struct Trigger(pub fn(&TransAttempt<'_>, &mut TriggerOp<'_, '_>) -> Result<(), BchError>);
+macro_rules! key_triggers {
+    ($(($name:ident, $nr:literal, $ty:ty)),* $(,)?) => {
+        const TRIGGERS: [Option<BkeyType>; BkeyType::NR as usize] = {
+            let mut t = [None; BkeyType::NR as usize];
+            $(t[$nr] = <$ty as BkeyOps>::TRIGGER;)*
+            t
+        };
 
-/// The same trigger - or none, both.
-fn same_trigger(a: Option<&'static Trigger>, b: Option<&'static Trigger>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => core::ptr::eq(a, b),
-        (a, b)             => a.is_none() && b.is_none(),
-    }
-}
+        const _: () = {
+            let mut i = 0;
+            while i < TRIGGERS.len() {
+                if let Some(ty) = TRIGGERS[i] {
+                    assert!(matches!(TRIGGERS[ty.0 as usize], Some(own) if own.0 == ty.0),
+                            "a TRIGGER naming a type whose TRIGGER isn't itself");
+                }
+                i += 1;
+            }
+        };
 
-fn run_trigger(t: &TransAttempt<'_>, trigger: Option<&'static Trigger>, op: &mut TriggerOp<'_, '_>)
-    -> Result<(), BchError>
-{
-    trigger.map_or(Ok(()), |trigger| (trigger.0)(t, op))
-}
+        fn type_trigger(k: BkeySC<'_>) -> Option<BkeyType> {
+            TRIGGERS.get(usize::from(k.k.type_)).copied().flatten()
+        }
 
-fn type_trigger(k: BkeySC<'_>) -> Option<&'static Trigger> {
-    AnyVal_match!(k.typed(), T(_) => T::TRIGGER, unknown(_) => None)
+        fn run_trigger(t: &TransAttempt<'_>, trigger: Option<BkeyType>, op: &mut TriggerOp<'_, '_>)
+            -> Result<(), BchError>
+        {
+            match trigger {
+                $(Some(BkeyType::$name) => <$ty as BkeyOps>::trigger(t, op),)*
+                _ => Ok(()),
+            }
+        }
+    };
 }
+BkeyType_arms!(key_triggers);
 
 /// @op's key's trigger - the old key's type's, the new key's if it's a
 /// deletion - then its snapshot's count of keys.
@@ -216,7 +228,7 @@ fn run_one_mem_trigger(t: &TransAttempt<'_>, paths: &Paths<'_>, i: &BtreeInsertE
         trigger_snapshot_nr_keys(t, &op)?;
     }
 
-    if old_trigger.is_some() && same_trigger(old_trigger, new_trigger) {
+    if old_trigger.is_some() && old_trigger == new_trigger {
         op.flags = flags | UpdateTriggerFlags::INSERT | UpdateTriggerFlags::OVERWRITE;
         return run_trigger(t, old_trigger, &mut op);
     }
@@ -252,7 +264,7 @@ fn run_one_trans_trigger(t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: usize
 
     let mut trigger = old_trigger;
     if !i.bits.insert_trigger_run() && !i.bits.overwrite_trigger_run() &&
-       same_trigger(old_trigger, new_trigger) {
+       old_trigger == new_trigger {
         i.bits.set_overwrite_trigger_run(true);
         i.bits.set_insert_trigger_run(true);
         flags |= UpdateTriggerFlags::INSERT | UpdateTriggerFlags::OVERWRITE;

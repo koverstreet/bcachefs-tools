@@ -24,7 +24,7 @@ use crate::data::ptrs::{bkey_ptrs_validate, extent_ptr_to_text};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{BkeyType, BKEY_PTRS_MAX, Csum, Bkey, BKEY_U64s_MAX, CsumType};
 use crate::fs::Fs;
-use crate::btree::trigger::Trigger;
+use crate::btree::{iter::TransAttempt, trigger::TriggerOp};
 use crate::init::error::BkeyValidate;
 use crate::types::Le16;
 use crate::util::alloc::Vec;
@@ -394,7 +394,11 @@ impl BkeyOps for Stripe {
 
     crate::data::ptrs::ptrs_ops!();
 
-    const TRIGGER: Option<&'static Trigger> = Some(&super::trigger::STRIPE);
+    const TRIGGER: Option<BkeyType> = Some(BkeyType::stripe);
+
+    fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
+        super::trigger::trigger(t, op)
+    }
 }
 
 

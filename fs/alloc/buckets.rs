@@ -38,7 +38,7 @@ use crate::btree::bkey::{pos, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitOpts, TransAttempt, UpdateTriggerFlags,
     Watermark};
 use crate::btree::trans::TransGuard;
-use crate::btree::trigger::{Trigger, TriggerOp};
+use crate::btree::trigger::TriggerOp;
 use crate::data::ec::format::Stripe;
 use crate::data::ec::stripe::{ptr_matches_stripe, ptr_matches_stripe_m};
 use crate::data::extents::ExtentPtrDecoded;
@@ -753,13 +753,11 @@ pub(crate) fn trigger_extent(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -
     trigger_extent_reconcile(t, op)
 }
 
-pub(crate) static EXTENT: Trigger = Trigger(trigger_extent);
-
 /// A reservation's sectors, by replica count - and in a snapshot, its key,
 /// and the sectors it reserves at all its replicas: reservations carry no
 /// pointers, so the snapshot's sectors, summed from extents' pointers, never
 /// had them.
-fn trigger_reservation(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
+pub(crate) fn trigger_reservation(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(), BchError> {
     if !op.flags.intersects(UpdateTriggerFlags::TRANSACTIONAL | UpdateTriggerFlags::GC) {
         return Ok(());
     }
@@ -781,8 +779,6 @@ fn trigger_reservation(t: &TransAttempt<'_>, op: &TriggerOp<'_, '_>) -> Result<(
         Ok(())
     })
 }
-
-pub(crate) static RESERVATION: Trigger = Trigger(|t, op| trigger_reservation(t, op));
 
 fn snapshot_key_counted(k: BkeySC<'_>) -> bool {
     k.k.p.snapshot != 0 &&
