@@ -259,8 +259,7 @@ impl BtreeTrans<'_> {
              */
             if unlikely(fs.system_memory_usage_high()) {
                 bc.nr_self_reclaim.fetch_add(1, Relaxed);
-                let live = pcpu_read_locks as usize;
-                if let Some(n) = fs.btree_node_grab(|l| &mut l.live[live].clean, pcpu_read_locks) {
+                if let Some(n) = fs.btree_node_grab(|l| &mut l.live[0].clean, pcpu_read_locks) {
                     break 'got_mem (n, None);
                 }
             }
