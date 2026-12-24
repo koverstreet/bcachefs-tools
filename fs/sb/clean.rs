@@ -12,11 +12,10 @@ use crate::btree::bkey::{AnyKey, BkeyV, BkeyValidateContext, BkeyValidateFrom,
     ValidateFlags};
 use crate::btree::interior::btree_roots_to_journal_entries;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Btrees, FsUsageType, Jset, JsetEntry, JsetEntryClock, JsetEntryRef,
-    JsetEntryType, JsetEntryUsage, MetadataVersion, Sb, SbCompats, SbFeatures, SbFieldClean,
+use crate::format::{jset_entry_u64s, Btree, Btrees, FsUsageType, Jset, JsetEntry, JsetEntryClock, JsetEntryRef,
+    JsetEntryType, JsetEntryUsage, JsetEntryWriter, MetadataVersion, Sb, SbCompats, SbFeatures, SbFieldClean,
     SbFieldType};
 use crate::fs::{btree_id_is_alloc, Fs, SbLockGuard};
-use crate::journal::entries::{entry_u64s, EntryWriter};
 use crate::journal::sb::journal_pos_from_member_info_set;
 use crate::journal::validate::{journal_entry_to_text, journal_entry_validate};
 use crate::sb::io::{SbFieldOps, SbResize};
@@ -159,11 +158,11 @@ impl Fs {
 // ── Writing it, at a clean shutdown ──────────────────────────────────────────
 
 /// The u64s super_entries_add_common() writes.
-pub(crate) const COMMON_U64S: usize = entry_u64s::<JsetEntryUsage>() + 2 * entry_u64s::<JsetEntryClock>();
+pub(crate) const COMMON_U64S: usize = jset_entry_u64s::<JsetEntryUsage>() + 2 * jset_entry_u64s::<JsetEntryClock>();
 
 /// The entries every journal write carries, and the clean section: the key
 /// version, and both io clocks' times.
-pub(crate) fn super_entries_add_common(fs: &Fs, w: &mut EntryWriter<'_>) -> Result<(), VStructError> {
+pub(crate) fn super_entries_add_common(fs: &Fs, w: &mut JsetEntryWriter<'_>) -> Result<(), VStructError> {
     let mut u = JsetEntryUsage::default();
     u.v = Le64::new(fs.key_version.load(Relaxed) as u64);
     w.push(JsetEntry::new(FsUsageType::key_version.0 as u8, 0, u))?;

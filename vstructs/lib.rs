@@ -80,7 +80,13 @@
 //! its own methods. ListWriter writes entries front to back into a
 //! container's tail, or room for one. Editing a List in place - shrinking an
 //! entry, retaining some, removing one - moves the entries after it down,
-//! and what holds the List sets its length after. Offsets into a List are
+//! and what holds the List sets its length after. Compact is that edit as a
+//! walk, Vec::retain()'s: the List is the kept entries, then a hole, then
+//! the entries not yet walked, of a Validated List. Each entry is kept -
+//! moved down over the hole, its slack joining it - or dropped into the
+//! hole; finish() moves what wasn't walked down, and zeroes the hole, now
+//! at the end. The hole's bound, and an edited entry's fitting the room it
+//! had, are checks validation made, as the walk's steps are. Offsets into a List are
 //! bytes from its start; at_mut() and the like trust one to be an entry's,
 //! which is their callers' word.
 //!
@@ -217,6 +223,7 @@ pub mod typeinfo;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::convert::Infallible;
+use core::fmt::Debug;
 use core::ops::{Deref, Range};
 use crate::dst_room::{DstInit, DstRoom, DstRoomIn, NoRoom, ReserveIn, VecStorage};
 use core::alloc::AllocError;
@@ -810,17 +817,17 @@ pub trait State: 'static {
     /// An error of a check validate makes: none, of a value validate made.
     type Err<E>;
 
-    fn check_ok<T, E>(r: Result<T, E>) -> Result<T, Self::Err<E>>;
+    fn check_ok<T, E: Debug>(r: Result<T, E>) -> Result<T, Self::Err<E>>;
 
     #[inline(always)]
     #[track_caller]
-    fn check_some<T, E>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, Self::Err<E>> {
+    fn check_some<T, E: Debug>(o: Option<T>, err: impl FnOnce() -> E) -> Result<T, Self::Err<E>> {
         Self::check_ok(o.ok_or_else(err))
     }
 
     #[inline(always)]
     #[track_caller]
-    fn check<E>(ok: bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>> {
+    fn check<E: Debug>(ok: bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>> {
         Self::check_some(ok.then_some(()), err)
     }
 
@@ -828,20 +835,18 @@ pub trait State: 'static {
     /// value validate made, @ok is called only in debug builds, to assert -
     /// so what makes the check inlines, and isn't a call to nothing.
     #[track_caller]
-    fn check_with<E>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>>;
+    fn check_with<E: Debug>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), Self::Err<E>>;
 
     fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
 
     fn err<E>(e: Self::Err<E>) -> E;
 }
 
-/// A check made when a value was made - validate's, or a typed key's arm() -
-/// failed on it: unreachable, asserted in debug builds.
 #[inline(always)]
 #[track_caller]
-fn made_check_failed() -> ! {
+fn made_check_failed(e: &dyn Debug) -> ! {
     if cfg!(debug_assertions) {
-        panic!("a check made when the value was, failed on it");
+        panic!("{e:?}, in a value typed validated: validate() let it through, or what holds it broke it");
     }
     unsafe { core::hint::unreachable_unchecked() }
 }
@@ -852,7 +857,7 @@ fn made_check_failed() -> ! {
 pub fn checked<T>(o: Option<T>) -> T {
     match o {
         Some(v) => v,
-        None    => made_check_failed(),
+        None    => made_check_failed(&format_args!("None, of an Option<{}>", core::any::type_name::<T>())),
     }
 }
 
@@ -860,12 +865,12 @@ impl State for Unvalidated {
     type Of<F: Family> = F::InPlace<Unvalidated>;
     type Err<E> = E;
 
-    fn check_ok<T, E>(r: Result<T, E>) -> Result<T, E> {
+    fn check_ok<T, E: Debug>(r: Result<T, E>) -> Result<T, E> {
         r
     }
 
     #[inline(always)]
-    fn check_with<E>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), E> {
+    fn check_with<E: Debug>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), E> {
         Self::check(ok(), err)
     }
 
@@ -887,18 +892,18 @@ macro_rules! validated_state {
 
             #[inline(always)]
             #[track_caller]
-            fn check_ok<T, E>(r: Result<T, E>) -> Result<T, Infallible> {
+            fn check_ok<T, E: Debug>(r: Result<T, E>) -> Result<T, Infallible> {
                 match r {
                     Ok(v)  => Ok(v),
-                    Err(_) => made_check_failed(),
+                    Err(e) => made_check_failed(&e),
                 }
             }
 
             #[inline(always)]
             #[track_caller]
-            fn check_with<E>(ok: impl FnOnce() -> bool, _: impl FnOnce() -> E) -> Result<(), Infallible> {
+            fn check_with<E: Debug>(ok: impl FnOnce() -> bool, err: impl FnOnce() -> E) -> Result<(), Infallible> {
                 if cfg!(debug_assertions) && !ok() {
-                    made_check_failed();
+                    made_check_failed(&err());
                 }
                 Ok(())
             }
@@ -988,9 +993,12 @@ macro_rules! vstruct_family {
             }
 
             #[inline]
-            unsafe fn init(self, slot: *mut <$by_value as $crate::InState>::In<$crate::Validated>) {
-                unsafe { ::core::ptr::copy_nonoverlapping((&raw const self).cast::<u8>(), slot.cast::<u8>(),
-                                                          ::core::mem::size_of::<Self>()) }
+            unsafe fn init(self, slot: $crate::dst_room::Slot<<$by_value as $crate::InState>::In<$crate::Validated>>) {
+                let n = ::core::mem::size_of::<Self>();
+                unsafe {
+                    ::core::ptr::copy_nonoverlapping((&raw const self).cast::<u8>(), slot.start(), n);
+                    slot.zero_from(n);
+                }
             }
         }
     };
@@ -1899,17 +1907,77 @@ where
     where
         End: ListEnd<E>,
     {
-        let (mut src, mut dst) = (0, 0);
-        while let Some(e) = self.walk_from(src).next() {
-            let (len, kept) = (size_of_val(e), keep(e));
-            if kept {
-                plain_bytes_mut(&mut self.words).copy_within(src..src + len, dst);
-                dst += len;
-            }
-            src += len;
+        let mut c = self.compact();
+        while c.next(|e| (keep(e), ())).is_some() {}
+        c.finish()
+    }
+}
+
+impl<E: ?Sized, End> List<E, Validated, End> {
+    pub fn compact(&mut self) -> Compact<'_, E, End> {
+        Compact { tail: plain_bytes_mut(&mut self.words), hole: 0, kept: 0, ended: false, _entry: PhantomData }
+    }
+}
+
+pub struct Compact<'a, E: ?Sized, End> {
+    tail:   &'a mut [u8],
+    hole:   usize,
+    kept:   usize,
+    ended:  bool,
+    _entry: PhantomData<(&'a mut E, End)>,
+}
+
+impl<'a, E, End> Compact<'a, E, End>
+where
+    E: ?Sized + SelfSized + Unsized,
+    End: ListEnd<E>,
+{
+    pub fn next<R>(&mut self, f: impl FnOnce(&mut DstRoom<E>) -> (bool, R)) -> Option<R> {
+        if self.ended {
+            return None;
         }
-        plain_bytes_mut(&mut self.words)[dst..].fill(0);
-        dst
+        let tail = core::mem::take(&mut self.tail);
+        let (r, tail) = self.step(tail, f);
+        self.tail = tail;
+        r
+    }
+
+    #[inline(always)]
+    fn step<R>(&mut self, tail: &'a mut [u8], f: impl FnOnce(&mut DstRoom<E>) -> (bool, R))
+               -> (Option<R>, &'a mut [u8]) {
+        let (hole, have) = (self.hole, tail.len());
+        let Ok(rest) = Validated::check_some(tail.get_mut(hole..), || overrun::<E>(0..hole, have));
+        let len = rest.len();
+        if len == 0 || End::padding(rest) {
+            self.ended = true;
+            return (None, tail);
+        }
+        let Ok((e, after)) = Validated::step_mut(&SelfLen, rest);
+        if End::ends(e) {
+            self.ended = true;
+            return (None, tail);
+        }
+        let n = len - after.len();
+        let e = DstRoom::of_mut(e);
+        let (keep, r) = f(e);
+        let kept = if keep { size_of_val::<E>(e).next_multiple_of(<E as SelfSized>::ALIGN) } else { 0 };
+        let Ok(()) = Validated::check(kept <= n, || overrun::<E>(0..kept, n));
+        tail.copy_within(hole..hole + kept, 0);
+        (self.hole, self.kept) = (hole + n - kept, self.kept + kept);
+        (Some(r), &mut tail[kept..])
+    }
+
+    pub fn finish(self) -> usize {
+        let (hole, tail) = (self.hole, self.tail);
+        if self.ended {
+            tail.fill(0);
+            return self.kept;
+        }
+        let have = tail.len();
+        let Ok(rest) = Validated::check_some(have.checked_sub(hole), || overrun::<E>(0..hole, have));
+        tail.copy_within(hole.., 0);
+        tail[rest..].fill(0);
+        self.kept + rest
     }
 }
 
@@ -1964,7 +2032,7 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
             return Err(self.overrun(len));
         }
         let slot = self.take(len);
-        unsafe { init.init(E::from_raw_mut(slot.as_mut_ptr(), len)) };
+        unsafe { init.init(crate::dst_room::Slot::new(slot.as_mut_ptr(), len)) };
         SelfLen.assert_len(slot);
         Ok(())
     }
@@ -2002,8 +2070,8 @@ impl<E: ?Sized, B: Default> Default for ListBuf<E, B> {
     }
 }
 
-impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B> {
-    const UNIT: () = assert!(<E as SelfSized>::ALIGN == align_of::<Align8>(), "a ListBuf's entries, not whole words");
+impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
+    const UNIT: () = assert!(<E as SelfSized>::ALIGN == align_of::<u64>(), "a ListBuf's entries, not whole words");
 
     pub fn with_storage(mut buf: B) -> Self {
         buf.truncate(0);
@@ -2012,12 +2080,12 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
 
     fn words(&self) -> &[u64] {
         let () = Self::UNIT;
-        cast_plain_slice(unit_bytes(self.buf.elems())).expect("a ListBuf's units, whole words")
+        self.buf.elems()
     }
 
     fn words_mut(&mut self) -> &mut [u64] {
         let () = Self::UNIT;
-        cast_plain_slice_mut(unit_bytes_mut(self.buf.elems_mut())).expect("a ListBuf's units, whole words")
+        self.buf.elems_mut()
     }
 
     fn list_mut(&mut self) -> &mut List<E, Validated> {
@@ -2026,6 +2094,10 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
 
     pub fn capacity(&self) -> usize {
         self.buf.capacity()
+    }
+
+    pub fn u64s(&self) -> usize {
+        self.buf.elems().len()
     }
 
     pub fn reserve<A>(&mut self, u64s: usize, alloc: A) -> Result<(), AllocError>
@@ -2048,16 +2120,15 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
     }
 
     pub fn push_mut(&mut self, init: impl DstInit<E>) -> &mut E {
-        let size = init.size().unwrap_or_else(|e| panic!("a List entry: {e}"));
-        DstRoomIn::<E, _>::new_with(self.extend(size.div_ceil(size_of::<u64>())), init)
-            .unwrap_or_else(|e| panic!("a List entry: {e}"))
+        let init = init.measured().unwrap_or_else(|e| panic!("a List entry: {e}"));
+        DstRoomIn::<E, _>::new_with(self.extend(init.bytes().div_ceil(size_of::<u64>())), init)
+            .unwrap_or_else(|e| panic!("a List entry, in the room extend() made for it: {e}"))
             .into_mut()
     }
 
-    fn extend(&mut self, u64s: usize) -> &mut [Align8] {
-        let (at, cap) = (self.u64s(), self.capacity());
+    fn extend(&mut self, u64s: usize) -> &mut [u64] {
         self.buf.extend_zeroed(u64s)
-            .unwrap_or_else(|| panic!("a List entry of {u64s} u64s at {at}, past the {cap} reserve() made"))
+            .unwrap_or_else(|e| panic!("a List entry of {u64s} u64s, past the room reserve() made: {e}"))
     }
 
     pub fn append(&mut self, src: &mut Self) {
@@ -2091,14 +2162,19 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
     }
 
     fn remove_u64s(&mut self, at: usize, u64s: usize) {
-        let len = self.u64s();
-        self.words_mut().copy_within(at + u64s..len, at);
-        self.set_u64s(len - u64s);
+        self.buf.remove_range(at..at + u64s);
     }
 
-    pub fn retain(&mut self, keep: impl FnMut(&E) -> bool) {
-        let kept = self.list_mut().retain_front(keep);
-        self.set_u64s(kept / size_of::<u64>());
+    fn compact<R>(&mut self, f: impl FnOnce(&mut Compact<'_, E, Exact>) -> R) -> R {
+        let mut c = self.list_mut().compact();
+        let r = f(&mut c);
+        let bytes = c.finish();
+        self.set_u64s(bytes / size_of::<u64>());
+        r
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&E) -> bool) {
+        self.compact(|c| while c.next(|e| (keep(e), ())).is_some() {})
     }
 
     pub fn remove_at(&mut self, at: usize) -> bool {
@@ -2115,33 +2191,16 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
 
     pub fn try_for_each_shrink<Err>(&mut self, mut f: impl FnMut(&mut DstRoom<E>) -> Result<(), Err>)
                                     -> Result<(), Err> {
-        let (mut src, mut dst, end) = (0, 0, self.u64s());
-        let mut ret = Ok(());
-        while ret.is_ok() && src < end {
-            let (r, len, shrunk) = self.shrink_at(src, &mut f);
-            self.words_mut().copy_within(src..src + shrunk, dst);
-            (ret, src, dst) = (r, src + len, dst + shrunk);
-        }
-        self.words_mut().copy_within(src..end, dst);
-        self.set_u64s(dst + end - src);
-        ret
+        self.compact(|c| {
+            while let Some(r) = c.next(|e| (true, f(e))) {
+                r?;
+            }
+            Ok(())
+        })
     }
 
     pub fn shrink_front<R>(&mut self, f: impl FnOnce(&mut DstRoom<E>) -> R) -> R {
-        assert!(self.u64s() != 0, "the front entry of an empty ListBuf");
-        let (ret, len, shrunk) = self.shrink_at(0, f);
-        self.remove_u64s(shrunk, len - shrunk);
-        ret
-    }
-
-    fn shrink_at<R>(&mut self, at: usize, f: impl FnOnce(&mut DstRoom<E>) -> R) -> (R, usize, usize) {
-        let e = self.list_mut().walk_from_mut(at * size_of::<u64>()).next().expect("an entry where the last one ended");
-        let len = size_of_val(e) / size_of::<u64>();
-        let e = DstRoom::of_mut(e);
-        let ret = f(e);
-        let shrunk = size_of_val::<E>(e).div_ceil(size_of::<u64>());
-        assert!(shrunk <= len, "a List entry grown in place, {len} u64s to {shrunk}");
-        (ret, len, shrunk)
+        self.compact(|c| c.next(|e| (true, f(e))).unwrap_or_else(|| panic!("the front entry of an empty ListBuf")))
     }
 
     /// # Safety
@@ -2162,7 +2221,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> ListBuf<E, B
     }
 }
 
-impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = Align8>> Deref for ListBuf<E, B> {
+impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> Deref for ListBuf<E, B> {
     type Target = List<E, Validated>;
 
     fn deref(&self) -> &List<E, Validated> {

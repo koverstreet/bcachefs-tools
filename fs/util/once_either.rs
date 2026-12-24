@@ -8,7 +8,7 @@
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Relaxed, Release}};
-use crate::data_structures::dst_room::{DstInit, NoRoom};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Slot};
 use crate::util::alloc::{stateless, Alloc, Box, Global};
 use crate::util::rcu::rcu_dereference;
 use pin_init::Zeroable;
@@ -27,7 +27,7 @@ impl<T: ?Sized, L: DstInit<T>, R: DstInit<T>> DstInit<T> for Either<L, R> {
         }
     }
 
-    unsafe fn init(self, slot: *mut T) {
+    unsafe fn init(self, slot: Slot<T>) {
         match self {
             Either::Left(l)  => unsafe { l.init(slot) },
             Either::Right(r) => unsafe { r.init(slot) },

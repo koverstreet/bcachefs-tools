@@ -886,7 +886,7 @@ impl Fs {
         self.journal_entry_res_resize(&self.super_entries_journal_res,
             crate::journal::write::PREP_ENTRIES_U64S as u32);
         self.journal_entry_res_resize(&self.rewind_limit_res,
-            crate::journal::entries::entry_u64s::<JsetEntryRewindLimit>() as u32);
+            crate::format::jset_entry_u64s::<JsetEntryRewindLimit>() as u32);
 
         {
             let state = self.state_lock_write();

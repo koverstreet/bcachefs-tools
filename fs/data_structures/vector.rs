@@ -15,7 +15,7 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
-use crate::data_structures::dst_room::Storage;
+use crate::data_structures::dst_room::{NoRoom, Storage};
 use crate::util::alloc::{init_at, AllocError};
 use crate::util::vstructs::Unit;
 use pin_init::{Init, Zeroable};
@@ -45,6 +45,10 @@ pub unsafe trait Buf {
     fn as_ptr(&self) -> *const Self::Elem;
 
     fn as_mut_ptr(&mut self) -> *mut Self::Elem;
+
+    fn parts(&mut self) -> (*mut Self::Elem, usize, usize) {
+        (self.as_mut_ptr(), self.len(), self.capacity())
+    }
 
     fn reserve(&mut self, additional: usize) -> Result<(), Self::Error>;
 }
@@ -137,21 +141,23 @@ impl<B: Buf> Vector<B> {
         Ok(())
     }
 
-    /// @n more, zeroed, if there's room for them: None, never a reallocation,
+    /// @n more, zeroed, if there's room for them: NoRoom, never a reallocation,
     /// if there isn't.
-    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Option<&mut [B::Elem]>
+    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Result<&mut [B::Elem], NoRoom>
     where
         B::Elem: Zeroable,
     {
-        let len = self.len();
-        if n > self.remaining_capacity() {
-            return None;
+        let (p, len, cap) = self.0.parts();
+        invariant!(len <= cap);
+        if n > cap - len {
+            let elem = size_of::<B::Elem>();
+            return Err(NoRoom { need: len.saturating_add(n).saturating_mul(elem), have: cap * elem });
         }
         unsafe {
-            let p = self.as_mut_ptr().add(len);
+            let p = p.add(len);
             p.write_bytes(0, n);
             self.set_len(len + n);
-            Some(slice::from_raw_parts_mut(p, n))
+            Ok(slice::from_raw_parts_mut(p, n))
         }
     }
 

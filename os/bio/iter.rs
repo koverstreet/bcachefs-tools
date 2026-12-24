@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::{Bio, BioVec};
-use crate::data_structures::dst_room::{DstInit, NoRoom};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Slot};
 use crate::util::alloc::{Alloc, Box};
 use crate::util::volatile::VolatileSlice;
 use crate::c;
@@ -213,9 +213,13 @@ impl<V: Borrow<c::bio_vec>> DstInit<[u8]> for BioRange<'_, V> {
         Ok(self.len() as usize)
     }
 
-    unsafe fn init(self, slot: *mut [u8]) {
-        assert_eq!(self.len() as usize, slot.len(), "a bio range collected into a slot of another length");
-        unsafe { self.copy_to_raw(slot.cast()) }
+    unsafe fn init(self, slot: Slot<[u8]>) {
+        let n = self.len() as usize;
+        assert!(n <= slot.bytes(), "a bio range of {n} bytes, collected into a slot of {}", slot.bytes());
+        unsafe {
+            self.copy_to_raw(slot.start());
+            slot.zero_from(n);
+        }
     }
 }
 

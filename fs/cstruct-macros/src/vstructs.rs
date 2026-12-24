@@ -487,16 +487,14 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
                 Ok((#name::#at + self.#last_ident.size()?).next_multiple_of(<#name as #vs::SelfSized>::ALIGN))
             }
 
-            unsafe fn init(self, slot: *mut #name) {
-                let size = self.size().expect("a constructor's size, as its slot was made");
-                let len = self.#last_ident.size().expect("a last field's size, as its struct's was");
-                let b = slot.cast::<u8>();
+            unsafe fn init(self, slot: #vs::dst_room::Slot<#name>) {
+                let (b, last) = (slot.start(), slot.rest(#name::#at));
+                let slot = slot.ptr();
                 unsafe {
                     // the padding between its sized fields too
                     b.write_bytes(0, #name::#at);
                     #(#init_writes)*
-                    self.#last_ident.init(<#last_ty as #vs::Unsized>::from_raw_mut(b.add(#name::#at), len));
-                    b.add(#name::#at + len).write_bytes(0, size - #name::#at - len);
+                    self.#last_ident.init(last);
                 }
             }
         }

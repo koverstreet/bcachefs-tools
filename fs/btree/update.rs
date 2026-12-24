@@ -31,7 +31,7 @@ use crate::journal::journal::JournalFlag;
 use crate::os::kernel::unlikely;
 use crate::prt;
 use crate::snapshots::snapshot::{has_overwrites, is_ancestor, overwrites};
-use crate::util::vstructs::{Align8, DstHead, EntryWalk, List, ListBuf, Plain, SelfSized, Unsized, Unvalidated, Validated};
+use crate::util::vstructs::{DstHead, EntryWalk, List, ListBuf, Plain, SelfSized, Unsized, Unvalidated, Validated};
 use crate::util::{thin::ThinMut, Printbuf, ToText};
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
@@ -377,7 +377,7 @@ impl Fs {
 pub type CommitHook = Box<dyn Fn(&TransAttempt<'_>) -> Result<(), BchError>>;
 
 /// A sub-buffer's List: a List of its own, in the attempt's memory.
-pub type SubbufList<E> = ListBuf<E, Vec<Align8, TransAlloc<'static, 'static>>>;
+pub type SubbufList<E> = ListBuf<E, Vec<u64, TransAlloc<'static, 'static>>>;
 
 /// A transaction's sub-buffer - its journal entries, its accounting: none
 /// until something's added, and dropped as the transaction commits or begins

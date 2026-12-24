@@ -27,9 +27,9 @@ use crate::data_structures::list::ListLinks;
 use crate::data_structures::ref_cell::RefCell;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{jset_entry_btree_root, BTREE_MAX_DEPTH, Bpos, Btree, Btrees, Deleted, JSET_KEYS_U64s, JsetEntry,
-    Level,    REPLICAS_MAX};
+    JsetEntryWriter, Level, REPLICAS_MAX};
 use crate::fs::{Fs, FsFlag, StateLock};
-use crate::journal::{entries::EntryWriter, journal::JournalFlag, pins::Pin};
+use crate::journal::{journal::JournalFlag, pins::Pin};
 use crate::util::vstructs::VStructError;
 use crate::locking::six::SixLockType::SIX_LOCK_intent;
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Mutex, RwSem,
@@ -1026,7 +1026,7 @@ fn roots<'a>(fs: &'a Fs, root_lock: &'a RootsGuard<'_>, skip: Btrees)
         .filter_map(move |id| root_lock.get(id).filter(|r| r.alive != 0).map(|r| (id, r)))
 }
 
-fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut EntryWriter<'_>)
+fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut JsetEntryWriter<'_>)
     -> Result<(), VStructError>
 {
     for (id, r) in roots(fs, root_lock, skip) {
@@ -1036,7 +1036,7 @@ fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut EntryWr
 }
 
 /// Each live btree root as a btree_root journal entry, but those in @skip.
-pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut EntryWriter<'_>, skip: Btrees) -> Result<(), VStructError> {
+pub fn btree_roots_to_journal_entries(fs: &Fs, w: &mut JsetEntryWriter<'_>, skip: Btrees) -> Result<(), VStructError> {
     push_roots(fs, &fs.btree.cache.roots.lock(), skip, w)
 }
 

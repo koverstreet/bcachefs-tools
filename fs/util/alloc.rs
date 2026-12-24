@@ -20,7 +20,7 @@ use core::mem::MaybeUninit;
 use core::ops::CoerceUnsized;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, NoRoom, Storage};
+use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, NoRoom, Slot, Storage};
 use crate::os::kernel::PAGE_SIZE;
 use crate::util::maybe_rcu_alloc::{alloc_at, assert_head_in_place, ByAddr, RcuFreeing};
 use crate::util::rcu::{FreeAnytime, HasRcuHead};
@@ -576,7 +576,7 @@ impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Box<DstRoom<T>, A> {
             .map_err(|AllocError| alloc.exhausted(need.max(bytes)))?;
         let p = mem.cast::<u8>().as_ptr();
         let room = unsafe {
-            init.init(T::from_raw_mut(p, need));
+            init.init(Slot::new(p, need));
             DstRoom::from_raw_mut(p, mem.len())
         };
         Ok(Box { ptr: NonNull::from(room), given: mem.len(), alloc })

@@ -18,12 +18,12 @@ use crate::btree::{bkey::{AnyVal, BkeyI, BKEY_U64S},
 use crate::data_structures::{dst_room::Cursor, inline_vec::InlineVec};
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{AllocError, Global};
-use crate::util::vstructs::{Align8, ListBuf, SelfSized, Unsized};
+use crate::util::vstructs::{ListBuf, SelfSized, Unsized};
 use core::ops::{Deref, DerefMut};
 
 
 #[repr(transparent)]
-pub struct Keylist<const N: usize = 16>(ListBuf<BkeyI, InlineVec<Align8, N>>);
+pub struct Keylist<const N: usize = 16>(ListBuf<BkeyI, InlineVec<u64, N>>);
 
 pub type KeylistKey<'a> = TransBkey<'a, 'a, AnyVal, KeyInPlace<'a>>;
 
@@ -82,7 +82,7 @@ impl<const N: usize> Keylist<N> {
 }
 
 impl<const N: usize> Deref for Keylist<N> {
-    type Target = ListBuf<BkeyI, InlineVec<Align8, N>>;
+    type Target = ListBuf<BkeyI, InlineVec<u64, N>>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

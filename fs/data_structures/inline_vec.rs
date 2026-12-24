@@ -31,7 +31,7 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::data_structures::dst_room::{ReserveIn, Storage, VecStorage};
+use crate::data_structures::dst_room::{NoRoom, ReserveIn, Storage, VecStorage};
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
@@ -178,6 +178,15 @@ unsafe impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Buf for InlineBuf<T,
         }
     }
 
+    fn parts(&mut self) -> (*mut T, usize, usize) {
+        if self.spilled() {
+            let mut h = self.heap();
+            (h.as_mut_ptr(), h.len(), h.capacity())
+        } else {
+            (self.as_mut_ptr(), self.len(), N)
+        }
+    }
+
     /// Room for @additional more: if there isn't, its elements moved to the
     /// heap, at least twice the room: darray_make_room().
     fn reserve(&mut self, additional: usize) -> Result<(), AllocError> {
@@ -269,12 +278,16 @@ impl<E: Unit, const N: usize, L: LenUint, A: Alloc + Copy> VecStorage for Inline
         Vector::capacity(self)
     }
 
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+    fn extend_zeroed(&mut self, n: usize) -> Result<&mut [E], NoRoom> {
         self.extend_zeroed_within_capacity(n)
     }
 
     fn truncate(&mut self, len: usize) {
         Vector::truncate(self, len)
+    }
+
+    fn remove_range(&mut self, r: core::ops::Range<usize>) {
+        self.drain(r);
     }
 }
 

@@ -60,7 +60,7 @@
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, NoRoom, TransBkey}};
-use crate::data_structures::dst_room::{Cursor, DstInit};
+use crate::data_structures::dst_room::{Cursor, DstInit, Slot};
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val, BKEY_U64s_MAX};
 use crate::fs::Fs;
 use crate::typeinfo::{StructInfo, TypeInfo};
@@ -468,15 +468,11 @@ where
         BkeyI::<V>::fits((size_of::<Bkey>() + self.v.size()?).next_multiple_of(size_of::<u64>()))
     }
 
-    unsafe fn init(self, slot: *mut BkeyI<V>) {
-        let size = DstInit::<BkeyI<V>>::size(&self).expect("a key's size, as its slot was made");
-        let h = Bkey { u64s: (size / size_of::<u64>()) as u8, type_: V::Tag::TYPE.0 as u8, p: self.p.into(), ..Bkey::new() };
-        unsafe { (&raw mut (*slot).k).write(h) };
-
-        let (v, len) = (unsafe { &raw mut (*slot).v }.cast::<u8>(), self.v.size().expect("a value's size, as its key's"));
+    unsafe fn init(self, slot: Slot<BkeyI<V>>) {
+        let h = Bkey { u64s: (slot.bytes() / size_of::<u64>()) as u8, type_: V::Tag::TYPE.0 as u8, p: self.p.into(), ..Bkey::new() };
         unsafe {
-            self.v.init(V::from_raw_mut(v, len));
-            v.add(len).write_bytes(0, size - size_of::<Bkey>() - len);
+            (&raw mut (*slot.ptr()).k).write(h);
+            self.v.init(slot.rest(size_of::<Bkey>()));
         }
     }
 }
@@ -493,9 +489,8 @@ where
         DstInit::<BkeyI<V>>::size(self)
     }
 
-    unsafe fn init(self, slot: *mut AnyKey<S>) {
-        let size = DstInit::<BkeyI<V>>::size(&self).expect("a key's size, as its slot was made");
-        unsafe { DstInit::<BkeyI<V>>::init(self, <BkeyI<V>>::from_raw_mut(slot.cast(), size)) }
+    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
+        unsafe { DstInit::<BkeyI<V>>::init(self, slot.cast()) }
     }
 }
 
@@ -510,11 +505,12 @@ where
         Ok(self.k.bytes())
     }
 
-    unsafe fn init(self, slot: *mut AnyKey<S>) {
-        let v = BkeySC::from(self).val_bytes();
+    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
+        let (v, k) = (BkeySC::from(self).val_bytes(), slot.ptr());
         unsafe {
-            (&raw mut (*slot).k).write(*self.k);
-            core::ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*slot).v).cast::<u8>(), v.len());
+            (&raw mut (*k).k).write(*self.k);
+            core::ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*k).v).cast::<u8>(), v.len());
+            slot.zero_from(self.k.bytes());
         }
     }
 }
@@ -529,7 +525,7 @@ where
         Ok(self.k.bytes())
     }
 
-    unsafe fn init(self, slot: *mut AnyKey<S>) {
+    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
         unsafe { BkeySC::from(self).init(slot) }
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 pub mod buckets;
-pub mod entries;
 pub mod flush_wait;
 pub mod init;
 pub mod journal;

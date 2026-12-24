@@ -17,8 +17,8 @@ use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{dst_room::{CopyOf, DstInit, DstRoomIn, NoRoom, Storage}, plain_bytes, plain_bytes_mut, State,
-    Unsized, Unvalidated};
+use crate::util::vstructs::{dst_room::{CopyOf, DstInit, DstRoomIn, NoRoom, Slot, Storage}, plain_bytes, plain_bytes_mut, State,
+    Unvalidated};
 use crate::util::{Printbuf, ToText};
 
 /*
@@ -608,13 +608,14 @@ impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
         Ok(self.key.bytes() + size_of_val(self.val))
     }
 
-    unsafe fn init(self, slot: *mut BkeyP<Unvalidated>) {
-        let (key, size) = (self.key.bytes(), self.key.bytes() + size_of_val(self.val));
-        let p = slot.cast::<u8>();
+    unsafe fn init(self, slot: Slot<BkeyP<Unvalidated>>) {
+        let (key, val) = (self.key.bytes(), size_of_val(self.val));
+        let p = slot.start();
         unsafe {
-            CopyOf(&*self.key).init(BkeyP::<Unvalidated>::from_raw_mut(p, key));
-            core::ptr::copy_nonoverlapping(self.val.as_ptr().cast::<u8>(), p.add(key), size_of_val(self.val));
-            (*BkeyP::<Unvalidated>::from_raw_mut(p, size)).set_u64s(size / size_of::<u64>());
+            CopyOf(&*self.key).init(Slot::new(p, key));
+            core::ptr::copy_nonoverlapping(self.val.as_ptr().cast::<u8>(), p.add(key), val);
+            slot.zero_from(key + val);
+            (*slot.ptr()).set_u64s(slot.bytes() / size_of::<u64>());
         }
     }
 }

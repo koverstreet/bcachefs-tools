@@ -6,14 +6,14 @@
 use core::cmp::Ordering;
 use core::ptr::NonNull;
 use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, Implies, In, KeyState};
-use crate::data_structures::dst_room::{DstInit, NoRoom};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Slot};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
 use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain, cast_plain_slice, cast_plain_slice_mut, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
-    Plain, State, Unsized, Unvalidated, Validated};
+    Plain, State, Unvalidated, Validated};
 
 pub use crate::format::BkeyP;
 
@@ -292,8 +292,7 @@ impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated
         DstInit::<AnyKey<Unvalidated>>::size(self)
     }
 
-    unsafe fn init(self, slot: *mut BkeyP<Unvalidated>) {
-        let size = self.k.bytes();
-        unsafe { DstInit::<AnyKey<Unvalidated>>::init(self, AnyKey::<Unvalidated>::from_raw_mut(slot.cast(), size)) }
+    unsafe fn init(self, slot: Slot<BkeyP<Unvalidated>>) {
+        unsafe { DstInit::<AnyKey<Unvalidated>>::init(self, slot.cast()) }
     }
 }

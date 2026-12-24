@@ -25,12 +25,11 @@ use crate::data::write_replicas::{CloneSet, InFlight, IoRefs, Refs, ReplicaErrs}
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Btree, Btrees, DataType, Jset, JsetEntry, JsetEntryDatetime, JsetEntryRewindLimit,
-    JsetEntryType, MetadataVersion, REPLICAS_MAX};
+use crate::format::{jset_entry_u64s, Btree, Btrees, DataType, Jset, JsetEntry, JsetEntryDatetime,
+    JsetEntryRewindLimit, JsetEntryType, JsetEntryWriter, MetadataVersion, REPLICAS_MAX};
 use crate::fs::{Dev, Fs};
 use crate::init::dev::{DevFlag, DevsList, DevsMask};
 use crate::journal::buckets::JournalBucketStage::JOURNAL_BUCKET_cur;
-use crate::journal::entries::{entry_u64s, EntryWriter};
 use crate::journal::flush_wait::{buf_waiters, JOURNAL_BUF_FLUSH, JOURNAL_BUF_FLUSH_NO_WAIT,
     JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT};
 use crate::journal::journal::{Journal, JournalBuf, JournalCycleFlags, JournalFlag, JournalGuard,
@@ -306,9 +305,9 @@ impl JsetBuf {
 
     /// Entries appended to its jset - in the u64s past it - by @f: the u64s
     /// they took, added to the header.
-    pub(crate) fn append_entries(&mut self, f: impl FnOnce(&mut EntryWriter<'_>)) -> usize {
+    pub(crate) fn append_entries(&mut self, f: impl FnOnce(&mut JsetEntryWriter<'_>)) -> usize {
         let (_, tail) = self.jset_and_tail();
-        let mut ew = EntryWriter::new(cast_plain_slice_mut::<u64>(tail).expect("a journal buf, u64s past its jset"));
+        let mut ew = JsetEntryWriter::new(cast_plain_slice_mut::<u64>(tail).expect("a journal buf, u64s past its jset"));
         f(&mut ew);
         let u64s = ew.u64s();
 
@@ -1009,7 +1008,7 @@ fn write_preflush(w: &JournalBuf, devs: &DevsList, g: &Gather<PreflushErrs, wait
 /// roots - the datetime, and super_entries_add_common()'s: what
 /// super_entries_journal_res reserves.
 pub(crate) const PREP_ENTRIES_U64S: usize =
-    entry_u64s::<JsetEntryDatetime>() + COMMON_U64S;
+    jset_entry_u64s::<JsetEntryDatetime>() + COMMON_U64S;
 
 /// The entry compacted, and whether it's empty.
 fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) -> Result<bool, BchError> {

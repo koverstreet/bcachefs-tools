@@ -68,14 +68,14 @@
 //! be generous with field sizes in the common part of the key format (64 bit
 //! inode number, 64 bit offset, 96 bit version field, etc.) for negligible cost.
 
-use crate::util::vstructs::Align8;
 use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_format::ReplicasEntryV1};
 use crate::data::{compress::CompressionOptValue, extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstInit, DstRoomIn};
-use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, ArmOf, Entries,
-                            EntriesMut, Head, List, SelfLen, State, Unsized, Unvalidated, VStructError, Validated};
+use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, Align8, ArmOf, Entries,
+                            EntriesMut, Head, List, ListWriter, SelfLen, State, Unsized, Unvalidated, VStructError,
+                            Validated};
 use crate::btree::bkey::{AnyKey, BkeySC, ValidatedVal, BKEY_U64S};
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
@@ -1759,6 +1759,15 @@ pub const BCACHEFS_STATFS_MAGIC: u32 = 0xca451a4e;
 /* Journal */
 #[allow(non_upper_case_globals)]
 pub const JSET_KEYS_U64s: usize = size_of::<Head<JsetEntry>>() / size_of::<u64>();
+
+/// The u64s of an entry holding an @E, its header and @E.
+pub const fn jset_entry_u64s<E>() -> usize {
+    JSET_KEYS_U64s + size_of::<E>() / size_of::<u64>()
+}
+
+/// Journal entries written into a buffer - a jset's, the clean section's, a
+/// reservation's - each whole, a u64 multiple, after the last.
+pub type JsetEntryWriter<'a> = ListWriter<'a, JsetEntry<Validated>>;
 
 /* A journal entry is the type its type says: */
 tagged_union! {

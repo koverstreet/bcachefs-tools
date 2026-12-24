@@ -10,7 +10,7 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::{ReserveIn, VecStorage};
+use crate::data_structures::dst_room::{NoRoom, ReserveIn, VecStorage};
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{stateless, Alloc, AllocError, AllocFor, AllocTag, Box, Global};
 use crate::util::vstructs::Unit;
@@ -238,12 +238,16 @@ impl<E: Unit, A: Alloc, L: LenUint> VecStorage for Vec<E, A, L> {
         Vector::capacity(self)
     }
 
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [E]> {
+    fn extend_zeroed(&mut self, n: usize) -> Result<&mut [E], NoRoom> {
         self.extend_zeroed_within_capacity(n)
     }
 
     fn truncate(&mut self, len: usize) {
         Vector::truncate(self, len)
+    }
+
+    fn remove_range(&mut self, r: core::ops::Range<usize>) {
+        self.drain(r);
     }
 }
 

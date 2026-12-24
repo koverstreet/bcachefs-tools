@@ -128,11 +128,10 @@ use crate::btree::iter::TransAttempt;
 use crate::data_structures::{dst_room::DstInit, enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
-use crate::format::{DataType, Jset, JsetEntry, JsetEntryRewind, SbFeature};
+use crate::format::{jset_entry_btree_keys, DataType, Jset, JsetEntry, JsetEntryRewind, JsetEntryWriter, SbFeature};
 use crate::fs::{Fs, StateLock};
 use crate::init::recovery::NotRw;
 use crate::journal::buckets::drop_retired;
-use crate::journal::entries::{pad, EntryWriter};
 use crate::journal::flush_wait::{BufWait, ChainedFlushWait, FlushEntry, FlushWait, JOURNAL_BUF_FLUSH,
     JOURNAL_BUF_FLUSH_NO_WAIT, JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT, Waiters};
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
@@ -158,7 +157,7 @@ use crate::util::refcount::{AtomicRef, TryRefcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, RunqLease, Select, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{Align8, Head, ListBuf, Validated};
+use crate::util::vstructs::{Head, List, ListBuf, Validated};
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{at, field, new_lock, prt, warn_once};
 use cstruct_macros::{stable_enum, bitfield, placed, Init, Late, MaybeZeroable, Publish};
@@ -403,7 +402,7 @@ pub struct JournalLocked {
      * the journal has actually started - stash them here:
      */
     #[init(ListBuf::default())]
-    pub early_journal_entries: ListBuf<JsetEntry<Validated>, Vec<Align8>>,
+    pub early_journal_entries: ListBuf<JsetEntry<Validated>, Vec<u64>>,
 }
 
 /// Everything a reservation reads, in one cacheline, beside the counter
@@ -1046,7 +1045,7 @@ impl Journal {
 
     /// Entries written into @res, from where it's at, using all of it: what @f
     /// doesn't write is empty entries.
-    pub fn res_append_entries<R>(&self, res: &mut JournalRes, f: impl FnOnce(&mut EntryWriter<'_>) -> R) -> R {
+    pub fn res_append_entries<R>(&self, res: &mut JournalRes, f: impl FnOnce(&mut JsetEntryWriter<'_>) -> R) -> R {
         ebug_assert!(res.ref_, "entries into a journal reservation not held");
 
         /*
@@ -1060,9 +1059,9 @@ impl Journal {
         // is @res's alone while it's held
         let buf = unsafe { core::slice::from_raw_parts_mut(data.add(1).cast::<u64>().add(res.offset as usize),
                                                            res.u64s.into()) };
-        let mut w = EntryWriter::new(buf);
+        let mut w = JsetEntryWriter::new(buf);
         let ret = f(&mut w);
-        pad(&mut w);
+        while w.push(JsetEntry::new(0, 0, jset_entry_btree_keys::keys(List::empty()))).is_ok() {}
 
         res.offset += u32::from(res.u64s);
         res.u64s = 0;

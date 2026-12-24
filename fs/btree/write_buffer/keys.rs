@@ -7,7 +7,7 @@ use crate::btree::write_buffer::{BtreeWriteBufferedKey, BtreeWriteBufferedKeyIni
 use crate::format::Bkey;
 use crate::os::kernel::prefetch;
 use crate::util::alloc::{AllocError, AllocGfp, Flags, Global, Vec};
-use crate::util::vstructs::{Align8, EntryWalk, ListBuf, SelfSized};
+use crate::util::vstructs::{EntryWalk, ListBuf, SelfSized};
 use cstruct_macros::Publish;
 
 /// Its size in the write buffer: the key, and its journal seq.
@@ -39,7 +39,7 @@ impl KeysLiveMut {
 /// What changes its length or capacity takes the KeysLive its lock
 /// publishes them in, and sets it.
 #[derive(Default)]
-pub(super) struct WbKeys(ListBuf<BtreeWriteBufferedKey, Vec<Align8>>);
+pub(super) struct WbKeys(ListBuf<BtreeWriteBufferedKey, Vec<u64>>);
 
 impl WbKeys {
     /// Its length, in u64s.

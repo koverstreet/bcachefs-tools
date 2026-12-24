@@ -4,8 +4,11 @@
 //!
 //! A DST here - a key, a journal entry, a superblock section - is never built
 //! by writing bytes and fixing up its length afterwards. It's described by a
-//! constructor, DstInit: size() is how many bytes it needs, init() writes all
-//! of them into a slot that long. Constructors compose: collect() is a head
+//! constructor, DstInit: size() is how many bytes it needs, init() fills a
+//! Slot at least that long - what it makes, then zeroes. A Slot knows its
+//! length, so a part of a T, a key's value or a head's tail, is made into
+//! the rest of its slot and nothing asks a size twice. measured() asks once,
+//! for what sizes a room before filling it. Constructors compose: collect() is a head
 //! and a tail made by another constructor, its length set through SetLen;
 //! entries_by() is a List of entries, each checked against how the List's
 //! walk will measure it; CopyOf is a copy of an existing value; an iterator
@@ -117,9 +120,11 @@ impl<S: ?Sized + Storage> Storage for &mut S {
 pub trait VecStorage: Storage {
     fn capacity(&self) -> usize;
 
-    fn extend_zeroed(&mut self, n: usize) -> Option<&mut [Self::Elem]>;
+    fn extend_zeroed(&mut self, n: usize) -> Result<&mut [Self::Elem], NoRoom>;
 
     fn truncate(&mut self, len: usize);
+
+    fn remove_range(&mut self, r: core::ops::Range<usize>);
 }
 
 pub trait ReserveIn<B>: VecStorage {
@@ -254,12 +259,81 @@ impl core::fmt::Display for NoRoom {
     }
 }
 
+pub struct Slot<T: ?Sized> {
+    bytes: *mut [u8],
+    _t:    PhantomData<*mut T>,
+}
+
+impl<T: ?Sized> Slot<T> {
+    pub fn new(p: *mut u8, bytes: usize) -> Self {
+        Slot { bytes: core::ptr::slice_from_raw_parts_mut(p, bytes), _t: PhantomData }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn start(&self) -> *mut u8 {
+        self.bytes.cast()
+    }
+
+    pub fn rest<A: ?Sized>(&self, at: usize) -> Slot<A> {
+        Slot::new(self.start().wrapping_add(at), self.bytes().saturating_sub(at))
+    }
+
+    pub fn cast<A: ?Sized>(self) -> Slot<A> {
+        Slot { bytes: self.bytes, _t: PhantomData }
+    }
+
+    /// # Safety
+    /// As init()'s: its bytes are the caller's to write.
+    pub unsafe fn zero_from(&self, at: usize) {
+        if let Some(n) = self.bytes().checked_sub(at).filter(|&n| n != 0) {
+            unsafe { self.start().add(at).write_bytes(0, n) }
+        }
+    }
+}
+
+impl<T: ?Sized + Unsized> Slot<T> {
+    pub fn ptr(&self) -> *mut T {
+        T::from_raw_mut(self.start(), self.bytes())
+    }
+}
+
 pub trait DstInit<T: ?Sized> {
     fn size(&self) -> Result<usize, NoRoom>;
 
     /// # Safety
-    /// @slot is the place of a T size() bytes long - not yet one.
-    unsafe fn init(self, slot: *mut T);
+    /// @slot is at least size() bytes, not yet a T: init() writes all of them.
+    unsafe fn init(self, slot: Slot<T>);
+
+    fn measured(self) -> Result<Measured<Self>, NoRoom>
+    where
+        Self: Sized,
+    {
+        Ok(Measured { size: self.size()?, init: self })
+    }
+}
+
+pub struct Measured<I> {
+    init: I,
+    size: usize,
+}
+
+impl<I> Measured<I> {
+    pub fn bytes(&self) -> usize {
+        self.size
+    }
+}
+
+impl<T: ?Sized, I: DstInit<T>> DstInit<T> for Measured<I> {
+    fn size(&self) -> Result<usize, NoRoom> {
+        Ok(self.size)
+    }
+
+    unsafe fn init(self, slot: Slot<T>) {
+        unsafe { self.init.init(slot) }
+    }
 }
 
 pub struct CopyOf<'a, T: ?Sized>(pub &'a T);
@@ -269,8 +343,12 @@ impl<T: ?Sized> DstInit<T> for CopyOf<'_, T> {
         Ok(size_of_val(self.0))
     }
 
-    unsafe fn init(self, slot: *mut T) {
-        unsafe { core::ptr::copy_nonoverlapping((self.0 as *const T).cast::<u8>(), slot.cast::<u8>(), size_of_val(self.0)) }
+    unsafe fn init(self, slot: Slot<T>) {
+        let n = size_of_val(self.0);
+        unsafe {
+            core::ptr::copy_nonoverlapping((self.0 as *const T).cast::<u8>(), slot.start(), n);
+            slot.zero_from(n);
+        }
     }
 }
 
@@ -296,15 +374,11 @@ impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T
     }
 
     #[inline]
-    unsafe fn init(mut self, slot: *mut T) {
-        let size = self.size().expect("a collect's size, as its slot was made");
-        let len = self.tail.size().expect("a collect's tail, as its size was");
-        T::set_len(&mut self.head, size);
-        let b = slot.cast::<u8>();
+    unsafe fn init(mut self, slot: Slot<T>) {
+        T::set_len(&mut self.head, slot.bytes());
         unsafe {
-            core::ptr::copy_nonoverlapping((&raw const self.head).cast::<u8>(), b, T::TAIL.min(size_of::<T::Head>()));
-            self.tail.init(A::from_raw_mut(b.add(T::TAIL), len));
-            b.add(T::TAIL + len).write_bytes(0, size - T::TAIL - len);
+            core::ptr::copy_nonoverlapping((&raw const self.head).cast::<u8>(), slot.start(), T::TAIL.min(size_of::<T::Head>()));
+            self.tail.init(slot.rest(T::TAIL));
         }
     }
 }
@@ -320,15 +394,16 @@ impl<I: Iterator<Item: Plain> + Clone> DstInit<[I::Item]> for I {
     }
 
     #[inline]
-    unsafe fn init(self, slot: *mut [I::Item]) {
-        let (elems, len) = (slot.cast::<I::Item>(), slot.len());
+    unsafe fn init(self, slot: Slot<[I::Item]>) {
+        let (elems, len) = (slot.start().cast::<I::Item>(), slot.bytes() / size_of::<I::Item>());
         let mut n = 0;
         for e in self {
-            assert!(n < len, "a collect's elements, more than it said");
+            assert!(n < len, "a collect's elements, more than its slot's {len}");
             unsafe { elems.add(n).write_unaligned(e) };
             n += 1;
         }
-        assert!(n == len, "a collect's elements, fewer than it said");
+        let written = n * size_of::<I::Item>();
+        unsafe { slot.zero_from(written) };
     }
 }
 
@@ -356,13 +431,13 @@ where
     }
 
     #[inline]
-    unsafe fn init(self, slot: *mut List<E, Validated>) {
-        let (p, len) = (slot.cast::<u8>(), self.size().expect("a List's size, as its slot was made"));
+    unsafe fn init(self, slot: Slot<List<E, Validated>>) {
+        let (p, len) = (slot.start(), slot.bytes());
         let mut at = 0;
         for e in self.1 {
-            let n = e.size().expect("an entry's size, as its List's was");
-            assert!(at + n <= len, "a List's entries, longer than they said");
-            unsafe { e.init(E::from_raw_mut(p.add(at), n)) };
+            let n = e.size().unwrap_or_else(|e| panic!("a List entry, after its List's size(): {e}"));
+            assert!(n <= len - at, "a List's entries, longer than its slot's {len} bytes");
+            unsafe { e.init(Slot::new(p.add(at), n)) };
             self.0.assert_len(unsafe { core::slice::from_raw_parts(p.add(at), n) });
             at += n;
         }
@@ -478,7 +553,7 @@ where
     let size = init.size()?;
     let b = unsafe { c.room_bytes(old.max(size)) }?;
     b[size..].fill(0);
-    unsafe { init.init(T::from_raw_mut(b.as_mut_ptr(), size)) };
+    unsafe { init.init(Slot::new(b.as_mut_ptr(), size)) };
     Ok(())
 }
 
@@ -540,7 +615,7 @@ where
     pub fn splice(&mut self, n: usize, init: impl DstInit<E>) -> Result<(), C::Err> {
         let (span, need) = (self.span(n), init.size()?);
         self.rewrite(span, need, |m, b| {
-            unsafe { init.init(E::from_raw_mut(b.as_mut_ptr(), need)) };
+            unsafe { init.init(Slot::new(b.as_mut_ptr(), need)) };
             m.assert_len(b);
         })
     }
