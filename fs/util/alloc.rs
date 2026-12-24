@@ -133,6 +133,8 @@ pub(crate) use charges_itself_gfp;
 /// How a T a box holds - in a WithAlloc<T, A>, @a's memory, nothing else
 /// before it - is dropped and freed.
 pub trait Frees {
+    const AT_ONCE: bool;
+
     /// # Safety
     /// @p is a WithAlloc<T, A>'s T, in @a's memory, and nothing but RCU
     /// readers uses it after.
@@ -143,6 +145,8 @@ pub trait Frees {
 pub enum AsTypeSays {}
 
 impl Frees for AsTypeSays {
+    const AT_ONCE: bool = false;
+
     unsafe fn free<T, A: Alloc>(p: NonNull<T>, a: &A) {
         assert_head_in_place::<T>();
         unsafe { <T as RcuFreeing>::free::<_, ByAddr>(p, a) }
@@ -153,6 +157,8 @@ impl Frees for AsTypeSays {
 pub enum AtOnce {}
 
 impl Frees for AtOnce {
+    const AT_ONCE: bool = true;
+
     unsafe fn free<T, A: Alloc>(p: NonNull<T>, a: &A) {
         <T as RcuFreeing>::assert_drops_at_free();
         let (layout, off) = with_alloc_layout::<A>(Layout::new::<T>()).expect("a T's layout, with its allocator");

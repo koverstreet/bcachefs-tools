@@ -18,6 +18,13 @@
 //! a CompletionReturn. Started in a Scope (util::gather), what it returns is
 //! put to the scope once its future and home are dropped: so they may borrow
 //! what the scope's body lends, and the start is safe.
+//!
+//! A box's memory goes back as its allocator's Frees say: at once to a
+//! TaskPool - an RcuPool of PooledTasks, each a box of one H and F's, whose
+//! grace periods RcuPending batches - else by kvfree_rcu() or an RCU callback.
+//! A pooled box may be a task again before the last one's RCU readers are
+//! done, as util/task's protocol allows ("a task made where a finished one
+//! was").
 
 use core::alloc::Layout;
 use core::future::Future;
@@ -27,7 +34,8 @@ use core::ops::AsyncFnOnce;
 use core::pin::Pin;
 use core::ptr::NonNull;
 use crate::os::workqueue::Queue;
-use crate::util::alloc::{init_at, kvfree_rcu, Alloc, AllocError, AllocTag, Global};
+use crate::util::alloc::{init_at, kvfree_rcu, Alloc, AllocError, AllocTag, Frees, Global};
+use crate::util::rcu_pending::{RcuPool, RcuRealloc};
 use crate::util::errno::Errno;
 use crate::util::gather::{Fold, GatherRef, Scope, Width};
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, HasRcuHead, RcuHead, RcuOwned};
@@ -69,6 +77,29 @@ impl<H, F: Future, A: Alloc + Copy> WithTask<'_, H, F, A> {
     /// @home is a WithTask<H, F>'s.
     unsafe fn of_home(home: NonNull<H>) -> NonNull<Self> {
         unsafe { home.byte_sub(core::mem::offset_of!(Self, home)).cast() }
+    }
+}
+
+#[repr(transparent)]
+pub struct PooledTask<H: Send + 'static, F: Future + Send + 'static>(WithTask<'static, H, F, &'static TaskPool<H, F>>);
+
+pub type TaskPool<H, F> = RcuPool<PooledTask<H, F>>;
+
+// memory, which any thread may give back - its home, Send as every
+// Exclusive slot's is, dropped before
+unsafe impl<H: Send, F: Future + Send> Send for PooledTask<H, F> {}
+
+impl<H: Send + 'static, F: Future + Send + 'static> HasRcuHead for PooledTask<H, F> {
+    const HEAD: usize = <WithTask<'static, H, F, &'static TaskPool<H, F>> as HasRcuHead>::HEAD;
+    const WORK: bool = <WithTask<'static, H, F, &'static TaskPool<H, F>> as HasRcuHead>::WORK;
+}
+
+// dropped at its free: memory, claimed by taking it
+unsafe impl<H: Send + 'static, F: Future + Send + 'static> RcuRealloc for PooledTask<H, F> {
+    type Claim<'a> = () where Self: 'a;
+
+    fn try_claim(&self) -> Option<()> {
+        Some(())
     }
 }
 
@@ -412,11 +443,14 @@ unsafe fn free_slot<H, F: Future, A: Alloc + Copy>(home: NonNull<H>) {
             return GraceDomain::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::drop_free);
         }
         core::ptr::drop_in_place(home.as_ptr());
-        if A::KVFREE {
-            let layout = Layout::from_size_align_unchecked((*w.as_ptr()).given, align_of::<WithTask<'_, H, F, A>>());
-            return kvfree_rcu::<WithTask<'_, H, F, A>>(w.cast(), layout);
+        let layout = Layout::from_size_align_unchecked((*w.as_ptr()).given, align_of::<WithTask<'_, H, F, A>>());
+        if <A::Frees as Frees>::AT_ONCE {
+            (*w.as_ptr()).alloc.deallocate(w.cast(), layout)
+        } else if A::KVFREE {
+            kvfree_rcu::<WithTask<'_, H, F, A>>(w.cast(), layout)
+        } else {
+            GraceDomain::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::free)
         }
-        GraceDomain::RCU.call(SlotMem::<H, F, A>(w.cast()), SlotMem::free);
     }
 }
 
