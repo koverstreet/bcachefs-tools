@@ -355,7 +355,8 @@ fn scan_btree(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, s: &mut PerSnapshotIo
         if let Some(refs) = k.arm::<ReflinkP>()
             .filter(|p| start.inode != 0 && p.v().may_update_options())
             .map(|p| p.refd()) {
-            t.ignore_restarts(|trans| scan_indirect(trans, scan, &res, refs, s, &opts))?;
+            t.commit(Some(&res), NO_ENOSPC)?;
+            return t.close_continue(NO_ENOSPC, |trans| scan_indirect(trans, scan, &res, refs, s, &opts));
         }
         Ok(())
     })

@@ -15,7 +15,7 @@
 //!  - TransAttempt, and TransRef: what an iterator is made from - the
 //!    transaction, begun first, or an attempt.
 //!  - The attempt's operations: commits; work that runs loops of its own
-//!    inside the attempt (nested(), close(), ignore_restarts(),
+//!    inside the attempt (nested(), close(), close_continue(),
 //!    restarts_handled()); dropping the locks to block (drop_locks_do(),
 //!    allocate_dropping_locks()); transaction memory, and keys made in it;
 //!    btree node helpers.
@@ -385,28 +385,13 @@ impl<'t> TransAttempt<'t> {
         }
     }
 
-    /// Run @f - loops of its own - from inside this attempt, which @f's first
-    /// begin ends: after @f the attempt is spent, and the loop running it
-    /// begins anew (is_spent()).
-    ///
-    /// Checked: nothing queued before @f, and no relock or commit after.
-    /// Not checked: nothing borrowed from the attempt - a key, which points
-    /// into a node @f's attempts may have rewritten or freed - is used after.
-    pub fn ignore_restarts<T>(&self, f: impl FnOnce(&TransGuard<'t>) -> Result<T, BchError>)
-        -> Result<T, BchError>
-    {
-        assert!(!self.has_updates(), "ignore_restarts() with updates queued: @f's begin would drop them");
-        self.end();
-        f(&self.lend_owner())
-    }
-
     /// The transaction's owner, for work an ended attempt runs loops in: lent,
     /// not owned - the guard it came from puts it.
     fn lend_owner(&self) -> ManuallyDrop<TransGuard<'t>> {
         ManuallyDrop::new(unsafe { TransGuard::from_raw(self.trans.raw()) })
     }
 
-    /// Ended - by ignore_restarts(), close() or owner_and_restart(): the loop
+    /// Ended - by close(), close_continue() or owner_and_restart(): the loop
     /// running it must begin anew.
     pub fn is_spent(&self) -> bool {
         !self.trans.attempt_live()
@@ -545,6 +530,21 @@ impl<'t> TransAttempt<'t> {
             return e;
         }
         self.trans.restart(Errcode::transaction_restart_nested)
+    }
+
+    /// close(), for a walk's step that @f finishes: what it returns, @f's
+    /// result, is the step's - `return t.close_continue(..)` - and the walk
+    /// goes on to its next key in an attempt of its own, not this one again.
+    #[must_use]
+    pub fn close_continue<T, F>(&self, flags: impl Into<CommitOpts>, f: F) -> Result<T, BchError>
+    where
+        F: FnOnce(&TransGuard<'t>) -> Result<T, BchError>,
+    {
+        if self.has_updates() {
+            self.commit(None, flags)?;
+        }
+        self.end();
+        f(&self.lend_owner())
     }
 
     /// End this attempt for @f, work that runs loops of its own, lending it the

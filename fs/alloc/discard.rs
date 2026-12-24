@@ -724,13 +724,13 @@ fn do_discards(fs: &Fs) {
 
             // Reaped as we go: each holds its claim, and its io ref, till its
             // bucket's marked free
-            t.ignore_restarts(|trans| {
+            let flow = if ca.is_some() { LoopFlow::ContinueFrom(p) } else { LoopFlow::Continue };
+            t.close_continue(CommitFlags::empty(), |trans| {
                 if let Some(ca) = &ca {
                     ca.discard_slot_wait(trans, false);
                 }
                 w.reap(trans)
-            })?;
-            Ok(if ca.is_some() { LoopFlow::ContinueFrom(p) } else { LoopFlow::Continue })
+            }).map(|()| flow)
         });
 
         ret = w.finish(&trans).and(ret);
@@ -946,19 +946,20 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
     assert_eq!({ a.dirty_sectors }, 0, "a read lru entry for a bucket with dirty data");
 
     if a.cached_sectors == 0 {
-        let _ = fs.log().err_msg(t.ignore_restarts(|trans| {
+        let r = t.close_continue(CommitFlags::empty(), |trans| {
             check_one_bucket_backpointer_mismatch(trans, ca, bucket.offset, true, last_flushed.borrow())
-        }), message!("checking backpointers of bucket {}:{}", { bucket.inode }, { bucket.offset }));
+        });
+        let _ = fs.log().err_msg(r, message!("checking backpointers of bucket {}:{}", { bucket.inode }, { bucket.offset }));
         return Ok(());
     }
 
-    let orig = BkeyBuf::from_key(alloc_k);
-    t.ignore_restarts(|trans| invalidate_one_bucket_by_bps(trans, ca, bucket, a.generation, last_flushed))?;
-
-    let orig = BkeySC::from(&orig);
-    fs.event_inc_trace(events::bucket_invalidate, |out| prt!(out, "{}", orig.to_text(fs)));
-    *nr -= 1;
-    Ok(())
+    let (orig, generation) = (BkeyBuf::from_key(alloc_k), a.generation);
+    t.close_continue(CommitFlags::empty(), |trans| invalidate_one_bucket_by_bps(trans, ca, bucket, generation, last_flushed))
+        .map(|()| {
+            let orig = BkeySC::from(&orig);
+            fs.event_inc_trace(events::bucket_invalidate, |out| prt!(out, "{}", orig.to_text(fs)));
+            *nr -= 1;
+        })
 }
 
 /// A device's invalidate work: its read lru from the current time, wrapping

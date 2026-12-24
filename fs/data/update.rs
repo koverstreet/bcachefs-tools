@@ -843,8 +843,7 @@ impl DataUpdate {
 
         // a scrub of an unwritten extent returned in check()
         if unwritten && let Some(res) = side.res() {
-            t.ignore_restarts(|trans| Self::update_unwritten_extent(trans, index, op, res))?;
-            return fs.throw(Errcode::data_update_done_unwritten);
+            return Err(t.close(CommitFlags::empty(), |trans| Self::update_unwritten_extent(trans, index, op, res)));
         }
 
         t.unlock();

@@ -620,7 +620,7 @@ pub fn snapshot_tree_v2(fs: &Fs, subvol: u32, user: UserArg<IoctlSnapshotTreeQue
  *
  * A reflink_p's options are its file's, and with may_update_options set
  * they're propagated to the indirect extents it points at: a loop over the
- * reflink btree of its own, run with ignore_restarts() once the reflink_p's
+ * reflink btree of its own, run with close_continue() once the reflink_p's
  * key is done.
  */
 
@@ -669,7 +669,7 @@ pub fn reflink_p_set_may_update_opts(fs: &Fs, inum: SubvolInum) -> Result<(), Bc
                         |n| Ok(n.v_mut().set_may_update_options(true)))?;
         t.commit(Some(&res), CommitFlags::NO_ENOSPC)?;
 
-        t.ignore_restarts(|trans| propagate_to_reflink_v(fs, trans, &opts, range))
+        t.close_continue(CommitFlags::NO_ENOSPC, |trans| propagate_to_reflink_v(fs, trans, &opts, range))
     })
 }
 
@@ -692,7 +692,7 @@ pub fn reflink_p_propagate_opts(fs: &Fs, inum: SubvolInum) -> Result<(), BchErro
         }
 
         let (opts, range) = (get_io_opts(t, None, k)?, p.refd());
-        t.ignore_restarts(|trans| propagate_to_reflink_v(fs, trans, &opts, range))
+        t.close_continue(CommitFlags::NO_ENOSPC, |trans| propagate_to_reflink_v(fs, trans, &opts, range))
     })
 }
 

@@ -254,7 +254,7 @@ impl<'t> BtreeIter<'t> {
 
     /// walk(), the keys in one attempt, not one each: a restart begins
     /// another at the key that restarted, as does a key ended with
-    /// ignore_restarts(). @f may unlock: the next key relocks.
+    /// close_continue(). @f may unlock: the next key relocks.
     pub(crate) fn walk_in_trans<F, R>(&mut self, trans: &BtreeTrans<'t>, keys: Keys, mut f: F)
         -> Result<R::Break, BchError>
     where
@@ -271,7 +271,7 @@ impl<'t> BtreeIter<'t> {
     }
 
     /// walk_in_trans()'s keys in attempt @t: what the walk returns, or None
-    /// if a key ended the attempt with ignore_restarts().
+    /// if a key ended the attempt with close_continue().
     fn walk_attempt<F, R>(&mut self, t: &TransAttempt<'t>, paths: &mut Paths<'_>, keys: Keys, f: &mut F)
         -> Result<Option<R::Break>, BchError>
     where
@@ -411,7 +411,7 @@ impl<'t> BtreeIter<'t> {
                     Err(e) if e.matches(Errcode::fc_break)    => Ok(Some(Step::Break(()))),
                     Ok(Some(step)) => {
                         // a spent attempt's step has nothing queued: what
-                        // ignore_restarts() ran committed for itself
+                        // close_continue() ran committed for itself
                         if let Some((disk_res, flags)) = commit.filter(|_| !t.is_spent()) {
                             paths.lend(|| t.commit(disk_res, flags))?;
                         }
