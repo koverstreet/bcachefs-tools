@@ -936,7 +936,7 @@ impl DataUpdate {
             // XXX: a poisoned key that's outgrown the inline room moves to the
             // heap while the in-flight listing may be reading it, racily: a
             // torn read of the room can follow a half-written pointer
-            self.index.k.set(BkeySC::from(k)).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+            let Ok(()) = self.index.k.set(BkeySC::from(k));
         }
 
         // before the bitrot fixup below, which clears ret

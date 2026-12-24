@@ -297,6 +297,17 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         self.try_push(element).unwrap()
     }
 
+    /// Its elements, each by @f, in an ArrayVec of its capacity: as many as
+    /// it has, so they fit.
+    pub fn map<U, M: LenUint>(&self, mut f: impl FnMut(&T) -> U) -> ArrayVec<U, CAP, M> {
+        let mut out = ArrayVec::new();
+        for e in self.iter() {
+            invariant!(out.len() < CAP);
+            out.push(f(e));
+        }
+        out
+    }
+
     /// Insert `element` at position `index`.
     ///
     /// Shift up all elements after `index`.

@@ -262,7 +262,7 @@ pub(crate) fn check_topology_msg(t: &TransAttempt<'_>, b: Node<'_>, out: &mut Pr
             return Err(topology_err(fs, b, out));
         }
 
-        prev.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+        let Ok(()) = prev.set(k);
         iter.advance();
     }
 

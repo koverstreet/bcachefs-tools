@@ -26,13 +26,12 @@
 //! A value is an integer (decimal, 0x hex, or negative), or for an
 //! enum-coded field the codeword's name.
 
-use crate::util::vstructs::Align8;
 use core::fmt;
-use crate::btree::{bkey::{prelude::*, AnyKey, AnyVal, BkeyI, BkeyS, BkeySC},
-    iter::{NoRoom, TransBkey}};
-use crate::data::{keylist::key_set_val_u64s, ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs}};
+use crate::btree::{bkey::{prelude::*, AnyKey, AnyKeyWords, AnyVal, BkeyI, BkeyS, BkeySC},
+    iter::TransBkey};
+use crate::data::ptrs::{BkeyVPtrs, BkeyVPtrsEdit, Ptrs};
 use crate::data_structures::dst_room::{Cursor, DstRoomIn};
-use crate::format::{BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
+use crate::format::{Bkey, BkeyType, Bpos, Error, ErrorKeyReason, MetadataVersion};
 use crate::fs::Fs;
 use crate::posix::{dirent, inode::{self, InodeUnpacked}};
 use crate::snapshots::format::{SnapshotState, SubvolumeState};
@@ -51,7 +50,6 @@ pub enum SetError<'p> {
     Resolve(ResolveError<'p>),
     Access { field: &'p str, err: AccessError },
     BadValue { field: &'p str, val: &'p str, valid: Option<&'static [&'static str]> },
-    NoRoom(NoRoom),
     /// A dirent name that isn't one: empty, or past DIRENT_NAME_MAX.
     BadName { val: &'p str },
     Unsupported { type_: u8 },
@@ -71,7 +69,6 @@ impl fmt::Display for SetError<'_> {
                 }
                 write!(f, ")")
             }
-            SetError::NoRoom(e) => write!(f, "{e}"),
             SetError::BadName { val } =>
                 write!(f, "d_name: '{val}' isn't a valid dirent name"),
             SetError::Unsupported { type_ } =>
@@ -83,12 +80,6 @@ impl fmt::Display for SetError<'_> {
 impl<'p> From<ResolveError<'p>> for SetError<'p> {
     fn from(e: ResolveError<'p>) -> Self {
         SetError::Resolve(e)
-    }
-}
-
-impl From<NoRoom> for SetError<'_> {
-    fn from(e: NoRoom) -> Self {
-        SetError::NoRoom(e)
     }
 }
 
@@ -154,15 +145,10 @@ impl<C: KeyCursor> TransBkey<'_, '_, AnyVal, C> {
 
 /// A key to set() fields of: Unvalidated - what's written needn't validate,
 /// and may be meant not to - in room for any key's u64s.
-pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, [Align8; u8::MAX as usize]>;
+pub type SetKey = DstRoomIn<AnyKey<Unvalidated>, AnyKeyWords>;
 
 #[cstruct_macros::incoherent]
 impl SetKey {
-    /// A copy of @k.
-    pub fn of(k: BkeySC<'_>) -> Self {
-        Self::init(k).expect("a key, in a room for any key")
-    }
-
     /// A new key of type @ty at @pos, its value @val_bytes of zeroes, to the
     /// u64.
     pub fn new(ty: BkeyType, pos: Bpos, val_bytes: usize) -> Self {
@@ -183,7 +169,7 @@ impl SetKey {
             let u = inode::unpack(fs, k);
             self.set_inode(u, field, val)
         } else if self.k.type_ as u32 == BkeyType::dirent.0 {
-            dirent::set_field(self, fs, field, val)
+            dirent::set_field(self, field, val)
         } else {
             self.set_fixed(field, val)
         }
@@ -222,9 +208,9 @@ impl SetKey {
         let v = parse_val(type_, field, val)?;
 
         // grown to reach the field, if it doesn't
-        let need_val_u64s = (target.offset + target.len).div_ceil(8);
-        if self.k.val_bytes() < need_val_u64s * size_of::<u64>() {
-            key_set_val_u64s(self, need_val_u64s)?;
+        let need = (target.offset + target.len).next_multiple_of(size_of::<u64>());
+        if self.k.val_bytes() < need {
+            let Ok(()) = self.resize(size_of::<Bkey>() + need);
         }
 
         write(BkeyS::from(&mut **self).into_val_bytes_mut(), field, &target, v)
@@ -246,7 +232,7 @@ impl SetKey {
 
         let mut packed = inode::pack(&u);
         packed.k.p = self.k.p;
-        Cursor::set(self, &*packed).expect("a packed inode, in a room for any key");
+        let Ok(()) = Cursor::set(self, &*packed);
         Ok(())
     }
 }

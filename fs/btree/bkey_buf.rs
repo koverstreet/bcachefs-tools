@@ -36,11 +36,6 @@ impl DstRoomIn<BkeyI, InlineOrBoxed<Align8, ONSTACK_U64S, HEAP_U64S>> {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// A copy of @k.
-    pub fn from_key(k: BkeySC<'_>) -> Self {
-        Self::init(k).expect("a key, in a room for any key")
-    }
 }
 
 impl<'a> From<&'a BkeyBuf> for BkeySC<'a> {

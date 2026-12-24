@@ -13,14 +13,13 @@
 //! its constructor - push(). Its walks are the List's. A key edited where it
 //! is, KeylistKey, may shrink, and the keys after it move down.
 
-use crate::btree::{bkey::{AnyVal, BkeyI, BKEY_U64S},
+use crate::btree::{bkey::{AnyVal, BkeyI},
                    iter::{KeyInPlace, TransBkey}};
-use crate::data_structures::{dst_room::Cursor, inline_vec::InlineVec};
+use crate::data_structures::inline_vec::InlineVec;
 use crate::locking::MemallocFlags;
 use crate::util::alloc::{AllocError, Global};
-use crate::util::vstructs::{ListBuf, SelfSized, Unsized};
+use crate::util::vstructs::ListBuf;
 use core::ops::{Deref, DerefMut};
-
 
 #[repr(transparent)]
 pub struct Keylist<const N: usize = 16>(ListBuf<BkeyI, InlineVec<u64, N>>);
@@ -95,20 +94,11 @@ impl<const N: usize> DerefMut for Keylist<N> {
     }
 }
 
-pub(crate) fn key_set_val_u64s<V, C>(k: &mut C, val_u64s: usize) -> Result<(), C::Err>
-where
-    V: ?Sized,
-    BkeyI<V>: SelfSized + Unsized,
-    C: Cursor<BkeyI<V>>,
-{
-    k.resize((BKEY_U64S + val_u64s) * size_of::<u64>())
-}
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::btree::bkey::{pos, BkeyS, BkeyV};
+    use crate::btree::bkey::{pos, BkeyS, BkeyV, BKEY_U64S};
     use crate::data::extents_format::{AnyExtentEntry, Extent, ExtentPtr, InlineData};
     use crate::data::ptrs::{EntrySizes, HasPtrsMutEdit, PtrsMut};
     use crate::util::vstructs::{List, Validated};

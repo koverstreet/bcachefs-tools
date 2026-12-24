@@ -812,7 +812,7 @@ impl<'a, 't> BtreeAndJournalIter<'a, 't> {
             let Some(b) = paths[idx].locked_btree_node(level) else { break };
             let Some(k) = iter.peek(b) else { break };
 
-            tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+            let Ok(()) = tmp.set(k);
             let _ = self.trans.btree_node_prefetch(paths, None, tmp.as_ref(), iter.journal.at.btree, child);
         }
     }

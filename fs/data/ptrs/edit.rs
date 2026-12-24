@@ -7,7 +7,7 @@
 use super::*;
 use crate::btree::{bkey::{BkeyI, BkeyS, KeyCursor}, iter::TransBkey};
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
-use crate::data_structures::dst_room::{DstInit, NoRoom, Room};
+use crate::data_structures::dst_room::{DstInit, Room};
 use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, ExtentEntryType, ExtentCrc128, ExtentCrc64,
     ExtentFlags};
 
@@ -238,9 +238,14 @@ pub(crate) enum CrcEntry {
 impl CrcEntry {
     /// @crc as the smallest crc entry it packs into, of type @min or larger.
     pub(crate) fn pack(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> Self {
+        Self::pack_as(crc, crc_width(crc, min))
+    }
+
+    /// @crc as a crc entry of type @width, which it fits.
+    fn pack_as(crc: &ExtentCrcUnpacked, width: ExtentEntryType) -> Self {
         use crate::data::extents_format::ExtentEntryType as t;
 
-        match crc_width(crc, min) {
+        match width {
             t::crc32 => Self::Crc32(ExtentCrc32::pack_fitting(crc)),
             t::crc64 => Self::Crc64(ExtentCrc64::pack_fitting(crc)),
             _        => Self::Crc128(ExtentCrc128::pack_fitting(crc)),
@@ -273,18 +278,29 @@ fn crc_width(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ExtentEntryType {
     }
 }
 
-/// The crc entry @crc packs into, of type @min or larger, made where it goes:
-/// bch2_extent_crc_append().
 #[derive(Clone, Copy)]
-pub(crate) struct CrcPack<'a>(pub &'a ExtentCrcUnpacked, pub ExtentEntryType);
+pub(crate) struct CrcPack<'a> {
+    crc:   &'a ExtentCrcUnpacked,
+    width: ExtentEntryType,
+}
+
+impl<'a> CrcPack<'a> {
+    /// The crc entry @crc packs into, of type @min or larger, made where it
+    /// goes: bch2_extent_crc_append().
+    pub(crate) fn new(crc: &'a ExtentCrcUnpacked, min: ExtentEntryType) -> Self {
+        CrcPack { crc, width: crc_width(crc, min) }
+    }
+}
 
 unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for CrcPack<'_> {
-    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
-        DstInit::<AnyExtentEntry<S>>::size_at(&CrcEntry::pack(self.0, self.1).entry(), at)
+    #[inline]
+    fn size_at(&self, at: usize) -> usize {
+        let Some(bytes) = ExtentEntry::arm_bytes(self.width.0) else { crate::bug!() };
+        at + bytes
     }
 
     #[inline(never)]
     fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        DstInit::<AnyExtentEntry<S>>::init(CrcEntry::pack(self.0, self.1).entry(), room, at)
+        DstInit::<AnyExtentEntry<S>>::init(CrcEntry::pack_as(self.crc, self.width).entry(), room, at)
     }
 }

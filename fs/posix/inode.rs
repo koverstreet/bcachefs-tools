@@ -32,10 +32,9 @@
 
 #![allow(non_camel_case_types)]
 
-use crate::util::vstructs::Align8;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeyS,
-    BkeySC, In, POS_MIN, SPOS_MAX, BkeyOps};
+    BkeySC, In, KeyWords, POS_MIN, SPOS_MAX, BkeyOps};
 use crate::data_structures::dst_room::{collect, DstInit};
 use sum_refinements::sum_refinement;
 use crate::data_structures::dst_room::DstRoomIn;
@@ -440,9 +439,8 @@ impl InodeV3 {
 }
 
 /// @inode packed, as an inode_v3 key at snapshot 0 - the caller's to set.
-pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, [Align8; INODE_ROOM_U64S]> {
-    let out = DstRoomIn::<BkeyI, [Align8; INODE_ROOM_U64S]>::init(BkeyI::new(pos(0, inode.bi_inum), InodeV3::new(inode)))
-        .expect("a packed inode, in a room for its every field");
+pub fn pack(inode: &InodeUnpacked) -> DstRoomIn<BkeyI, KeyWords<INODE_ROOM_U64S>> {
+    let out = DstRoomIn::from_key(BkeyI::new(pos(0, inode.bi_inum), InodeV3::new(inode)));
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     {
@@ -1404,7 +1402,7 @@ fn delete_keys(trans: &TransGuard<'_>, inum: SubvolInum, btree: Btree)
                                                 |t, iter, k| {
         let mut delete = t.alloc_dst(BkeyI::new(iter.pos(), Deleted::default()))?;
         if iter.is_extents() {
-            delete.k.resize(k.k.size);
+            delete.k_mut().resize(k.k.size);
         }
         t.update(iter, delete, UpdateTriggerFlags::empty())
     })
@@ -1994,7 +1992,7 @@ mod tests {
 
     /// @u packed, to damage: an Unvalidated copy.
     fn damageable(u: &InodeUnpacked) -> SetKey {
-        SetKey::of(BkeySC::from(&*pack(u)))
+        SetKey::from_key(&*pack(u))
     }
 
     /// Its inode_v3's fixed fields.

@@ -211,7 +211,7 @@ impl FsBtreeInteriorUpdates {
 }
 
 fn node_key(b: LockedNode<'_, BtreeNode>) -> NodeKey {
-    NodeKey::init(b.key().as_sc()).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"))
+    NodeKey::from_key(b.key().as_sc())
 }
 
 /// A node the update frees: its pointer, which the commit deletes, and its

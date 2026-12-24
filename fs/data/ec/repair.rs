@@ -363,7 +363,7 @@ fn stripe_repair_narrow<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 /// Our own extent updates change its block counts.
 fn stripe_repair_reload(t: &TransAttempt<'_>, s: Bpos) -> Result<BkeyBuf, BchError> {
     let mut iter = BtreeIter::new(t, Btree::stripes, s, BtreeIterFlags::empty());
-    Ok(BkeyBuf::from_key(iter.peek_slot_typed::<Stripe>(t)?.into()))
+    Ok(BkeyBuf::from_key(iter.peek_slot_typed::<Stripe>(t)?))
 }
 
 /// Rebuild around the blocks that read clean, after taking every other

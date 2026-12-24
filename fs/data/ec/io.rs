@@ -382,6 +382,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
             let Some(s) = iter.peek_slot(t)?.expect("a slot always has a key").arm::<Stripe>() else {
                 return Ok(Some(None));
             };
+            let key = BkeyBuf::from_key(s.as_sc());
             let mut stale = StripeBlockMask::default();
             let rcu = read_lock();
             for (i, p) in s.v().block_ptrs().iter().enumerate() {
@@ -389,7 +390,7 @@ fn reconstruct_start(fs: &Fs, btree: Btree, data_pos: Bpos, iter: c::bvec_iter,
                     stale.set(i, true);
                 }
             }
-            Ok(Some(Some((BkeyBuf::from_key(s.into()), stale))))
+            Ok(Some(Some((key, stale))))
         })
     };
     let (key, stale) = match found {

@@ -25,6 +25,7 @@
 //! they're spilled; what's grown out of is freed as its elements say, a grace
 //! period on if they aren't FreeAnytime.
 
+use core::convert::Infallible;
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
 use core::slice;
@@ -293,6 +294,7 @@ pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
 
 impl<E: Unit, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
     type Elem = E;
+    type Err = Infallible;
 
     fn elems(&self) -> &[E] {
         match self {

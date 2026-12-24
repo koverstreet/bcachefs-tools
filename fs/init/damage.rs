@@ -33,7 +33,7 @@ use core::cmp::Ordering;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeyOps, BkeySC, In, POS_MIN, SPOS_MAX};
 use crate::data_structures::dst_room::{collect, DstInit};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::data::extents_format::BtreePtrV2;
 use crate::errcode::BchError;
 use crate::format::{BKEY_VAL_U64s_MAX, BkeyType, Bpos, Btree};
@@ -44,7 +44,7 @@ use crate::posix::inode;
 use crate::sb::errors::{merge, prt_error_nr, ErrorEntry, SbErrorEntryCpu, SbErrorId};
 use crate::sb::errors_format::SbFieldErrorEntryV2 as Entry;
 use crate::snapshots::subvolume::{self, SubvolInum};
-use crate::util::{alloc::Vec, thin::ThinMut, vstructs::{Unvalidated, Validated}, DateTime, Printbuf};
+use crate::util::{alloc::Vec, vstructs::{Unvalidated, Validated}, DateTime, Printbuf};
 use crate::{bkey_fsck_err_on, btree_trans, fsck_err_on, message, prt, ratelimit};
 
 // ── The key ──────────────────────────────────────────────────────────────
@@ -270,7 +270,7 @@ pub fn keys_merge<'a, 't>(
     pos: Bpos,
     a:   BkeySC<'_>,
     b:   BkeySC<'_>,
-) -> Result<ThinMut<'a, BkeyI>, BchError> {
+) -> Result<TransBkey<'a, 't, Damage<Validated>>, BchError> {
     let ea = &a.arm::<Damage>().expect("a damage key").v().entries;
     let eb = &b.arm::<Damage>().expect("a damage key").v().entries;
 
@@ -293,7 +293,7 @@ pub fn keys_merge<'a, 't>(
         })
     });
 
-    Ok(t.alloc_dst(BkeyI::new(pos, Damage::new(merged.take(MAX_ENTRIES))))?.into_any())
+    t.alloc_dst(BkeyI::new(pos, Damage::new(merged.take(MAX_ENTRIES))))
 }
 
 /* For C's: in the attempt C has in progress */

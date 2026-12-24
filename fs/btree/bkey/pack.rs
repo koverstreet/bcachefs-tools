@@ -4,7 +4,6 @@
 //! stream from its high word down, each its bits above the format's offset.
 //! A key is taken here as its words, from its header on.
 
-use crate::util::vstructs::Align8;
 use core::cmp::Ordering;
 use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CURRENT, FIELDS,
     NR_FIELDS};
@@ -17,8 +16,8 @@ use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, NoRoom, Room, Storage}, plain_bytes, plain_bytes_mut, State,
-    Unvalidated};
+use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, Room, Storage}, plain_bytes, plain_bytes_mut, Align8,
+    State, Unvalidated};
 use crate::util::{Printbuf, ToText};
 
 /*
@@ -604,8 +603,8 @@ pub struct Packed<'a> {
 }
 
 unsafe impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
-    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
-        Ok(at + self.key.bytes() + size_of_val(self.val))
+    fn size_at(&self, at: usize) -> usize {
+        at + self.key.bytes() + size_of_val(self.val)
     }
 
     fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {

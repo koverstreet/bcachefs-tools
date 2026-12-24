@@ -841,7 +841,7 @@ fn journal_replay_entry_early(fs: &Fs, entry: &JsetEntry) -> Result<(), BchError
 
             let r = roots.get_mut(id).expect("grown to it");
             r.level = entry.level;
-            r.key.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
+            let Ok(()) = r.key.set(k);
             r.alive = 1;
             roots.published().roots_error[id as usize].store(None);
 
@@ -899,7 +899,7 @@ fn read_btree_roots(fs: &Fs) -> Result<(), BchError> {
     for i in 0..fs.btree_id_nr_alive() {
         let Some((key, level)) = fs.btree.cache.roots.lock().get(i)
             .filter(|r| r.alive != 0)
-            .map(|r| (BkeyBuf::from_key((&*r.key).into()), r.level))
+            .map(|r| (BkeyBuf::from_key(&*r.key), r.level))
         else {
             continue;
         };

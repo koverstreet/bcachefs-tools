@@ -152,7 +152,7 @@ pub(super) struct Claim<'k> {
 /// stale. The bucket gc left `multiple` is check_extents_to_backpointers()'s
 /// to recompute, at its end.
 fn double_allocation_dropped(t: &TransAttempt<'_>, mut winner: Claim<'_>) -> Result<(), BchError> {
-    let winner_k = BkeyBuf::from_key(winner.k.into());
+    let winner_k = BkeyBuf::from_key(winner.k.as_sc());
 
     // the drop may pad the key back to its durability, charged to a reservation
     let res = DiskReservation::new(t.fs());
@@ -193,8 +193,8 @@ fn extents_to_reflink(t: &TransAttempt<'_>, [e1, e2]: [&Claim<'_>; 2], starts: [
     let mut v = ReflinkP::default();
     v.set_idx(r_v_idx);
     let mut rp = t.alloc_dst(BkeyI::new(p2.with_offset(starts[1] + u64::from(len)), v))?;
-    rp.k.size = len;
-    rp.k.bversion = e2.k.k.bversion;
+    rp.k_mut().size = len;
+    rp.k_mut().bversion = e2.k.k.bversion;
 
     t.update(&iter2, rp, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
 }
@@ -713,7 +713,7 @@ fn for_each_node_with_missing(fs: &Fs, trans: &TransGuard<'_>, pins: &BtreeCache
             return Ok(ControlFlow::Break(()));
         }
 
-        tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+        let Ok(()) = tmp.set(k);
         visit(t, iter, tmp.as_ref())?;
         Ok(ControlFlow::Continue(()))
     })?;

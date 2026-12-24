@@ -483,15 +483,15 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
         }
 
         unsafe impl<I: #vs::dst_room::DstInit<#last_ty>> #vs::dst_room::DstInit<#name> for #init_name<I> {
-            fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
-                #vs::dst_room::round_end::<#last_ty>(self.#last_ident.size_at(at + #name::#at)?, #name::#at,
+            fn size_at(&self, at: usize) -> usize {
+                #vs::dst_room::round_end::<#last_ty>(self.#last_ident.size_at(at + #name::#at), #name::#at,
                                                      <#name as #vs::SelfSized>::ALIGN)
             }
 
             fn init<R: #vs::dst_room::Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
                 room.reserve(at, #name::#at)?;
                 let made = #name::#at + self.#last_ident.init(room, at + #name::#at)?;
-                let end = #vs::dst_room::round_end::<#last_ty>(made, #name::#at, <#name as #vs::SelfSized>::ALIGN)?;
+                let end = #vs::dst_room::round_end::<#last_ty>(made, #name::#at, <#name as #vs::SelfSized>::ALIGN);
                 let mut slot = room.slot::<#name>(at, end)?;
                 unsafe {
                     let slot = slot.as_ptr(end);
@@ -1437,15 +1437,6 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
                 type Mut = #name;
                 const MIN_BYTES: usize = ::core::mem::size_of::<crate::btree::bkey::BkeyI<#name>>();
             }
-        },
-    };
-    // and a key holding one in place is as long as its header says
-    let bkey_impls = match bkey {
-        false => bkey_impls,
-        true => quote! {
-            #bkey_impls
-            crate::btree::bkey::key_self_sized!([] #name<#vs::Validated>);
-            crate::btree::bkey::key_self_sized!([] #name<#vs::Unvalidated>);
         },
     };
     // The struct as written, renamed X_whole: X<Whole>'s representation

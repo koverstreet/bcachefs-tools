@@ -64,8 +64,7 @@ fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bpos, &mut BtreePtrV2)) -> N
     f(&mut p, &mut v);
 
     let ptrs = src.arm::<PtrsMut>().expect("a btree node's key, with pointers");
-    NodeKey::init(BkeyI::new(p, BtreePtrV2::with_entries(&v, CopyOf(ptrs.list()))))
-        .expect("a node key's pointers, in a node key")
+    NodeKey::from_key(BkeyI::new(p, BtreePtrV2::with_entries(&v, CopyOf(ptrs.list()))))
 }
 
 /// The level of an interior node's children.
@@ -408,7 +407,7 @@ fn drop_node(trans: &BtreeTrans<'_>, btree: Btree, level: Level, k: &BkeyI) -> R
     })?;
 
     journal_overlay::delete(&mut fs.not_rw(), btree, u32::from(level), k.k.p.into())?;
-    fs.recovery.dropped.lock().push((btree, u32::from(level), BkeyBuf::from_key(k.into())))?;
+    fs.recovery.dropped.lock().push((btree, u32::from(level), BkeyBuf::from_key(k.as_sc())))?;
     Ok(())
 }
 
@@ -670,7 +669,7 @@ fn check_topology(fs: &Fs) -> Result<(), BchError> {
         let mut unreadable = fs.btree.cache.roots.error(i).and_then(|_| {
             fs.btree.cache.roots.lock().get(i)
                 .filter(|r| r.alive != 0)
-                .map(|r| (r.level, BkeyBuf::from_key((&*r.key).into())))
+                .map(|r| (r.level, BkeyBuf::from_key(&*r.key)))
         });
 
         loop {

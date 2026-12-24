@@ -155,7 +155,7 @@ fn check_subvol_path(t: &TransAttempt<'_>, k: BkeySC<'_>) -> Result<(), BchError
         parent_iter.set_pos(pos(0, parent as u64));
         match parent_iter.peek_slot(t)? {
             Some(pk) if pk.is::<Subvolume>() => {
-                cur.set(pk).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+                let Ok(()) = cur.set(pk);
             }
             _ => {
                 if inode_fsck_err!(t, inode_pos, subvol_unreachable,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A dirent's value: its layout, which C shares, reading it, and for kvdb,
-//! writing its fields.
+//! A dirent's value: its layout, which C shares, making it, reading it, and
+//! for kvdb, writing its fields.
 //!
 //! The value is two tagged unions. The target is an inode number, or for
 //! d_type DT_SUBVOL a (child, parent) subvolume pair. The name block is the
@@ -17,12 +17,14 @@
 //! which reads a valid dirent with nothing to check.
 
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BkeyI, BkeySC, KeyState, ValidateFlags, BkeyValidateFrom};
+use crate::btree::bkey::{BkeyI, BkeySC, In, KeyState, ValidateFlags, BkeyValidateFrom};
 use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, Unvalidated, Validated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError, SetKey};
+use crate::data_structures::dst_room::{collect, Cursor, DstInit};
 use crate::format::Val;
-use crate::errcode::BchError;
+use crate::errcode::{BchError, Errcode};
+use crate::util::once_either::Either;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::typeinfo::AccessError;
@@ -208,6 +210,44 @@ impl Dirent<Validated> {
     pub fn set_parent_subvol(&mut self, subvol: u32) {
         assert_eq!(self.d_type(), DType::subvol);
         self.target.subvol.d_parent_subvol = subvol.into();
+    }
+}
+
+impl Dirent {
+    /// A dirent's value: pointing at @target, listed as its type, named
+    /// @name. ENAMETOOLONG if the name is.
+    pub fn new(target: DirentTarget, name: DirentName<'_>)
+        -> Result<impl DstInit<In<Self, Validated>> + '_, BchError>
+    {
+        let (name, cf) = match name {
+            DirentName::Plain(name)             => (name.as_bytes(), None),
+            DirentName::Casefolded { name, cf } => (name.as_bytes(), Some(cf.as_bytes())),
+        };
+        if name.len() > DIRENT_NAME_MAX as usize {
+            return Err(Errcode::ENAMETOOLONG_dirent_name.into());
+        }
+
+        let (target, d_type) = target.raw();
+        let mut bits = DirentBits::new();
+        bits.set_d_type(d_type);
+        bits.set_d_casefold(cf.is_some().into());
+
+        let head = DirentWhole { v: Val { __nothing: [] }, target, bits, name_block: [] };
+        Ok(match cf {
+            None => Either::Left(collect::<In<Self, Validated>, DirentPlain<Validated>, _>(
+                head, collect(DirentPlainWhole { d_name: [] }, name.iter().copied()))),
+            Some(cf) => {
+                let lens = DirentCfWhole {
+                    d_pad:              0,
+                    __d_name_len_align: 0,
+                    d_name_len:         (name.len() as u16).into(),
+                    d_cf_name_len:      (cf.len() as u16).into(),
+                    d_names:            [],
+                };
+                Either::Right(collect::<In<Self, Validated>, DirentCf<Validated>, _>(
+                    head, collect(lens, name.iter().chain(cf).copied())))
+            }
+        })
     }
 }
 
@@ -421,7 +461,7 @@ pub fn validate(v: &BkeyValidate<'_, '_, Dirent<Unvalidated>>) -> Result<(), Bch
 /// so a test can make them disagree. d_name rewrites the name, not casefolded,
 /// and leaves the key where it is - at the old name's offset, which is the
 /// point: a key at the wrong offset, or a duplicate of another name.
-pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
+pub fn set_field<'p>(k: &mut SetKey, field: &'p str, val: &'p str)
     -> Result<(), SetError<'p>>
 {
     let overflow = |bytes, val| SetError::Access {
@@ -430,7 +470,7 @@ pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
     };
 
     if field == "d_name" {
-        return set_name(k, fs, val);
+        return set_name(k, val);
     }
 
     if !matches!(field, "d_type" | "d_inum" | "d_child_subvol" | "d_parent_subvol") {
@@ -466,16 +506,15 @@ pub fn set_field<'p>(k: &mut SetKey, fs: &Fs, field: &'p str, val: &'p str)
     Ok(())
 }
 
-fn set_name<'p>(k: &mut SetKey, _fs: &Fs, val: &'p str) -> Result<(), SetError<'p>> {
+fn set_name<'p>(k: &mut SetKey, val: &'p str) -> Result<(), SetError<'p>> {
     if val.is_empty() {
         return Err(SetError::BadName { val });
     }
 
-    // the same dirent but for its name - not casefolded - and its header
     let d = (&**k).arm::<Dirent>().expect("a dirent");
     let (h, target) = (d.k, d.v().target());
     let v = Dirent::new(target, DirentName::Plain(OsStr::from_bytes(val.as_bytes())))
         .map_err(|_| SetError::BadName { val })?;
-    crate::data_structures::dst_room::Cursor::set(k, BkeyI::with_header(h, v)).expect("a dirent, in a room for any key");
+    let Ok(()) = Cursor::set(k, BkeyI::with_header(h, v));
     Ok(())
 }

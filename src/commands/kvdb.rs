@@ -696,7 +696,7 @@ fn cmd_update(
             return Err(user_err(err, anyhow!("no key at {pos}")));
         };
 
-        let mut new = SetKey::of(k);
+        let mut new = SetKey::from_key(k);
         set_fields(fs, &mut new, assigns, raw, err)?;
         let new = t.bkey_copy(unsafe { new.assume_validated() })?;
 
@@ -743,7 +743,7 @@ fn cmd_copy(fs: &Fs, btree: Btree, pos: Bpos, new_pos: Bpos, level: u32, assigns
                 return Err(user_err(err, anyhow!("no key at level {level}, {pos}")));
             };
 
-            let mut new = SetKey::of(k);
+            let mut new = SetKey::from_key(k);
             new.k.p = new_pos.into();
             set_fields(fs, &mut new, assigns, true, err)?;
             return unsafe { t.btree_node_inject_key(btree, level, t.bkey_copy(new.assume_validated())?) };

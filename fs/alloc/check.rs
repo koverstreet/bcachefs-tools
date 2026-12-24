@@ -284,7 +284,7 @@ fn check_alloc_hole_freespace<'t>(
         let size = (end.offset - p.offset).min(u32::MAX.into());
 
         let mut u = t.alloc_dst(BkeyI::new(pos(p.inode, p.offset + size), Set::default()))?;
-        u.k.size = size as u32;
+        u.k_mut().size = size as u32;
         t.update(freespace_iter, u, UpdateTriggerFlags::empty())?;
     }
     Ok(())
@@ -722,7 +722,7 @@ fn dev_freespace_init_iter<'t>(t: &TransAttempt<'t>, ca: &Dev, iter: &mut BtreeI
         }
         KeyOrHole::Hole { start, end } => {
             let mut freespace = t.alloc_dst(BkeyI::new(end, Set::default()))?;
-            freespace.k.size = (end.offset - start.offset) as u32;
+            freespace.k_mut().size = (end.offset - start.offset) as u32;
 
             t.insert(Btree::freespace, freespace, UpdateTriggerFlags::empty())?;
             t.commit(None, CommitFlags::NO_ENOSPC)?;

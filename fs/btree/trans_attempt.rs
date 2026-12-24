@@ -69,12 +69,10 @@ use crate::btree::node::BtreeWriteType;
 use crate::btree::path::Paths;
 use crate::btree::trans::{BTREE_TRANS_MEM_MAX, BtreeTrans, TransAlloc, TransBox, TransGuard};
 use crate::os::time::{Coarse, Deadline};
-use crate::btree::update::UpdateKey;
-use crate::util::thin::ThinMut;
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
-use crate::data::{keylist::key_set_val_u64s, write::WriteFlags};
+use crate::data::write::WriteFlags;
 use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, EntryCursor};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
@@ -83,7 +81,7 @@ use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::util::alloc::{flags, Box};
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{ArmRef, List, SelfSized, State, Unsized, Validated};
+use crate::util::vstructs::{ArmRef, List, State, Unsized, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 
@@ -337,7 +335,21 @@ pub struct TransBkey<'a, 't, V: ?Sized = AnyVal, C = Box<DstRoom<BkeyI>, TransAl
 
 pub type KeyInPlace<'a> = &'a mut DstRoom<BkeyI>;
 
-pub use crate::data_structures::dst_room::NoRoom;
+pub trait Leak<'a>: KeyCursor {
+    fn leak(self) -> KeyInPlace<'a>;
+}
+
+impl<'a> Leak<'a> for KeyInPlace<'a> {
+    fn leak(self) -> KeyInPlace<'a> {
+        self
+    }
+}
+
+impl<'a, 't> Leak<'a> for Box<DstRoom<BkeyI>, TransAlloc<'a, 't>> {
+    fn leak(self) -> KeyInPlace<'a> {
+        Box::leak(self)
+    }
+}
 
 impl<'t> TransAttempt<'t> {
     pub fn raw(&self) -> *mut BtreeTrans<'_> {
@@ -770,14 +782,12 @@ impl<'t> TransAttempt<'t> {
         Ok(unsafe { dst.cast() })
     }
 
-    pub fn alloc_dst<V, I>(&self, init: KeyInit<V, I>) -> Result<ThinMut<'_, BkeyI<V>>, BchError>
+    pub fn alloc_dst<V, I>(&self, init: KeyInit<V, I>) -> Result<TransBkey<'_, 't, V>, BchError>
     where
         V: ?Sized + ValTag + Unsized,
         I: DstInit<V>,
-        BkeyI<V>: SelfSized + Unsized,
     {
-        let room = TransBox::<DstRoom<BkeyI<V>>>::new_in(init, self.allocator())?;
-        Ok(ThinMut::from(&mut **TransBox::leak(room)))
+        Ok(unsafe { TransBkey::new_in(init, self.allocator())?.cast() })
     }
 
     pub fn bkey_reassemble_room<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>,
@@ -958,9 +968,16 @@ impl<'a, 't> TransBkey<'a, 't> {
     }
 }
 
-impl<'a, 't, V: ?Sized> TransBkey<'a, 't, V> {
+impl<'a, 't, V: ?Sized, C: Leak<'a>> TransBkey<'a, 't, V, C> {
     pub(crate) fn leak(self) -> TransBkey<'a, 't, V, KeyInPlace<'a>> {
-        TransBkey { cursor: Box::leak(self.cursor), t: PhantomData, v: PhantomData }
+        TransBkey { cursor: self.cursor.leak(), t: PhantomData, v: PhantomData }
+    }
+
+    pub(crate) fn into_update(self) -> TransBkey<'a, 't, AnyVal, KeyInPlace<'a>>
+    where
+        V: ValidatedVal,
+    {
+        TransBkey { cursor: self.cursor.leak(), t: PhantomData, v: PhantomData }
     }
 }
 
@@ -1030,7 +1047,7 @@ impl<'a, 't, V: ?Sized, C: KeyCursor> TransBkey<'a, 't, V, C> {
 impl<'a, 't, F: 'static, S: State, C: KeyCursor> TransBkey<'a, 't, FamilyVal<F, S>, C> {
     /// Its value made @val_u64s long, within its buffer: as its room's.
     pub fn set_val_u64s(&mut self, val_u64s: usize) -> Result<(), C::Err> {
-        key_set_val_u64s(&mut self.cursor, val_u64s)
+        self.cursor.resize((BKEY_U64s + val_u64s) * size_of::<u64>())
     }
 }
 
@@ -1062,10 +1079,6 @@ impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
     pub(crate) fn from_cursor(cursor: C) -> Self {
         TransBkey { cursor, t: PhantomData, v: PhantomData }
     }
-
-    pub fn cursor_mut(&mut self) -> &mut C {
-        &mut self.cursor
-    }
 }
 
 impl<'a, 't, C: KeyCursor> TransBkey<'a, 't, AnyVal, C> {
@@ -1095,36 +1108,19 @@ impl<'a, 't> TransBkey<'a, 't, AnyVal, KeyInPlace<'a>> {
     }
 }
 
-impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for UpdateKey<'a> {
-    fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
-        let buf_u64s = k.buf_u64s();
-        let room = k.cursor;
-        UpdateKey { k: ThinMut::from(&mut **room), buf_u64s }
-    }
-}
-
-impl<'a, V: ?Sized + ValidatedVal> From<TransBkey<'a, '_, V>> for UpdateKey<'a> {
-    fn from(k: TransBkey<'a, '_, V>) -> Self {
-        UpdateKey::from(k.leak())
-    }
-}
-
 // A key in transaction memory, as a form of key like the others: types.rs'
 // key_form!, and its value in place, in its room's memory.
 
-impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for TransBkey<'a, '_, V> {
+impl<'a, V, W, C> Payload<'a, W> for TransBkey<'a, '_, V, C>
+where
+    V: ?Sized + BkeyVal,
+    W: ?Sized + BkeyVal + ArmRef,
+    C: Leak<'a>,
+{
     type Ref = &'a mut W;
 
     unsafe fn into_payload(self) -> &'a mut W {
-        unsafe { self.leak().into_payload() }
-    }
-}
-
-impl<'a, V: ?Sized + BkeyVal, W: ?Sized + BkeyVal + ArmRef> Payload<'a, W> for TransBkey<'a, '_, V, KeyInPlace<'a>> {
-    type Ref = &'a mut W;
-
-    unsafe fn into_payload(self) -> &'a mut W {
-        let room = self.cursor;
+        let room = self.cursor.leak();
         unsafe { Retype::<W>::retype(BkeyS::from(&mut **room)) }.into_v_mut()
     }
 }
@@ -1143,16 +1139,9 @@ impl<V: ?Sized + BkeyVal + 'static, C: KeyCursor> BkeyVMut for TransBkey<'_, '_,
 
 /// The key, done with editing, to read for as long as the attempt's memory is
 /// there.
-impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V>> for BkeySC<'a, V> {
-    fn from(k: TransBkey<'a, '_, V>) -> Self {
-        BkeySC::from(k.leak())
-    }
-}
-
-impl<'a, V: ?Sized + BkeyVal> From<TransBkey<'a, '_, V, KeyInPlace<'a>>> for BkeySC<'a, V> {
-    fn from(k: TransBkey<'a, '_, V, KeyInPlace<'a>>) -> Self {
-        let room = k.cursor;
-        let key: &'a BkeyI = room;
+impl<'a, V: ?Sized + BkeyVal, C: Leak<'a>> From<TransBkey<'a, '_, V, C>> for BkeySC<'a, V> {
+    fn from(k: TransBkey<'a, '_, V, C>) -> Self {
+        let key: &'a BkeyI = k.cursor.leak();
         unsafe { Retype::<V>::retype(BkeySC::from(key)) }
     }
 }

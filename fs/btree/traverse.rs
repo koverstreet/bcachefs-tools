@@ -194,7 +194,7 @@ fn down_key_mem_ptr_reload(dst: &mut NodeKey, k: BkeySC<'_>) {
 }
 
 fn set_down_key(dst: &mut NodeKey, k: BkeySC<'_>) {
-    dst.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
+    let Ok(()) = dst.set(k);
     down_key_mem_ptr_reload(dst, k);
 }
 
@@ -311,7 +311,7 @@ impl BtreeTrans<'_> {
                 let Some(k) = node_iter.peek(&keys) else { break };
 
                 let mut u = Bkey::new();
-                tmp.set(keys.disassemble(k, &mut u)).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+                let Ok(()) = tmp.set(keys.disassemble(k, &mut u));
             }
             self.node_prefetch(paths, idx, &tmp, level)?;
         }
@@ -343,7 +343,7 @@ impl BtreeTrans<'_> {
             let b = paths[idx].locked_btree_node(level).expect("a node prefetched from, relocked");
             let Some(k) = jiter.peek(b) else { break };
 
-            tmp.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+            let Ok(()) = tmp.set(k);
             ret = self.node_prefetch(paths, idx, &tmp, level);
             if ret.is_err() {
                 break;

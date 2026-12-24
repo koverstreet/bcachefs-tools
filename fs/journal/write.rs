@@ -4,7 +4,6 @@
 //! checksummed and submitted - a preflush first, if its flush goes
 //! separately - and, once written, completed in seq order.
 
-use crate::util::vstructs::Align8;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
@@ -13,7 +12,7 @@ use crate::alloc::{disk_groups::{ChosenDomains, Target}, disk_groups_format::Tar
 use crate::alloc::foreground::{DevAllocList, Watermark};
 use crate::alloc::replicas::DevlistEntry;
 use crate::btree::bkey::prelude::*;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, ValidateFlags, POS_MIN};
+use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC, KeyWords, ValidateFlags, POS_MIN};
 use crate::btree::interior::btree_roots_to_journal_entries;
 use crate::btree::iter::TransBkey;
 use crate::btree::write_buffer;
@@ -200,12 +199,12 @@ pub type BufLocked<T> = LockedBy<T, (), JournalLockAt>;
 pub type BufLockGuard<'a> = ExclusiveGuard<'a, Noio<Mutex>>;
 
 /* A journal entry's extent key: a pointer for each device it's written to */
-pub type JsetExtent = DstRoomIn<BkeyI, [Align8; BKEY_U64S + REPLICAS_MAX as usize]>;
+pub type JsetExtent = DstRoomIn<BkeyI, KeyWords<{ BKEY_U64S + REPLICAS_MAX as usize }>>;
 
 #[cstruct_macros::incoherent]
 impl JsetExtent {
     pub fn empty() -> Self {
-        Self::init(BkeyI::new(POS_MIN, Extent::new([] as [&ExtentPtr; 0]))).expect("an extent with no pointers, in a journal key")
+        Self::from_key(BkeyI::new(POS_MIN, Extent::new([] as [&ExtentPtr; 0])))
     }
 }
 

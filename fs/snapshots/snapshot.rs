@@ -1152,7 +1152,7 @@ fn create_snapids(
         v.set_state(SnapshotState::live);
 
         let n = t.alloc_dst(BkeyI::new(p.into(), v))?;
-        mark_snapshot(fs, BkeySC::from(&*n))?;
+        mark_snapshot(fs, BkeySC::from(n.as_ref()))?;
         t.update(&iter, n, UpdateTriggerFlags::empty())?;
 
         *new_id = p.offset as u32;

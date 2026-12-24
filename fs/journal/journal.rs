@@ -2207,7 +2207,7 @@ impl Journal {
     /// The entry @e makes, journalled before the journal runs, into its first
     /// entry.
     pub fn early_entry_add(&self, e: impl DstInit<JsetEntry<Validated>>) -> Result<(), BchError> {
-        let u64s = e.size().unwrap_or_else(|err| panic!("an early journal entry: {err}")).div_ceil(size_of::<u64>());
+        let u64s = e.size().div_ceil(size_of::<u64>());
 
         /* j->lock is a spinlock: the entries grow into a new buffer, swapped in under it */
         loop {

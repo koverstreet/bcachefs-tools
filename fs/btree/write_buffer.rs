@@ -627,7 +627,7 @@ impl WbFlush<'_> {
             let mut did_work = false;
             flush_seq(trans, fs.journal_cur_seq(), &mut did_work, Caller::maybe)?;
 
-            f.last_flushed.set(BkeySC::from(&tmp)).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+            let Ok(()) = f.last_flushed.set(&*tmp);
             /* after the flush: it commits, and those commits are not a repair */
             f.flushed_commit_count = trans.commit_count();
             f.nr_flushes += 1;

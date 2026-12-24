@@ -195,7 +195,7 @@ impl Fs {
 
         r.level = e.level;
         r.alive = 1;
-        r.key.set(k).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}"));
+        let Ok(()) = r.key.set(k);
     }
 
     fn btree_alloc_to_text(&self, out: &mut Printbuf, a: &BtreeAlloc) {
@@ -234,7 +234,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     let mut locked = b.locked();
     let n = locked.node();
     locked.update_key(|room| {
-        room.set(BkeyI::new(SPOS_MAX, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0]))).expect("an empty btree_ptr, in a node key");
+        let Ok(()) = room.set(BkeyI::new(SPOS_MAX, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0])));
     });
 
     let contents = locked.contents_mut();

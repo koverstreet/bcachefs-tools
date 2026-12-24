@@ -50,7 +50,7 @@ use core::ops::{ControlFlow, Deref, DerefMut, Range};
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::data_structures::dst_room::Cursor;
-use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, ValidatedVal,
+use crate::btree::bkey::{BKEY_U64S, BkeyFormatState, BkeyI, BkeyP, BkeySC, BkeyV, KeyWords, ValidatedVal,
     POS_MIN, SPOS_MAX};
 use crate::btree::cache::{btree_node_pos_to_text, btree_node_to_text, BtreeCacheLockAt,
     BtreeNodeCacheState};
@@ -335,11 +335,11 @@ pub struct BkeyUnpackField {
 /// pending, and the one accumulating - each with its journal pin.
 pub const NR_WRITES: u8 = 3;
 
-pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
+pub type NodeKey = DstRoomIn<BkeyI, KeyWords<BKEY_BTREE_PTR_U64s_MAX, u64>>;
 
 /// A new node's: an empty btree_ptr.
 fn empty_key() -> NodeKey {
-    NodeKey::init(BkeyI::new(POS_MIN, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0]))).expect("an empty btree_ptr, in a node key")
+    NodeKey::from_key(BkeyI::new(POS_MIN, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0])))
 }
 
 /// A node's key, as it's peeked at unlocked: its words.
@@ -419,7 +419,7 @@ impl BtreeNode {
     }
 
     pub fn set_key(&self, contents: &mut NodeContents, k: impl BkeyV<Holds: ValidatedVal>) {
-        self.update_key(contents, |room| room.set(k.as_sc()).unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}")))
+        self.update_key(contents, |room| { let Ok(()) = room.set(k.as_sc()); })
     }
 
     /// Its key, unlocked: a copy an update may tear.

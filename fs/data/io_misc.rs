@@ -112,7 +112,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
         };
         let Some(wp) = wp else {
             let v = Reservation { nr_replicas: nr_replicas as u8, ..Default::default() };
-            let mut r = t.bkey_reassemble(BkeySC::<Reservation>::from(&BkeyI { v, ..BkeyI::at(iter.pos()) }))?;
+            let mut r = t.alloc_dst(BkeyI::new(iter.pos(), v))?;
             r.k_mut().resize(sectors as u32);
             return t.extent_update(iter, r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
         };
@@ -155,7 +155,7 @@ pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result
 
     iter.for_each_max_commit(trans, end, BtreeIterFlags::empty(), Some(&res), CommitFlags::NO_ENOSPC,
                              |t, iter, _| {
-        let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(iter.pos())))?;
+        let mut delete = t.alloc_dst(BkeyI::new(iter.pos(), Deleted::default()))?;
 
         /* create the biggest key we can */
         let max_sectors = max_of(&delete.k().size) & (!0 << fs.block_bits());
@@ -199,7 +199,7 @@ pub fn fpunch_one<'t>(
     };
     iter.set_pos(start);
 
-    let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(start)))?;
+    let mut delete = t.alloc_dst(BkeyI::new(start, Deleted::default()))?;
     delete.k_mut().resize(sectors);
 
     t.extent_update(iter, delete, &res, i_sectors_delta, ExtentUpdateOpts::nofail())?;
@@ -397,7 +397,7 @@ fn finsert_ancestor_unwritten<'a, 't>(t: &'a TransAttempt<'t>, k: BkeySC<'_>)
 {
     let nr_replicas = k.durability_safe(t.fs()).total;
     let v = Reservation { nr_replicas, ..Default::default() };
-    let mut r = t.bkey_reassemble(BkeySC::<Reservation>::from(&BkeyI { v, ..BkeyI::at(k.k.p.into()) }))?;
+    let mut r = t.alloc_dst(BkeyI::new(k.k.p.into(), v))?;
     r.k_mut().size = k.k.size;
     Ok(r.into())
 }
@@ -509,7 +509,7 @@ fn __resume_finsert(
                 }
 
                 let at = Bpos::from(copy.k().p).with_snapshot(snapshot);
-                let mut delete = t.bkey_reassemble(BkeySC::<Deleted>::from(&BkeyI::at(at)))?;
+                let mut delete = t.alloc_dst(BkeyI::new(at, Deleted::default()))?;
                 delete.k_mut().size = copy.k().size;
 
                 let p = &mut copy.k_mut().p;

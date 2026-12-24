@@ -1823,7 +1823,7 @@ fn retry_fragment_of<'r>(t: &TransAttempt<'_>, fs: &'r Fs, read: &'r Rbio, e: Ex
 {
     if !e.k.and_val_eq(BkeySC::from(&*prev_read)) {
         failed.io.reset_devs();
-        prev_read.set(e.k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+        let Ok(()) = prev_read.set(e.k);
     }
     let (range, step) = walk.fragment(&e);
     if let Some(p) = fragment_of(t, fs, read, range, e, Some(&mut *failed), walk.flags, walk.split, u32::MAX)? {
@@ -1871,7 +1871,7 @@ fn retry_key(fs: &Fs, data_btree: Btree, data_pos: Bpos, pick: &ExtentPtrDecoded
         let mut iter = BtreeIter::new(t, data_btree, data_pos, BtreeIterFlags::empty());
         if let Some(k) = iter.peek_slot(t)? {
             if k.arm::<Ptrs>().is_some_and(|kp| kp.matches_ptr(fs, &pick.ptr, data_offset)) {
-                sk.set(k).unwrap_or_else(|e| panic!("a key, in a BkeyBuf: {e}"));
+                let Ok(()) = sk.set(k);
             }
         }
         Ok(())

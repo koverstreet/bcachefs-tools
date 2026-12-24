@@ -39,9 +39,9 @@ fn init_append_extent(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, wp: &mu
 
     let (pos, cached) = (st.pos, st.op.has(w::cached));
     let crc_entry = (crc.csum_type != CsumType::none || crc.compression_type != CompressionType::none || crc.nonce != 0)
-        .then_some(CrcPack(&crc, ExtentEntryType::crc32));
-    let entries = crc_entry.into_iter().map(Either::Left)
-        .chain(wp.take_ptrs(crc.compressed_size, cached).map(Either::Right));
+        .then(|| CrcPack::new(&crc, ExtentEntryType::crc32));
+    let ptrs = wp.take_ptrs(crc.compressed_size, cached);
+    let entries = crc_entry.into_iter().map(Either::Left).chain(ptrs.iter().copied().map(Either::Right));
 
     let k = Bkey { p: pos.into(), size: crc.live_size, bversion: version, ..Bkey::new() };
     keys.push(BkeyI::with_header(k, extents_format::Extent::new(entries)));

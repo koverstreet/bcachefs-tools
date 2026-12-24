@@ -390,14 +390,15 @@ impl<'f> LockedWritePoint<'f> {
     /// A pointer to the next @sectors of each of its buckets - cached if
     /// @cached, or on a device of durability 0 for user data - taken from
     /// what's free: the write's, for its key.
-    pub fn take_ptrs(&mut self, sectors: u32, cached: bool) -> impl Iterator<Item = ExtentPtr> + Clone + '_ {
+    pub fn take_ptrs(&mut self, sectors: u32, cached: bool) -> ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }> {
         let (fs, user, extent) = (self.fs, self.wp.alloc.data_type == DataType::user, self.extent);
         let Some(g) = self.g.as_mut() else { crate::bug!() };
         crate::bug_on!(sectors > g.sectors_free);
         g.sectors_free -= sectors;
         g.sectors_allocated = g.sectors_allocated.wrapping_add(u64::from(sectors));
 
-        g.ptrs.iter().map(move |i| i.get(fs)).map(#[inline(always)] move |ob| {
+        g.ptrs.map(#[inline(always)] |i| {
+            let ob = i.get(fs);
             let ca = ob.ca();
             let ptr = ob.ptr_on(ca).with_cached(cached || (user && ca.mi.durability() == 0));
 
@@ -423,10 +424,10 @@ impl<'f> LockedWritePoint<'f> {
         let sectors = sectors.min(self.sectors_free());
 
         self.open_buckets_get(obs);
-        let ptrs = self.take_ptrs(sectors, false).map(|mut p| {
+        let mut ptrs = self.take_ptrs(sectors, false);
+        for p in ptrs.iter_mut() {
             p.set_unwritten(true);
-            p
-        }).collect();
+        }
         (ptrs, sectors)
     }
 

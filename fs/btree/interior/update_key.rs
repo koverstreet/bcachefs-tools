@@ -203,14 +203,13 @@ impl<'a, 't> TransAttempt<'t> {
         // the commit dropped the update as a noop
         let res = DiskReservation::new(fs);
         let key = self.commit_then(Some(&res), flags, |paths| {
-            let k = match &root_key {
-                Some(key) => NodeKey::init(key.as_sc()),
-                None => NodeKey::init(paths.update_keys()
+            Some(NodeKey::from_key(match &root_key {
+                Some(key) => key.as_sc(),
+                None => paths.update_keys()
                     .find(|(e, u)| e.bits.btree_id() == btree &&
                                    Some(e.bits.level()) == level.parent() &&
-                                   u.k.p == pos)?.1.as_sc()),
-            };
-            Some(k.unwrap_or_else(|e| panic!("a node's key, in a node key's room: {e}")))
+                                   u.k.p == pos)?.1.into(),
+            }))
         })?;
         let Some(key) = key else { return Ok(false) };
 

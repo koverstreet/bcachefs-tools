@@ -571,7 +571,7 @@ impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Box<DstRoom<T>, A> {
     }
 
     pub fn with_capacity_in(init: impl DstInit<T>, bytes: usize, alloc: A) -> Result<Self, A::Exhausted> {
-        let need = init.size()?;
+        let need = init.size();
         let mem = alloc.allocate_zeroed_tagged(Self::layout(need.max(bytes))?, AllocTag::of::<T>())
             .map_err(|AllocError| alloc.exhausted(need.max(bytes)))?;
         let p = mem.cast::<u8>().as_ptr();
@@ -611,6 +611,7 @@ impl<T: ?Sized + SelfSized + Unsized, A: Alloc> Cursor<T> for Box<DstRoom<T>, A>
 
 impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
     type Elem = S::Elem;
+    type Err = S::Err;
 
     fn elems(&self) -> &[S::Elem] {
         (**self).elems()

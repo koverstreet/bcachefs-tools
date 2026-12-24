@@ -113,8 +113,10 @@
 // Whole isn't InPlace, by a negative impl, which a family's impls for X<Whole>
 // and for X<S: InPlace> rely on to not overlap; Plain's impls overlap as a
 // #[marker] trait's. AllocError is allocator_api's; DstRoom and DstRoomIn
-// take the filesystem's methods by rustc_attrs (#[incoherent]).
-#![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence)]
+// take the filesystem's methods by rustc_attrs (#[incoherent]). Storage's Err
+// is NoRoom unless it says otherwise (associated_type_defaults).
+#![feature(allocator_api, marker_trait_attr, negative_impls, rustc_attrs, with_negative_coherence,
+           associated_type_defaults)]
 // IntRepr's Bits: a machine integer - ZeroablePrimitive, core's bound for them.
 #![feature(nonzero_internals)]
 #![allow(internal_features)]
@@ -226,7 +228,7 @@ use core::mem::MaybeUninit;
 use core::convert::Infallible;
 use core::fmt::Debug;
 use core::ops::{Deref, Range};
-use crate::dst_room::{fits_in, made_bytes, CopyOf, DstInit, DstRoom, NoRoom, ReserveIn, Room, Slot, VecStorage};
+use crate::dst_room::{made_bytes, CopyOf, DstInit, DstRoom, NoRoom, ReserveIn, Room, Slot, VecStorage};
 use core::alloc::AllocError;
 use pin_init::Zeroable;
 
@@ -989,8 +991,8 @@ macro_rules! vstruct_family {
     (@whole_init $by_value:ty) => {
         unsafe impl $crate::dst_room::DstInit<<$by_value as $crate::InState>::In<$crate::Validated>> for $by_value {
             #[inline]
-            fn size_at(&self, at: usize) -> ::core::result::Result<usize, $crate::dst_room::NoRoom> {
-                Ok(at + ::core::mem::size_of::<Self>())
+            fn size_at(&self, at: usize) -> usize {
+                at + ::core::mem::size_of::<Self>()
             }
 
             #[inline]
@@ -1424,8 +1426,11 @@ pub trait SetLen: DstHead {
 
     fn set_len(h: &mut Self::Head, bytes: usize);
 
-    fn fits(bytes: usize) -> Result<usize, NoRoom> {
-        fits_in(bytes, Self::MAX_BYTES)
+    #[track_caller]
+    fn fits(bytes: usize) -> usize {
+        assert!(bytes <= Self::MAX_BYTES, "{bytes} bytes, past a {}'s {}",
+                core::any::type_name::<Self>(), Self::MAX_BYTES);
+        bytes
     }
 }
 

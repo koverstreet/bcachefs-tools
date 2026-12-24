@@ -165,10 +165,10 @@ impl<T: ?Sized + SelfSized + Pointee<Metadata = usize>> ThinBox<T> {
 }
 
 impl<T: ?Sized + SelfSized + Unsized + Pointee<Metadata = usize>> ThinBox<T> {
-    /// The T @init makes, in zeroed memory: freed as T says. NoRoom if no T can
-    /// be as long, or it can't be allocated.
+    /// The T @init makes, in zeroed memory: freed as T says. NoRoom if it can't
+    /// be allocated.
     pub fn init(init: impl DstInit<T>) -> Result<Self, NoRoom> {
-        let need = init.size()?;
+        let need = init.size();
         let nr = ptr::metadata(<T as Unsized>::from_raw(ptr::null(), need));
         let init = unsafe {
             pin_init_from_closure(move |slot: *mut T| init.init(&mut Exact::new(slot.cast(), need), 0).map(drop).map_err(|_| AllocError))

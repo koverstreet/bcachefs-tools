@@ -5,9 +5,7 @@ use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, AnyVal, BkeyI, BkeyS, BkeySC, BkeyVal, In, MutBkey, SPOS_MAX};
 use sum_refinements::SumRefinement;
 use crate::btree::trans::TransBox;
-use crate::btree::update::UpdateKey;
 use crate::posix::dirent_format::DirentName;
-use crate::util::thin::ThinMut;
 use crate::btree::iter::{
     polonius_key, BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags,
 };
@@ -21,7 +19,7 @@ use crate::fs::Fs;
 use crate::os::{checksum::{Checksum, Crc32c, Crc64}, unicode::UnicodeMap};
 // a glob: userspace's are RustCrypto's, called through their traits
 use crate::os::crypto::*;
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut, SelfSized, Validated};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Validated};
 use crate::util::os_str::OsStrExt;
 use crate::util::siphash::{SipHash24, SIPHASH_KEY};
 use crate::util::Printbuf;
@@ -301,20 +299,16 @@ pub fn set_in_snapshot<'a, 't, T: HashTable>(
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
     snapshot:     u32,
-    mut insert:   ThinMut<'a, BkeyI<TableVal<T>>>,
+    mut insert:   TransBkey<'a, 't, TableVal<T>>,
     set_flags:    SetFlags,
     update_flags: UpdateTriggerFlags,
-) -> Result<Bpos, BchError>
-where
-    BkeyI<TableVal<T>>: SelfSized,
-    ThinMut<'a, BkeyI<TableVal<T>>>: Into<UpdateKey<'a>>,
-{
+) -> Result<Bpos, BchError> {
     let mut iter = BtreeIter::uninit(t.trans());
-    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, BkeyS::from(&mut *insert),
+    if slot_in_snapshot::<T>(t, &mut iter, hash_info, inum, snapshot, BkeyS::from(&mut insert),
                              set_flags)?.is_some() {
         return Err(t.fs().err(Errcode::EEXIST_str_hash_set));
     }
-    let p = insert.k.p.into();
+    let p = insert.k().p.into();
     t.update(&iter, insert, update_flags)?;
     Ok(p)
 }
@@ -325,15 +319,11 @@ pub fn set<'a, 't, T: HashTable>(
     t:            &'a TransAttempt<'t>,
     hash_info:    &HashInfo<'_>,
     inum:         SubvolInum,
-    mut insert:   ThinMut<'a, BkeyI<TableVal<T>>>,
+    mut insert:   TransBkey<'a, 't, TableVal<T>>,
     set_flags:    SetFlags,
     update_flags: UpdateTriggerFlags,
-) -> Result<Bpos, BchError>
-where
-    BkeyI<TableVal<T>>: SelfSized,
-    ThinMut<'a, BkeyI<TableVal<T>>>: Into<UpdateKey<'a>>,
-{
-    insert.k.p.inode = inum.inum;
+) -> Result<Bpos, BchError> {
+    insert.k_mut().p.inode = inum.inum;
 
     let snapshot = subvolume::lookup_live(t, inum.subvol)?.snapshot();
     set_in_snapshot::<T>(t, hash_info, inum, snapshot, insert, set_flags, update_flags)
@@ -352,13 +342,13 @@ pub fn delete_at<'t, T: HashTable>(
 
 /// A key deleting @pos: a whiteout, if a later key in its probe sequence needs
 /// one - @whiteout - else a deletion.
-pub fn deletion<'a>(t: &'a TransAttempt<'_>, pos: Bpos, whiteout: bool)
-    -> Result<ThinMut<'a, BkeyI>, BchError>
+pub fn deletion<'a, 't>(t: &'a TransAttempt<'t>, pos: Bpos, whiteout: bool)
+    -> Result<TransBkey<'a, 't>, BchError>
 {
     Ok(if whiteout {
-        t.alloc_dst(BkeyI::new(pos, HashWhiteout::default()))?.into_any()
+        t.alloc_dst(BkeyI::new(pos, HashWhiteout::default()))?.into()
     } else {
-        t.alloc_dst(BkeyI::new(pos, Deleted::default()))?.into_any()
+        t.alloc_dst(BkeyI::new(pos, Deleted::default()))?.into()
     })
 }
 
@@ -796,13 +786,13 @@ impl Repair<'_, '_> {
         }
 
         let mut new = dirent::create_key(t, self.hash_info, k.k.p.inode, d.name(), None, d.target())?;
-        new.k.p.snapshot = k.k.p.snapshot;
+        new.k_mut().p.snapshot = k.k.p.snapshot;
 
         let mut iter = BtreeIter::new(t, Btree::dirents, k.k.p.into(), BtreeIterFlags::SLOTS);
         delete_at::<Dirents>(t, self.hash_info, &mut iter,
                              UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
-        self.repair_key::<Dirents>(t, (&*new).as_sc(), None)?;
+        self.repair_key::<Dirents>(t, new.as_sc(), None)?;
         Err(fs.err(Errcode::str_hash_key_repaired))
     }
 

@@ -7,7 +7,7 @@ use core::cmp::Ordering;
 use core::ptr::NonNull;
 use crate::btree::bkey::{copy_key_words, AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, Implies,
     In, KeyState};
-use crate::data_structures::dst_room::{DstInit, NoRoom, Room};
+use crate::data_structures::dst_room::{DstInit, Room};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
@@ -288,8 +288,8 @@ impl<'a> TryFrom<&'a mut BkeyP<Unvalidated>> for &'a mut AnyKey<Unvalidated> {
 
 /// A packed key's copy.
 unsafe impl<S: State> DstInit<BkeyP<Unvalidated>> for &BkeyP<S> {
-    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
-        Ok(at + self.bytes())
+    fn size_at(&self, at: usize) -> usize {
+        at + self.bytes()
     }
 
     fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
@@ -302,7 +302,7 @@ unsafe impl<S: State> DstInit<BkeyP<Unvalidated>> for &BkeyP<S> {
 /// A key, unpacked, is a packed key in the current format: its copy is made
 /// as one.
 unsafe impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated>> for BkeySC<'_, V> {
-    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+    fn size_at(&self, at: usize) -> usize {
         DstInit::<AnyKey<Unvalidated>>::size_at(self, at)
     }
 

@@ -739,8 +739,8 @@ impl Gen<'_> {
         let entry_init = tu.tag_set.as_ref().map(|set| quote! {
             unsafe impl<'a, S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for #en<'a> {
                 #[inline]
-                fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
-                    Ok(at + self.bytes().len())
+                fn size_at(&self, at: usize) -> usize {
+                    at + self.bytes().len()
                 }
 
                 #[inline(always)]
@@ -757,8 +757,8 @@ impl Gen<'_> {
             let init = tu.tag_set.as_ref().map(|_| quote! {
                 unsafe impl<'a, S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for &'a #ty {
                     #[inline]
-                    fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
-                        Ok(at + ::core::mem::size_of::<#ty>())
+                    fn size_at(&self, at: usize) -> usize {
+                        at + ::core::mem::size_of::<#ty>()
                     }
 
                     #[inline]
@@ -769,7 +769,7 @@ impl Gen<'_> {
 
                 unsafe impl<S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for #ty {
                     #[inline]
-                    fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
+                    fn size_at(&self, at: usize) -> usize {
                         #vs::dst_room::DstInit::<#s_ty<S>>::size_at(&self, at)
                     }
 

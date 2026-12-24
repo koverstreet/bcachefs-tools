@@ -11,10 +11,9 @@
 //! block counts can't be found - validate passes it on purpose, and only what
 //! would update it stops.
 
-use crate::util::vstructs::Align8;
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
-use crate::btree::bkey::{bkey_eq, pos, BkeyI, BkeySC, BkeyV, In, POS_MIN, BkeyOps};
+use crate::btree::bkey::{bkey_eq, pos, AnyKeyWords, BkeyI, BkeySC, BkeyV, In, POS_MIN, BkeyOps};
 use crate::data_structures::dst_room::{collect, Cursor, DstInit};
 use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvalidated, cast_plain_slice,
     cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
@@ -24,7 +23,7 @@ use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ptrs::{bkey_ptrs_validate, extent_ptr_to_text};
 use crate::errcode::{Errcode, BchError};
-use crate::format::{BKEY_PTRS_MAX, Csum, Bkey, BkeyType, BKEY_U64s_MAX, CsumType, Deleted};
+use crate::format::{BKEY_PTRS_MAX, Csum, Bkey, BkeyType, CsumType, Deleted};
 use crate::fs::Fs;
 use crate::btree::{iter::TransAttempt, trigger::TriggerOp};
 use crate::init::error::BkeyValidate;
@@ -548,7 +547,7 @@ pub(crate) fn shape(s: BkeySC<'_, Stripe<Validated>>) -> Shape {
 /// blocks are allocated. Made empty, it's a deleted key.
 #[derive(Clone)]
 pub struct StripeKey {
-    room: DstRoomIn<BkeyI, [Align8; BKEY_U64s_MAX as usize]>,
+    room: DstRoomIn<BkeyI, AnyKeyWords>,
 }
 
 impl StripeKey {
@@ -572,11 +571,11 @@ impl StripeKey {
     }
 
     pub fn set(&mut self, k: BkeySC<'_, Stripe<Validated>>) {
-        self.room.set(k).expect("a key, in a room for any key")
+        let Ok(()) = self.room.set(k);
     }
 
     pub(crate) fn init(&mut self, v: &Stripe) {
-        self.room.set(BkeyI::new(POS_MIN, Stripe::new(v))).expect("a stripe, in a room for any key");
+        let Ok(()) = self.room.set(BkeyI::new(POS_MIN, Stripe::new(v)));
     }
 
     pub(crate) fn set_lowered(&mut self, s: BkeySC<'_, Stripe<Validated>>, redundancy: u8) {

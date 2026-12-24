@@ -24,8 +24,7 @@ use crate::sb::errors::SbErrorId;
 use crate::util::{vstructs::{cast_plain, plain_bytes, ArmSized, ArmWalkError, Validated}, Printbuf};
 use crate::util::{alloc::Vec, errno::Errno, os_str::{OsStr, OsStrExt}};
 use crate::btree::bkey::{BkeyI, POS_MIN};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
-use crate::util::thin::ThinMut;
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::errcode::{BchError, Errcode, Found};
 use crate::message;
 use crate::posix::inode::InodeUnpacked;
@@ -259,8 +258,8 @@ fn collect(t: &TransAttempt<'_>, entries: impl Iterator<Item = AclEntry> + Clone
 
 /// The xattr key storing ACL @entries, of @ty: E2BIG if it doesn't fit in a
 /// key.
-fn xattr_of<'a>(t: &'a TransAttempt<'_>, ty: AclType, entries: &[AclEntry])
-    -> Result<ThinMut<'a, BkeyI<Xattr<Validated>>>, BchError>
+fn xattr_of<'a, 't>(t: &'a TransAttempt<'t>, ty: AclType, entries: &[AclEntry])
+    -> Result<TransBkey<'a, 't, Xattr<Validated>>, BchError>
 {
     let v = Xattr::new(ty.xattr_type(), b"", encode(entries.iter().copied()))
         .ok_or(BchError::from(Errno::E2BIG))?;
@@ -358,7 +357,7 @@ pub fn acl_chmod(
     chmod_masq(&mut acl, mode).map_err(|err| invalid(t, err))?;
 
     let mut new = xattr_of(t, AclType::Access, &acl)?;
-    new.k.p = iter.pos().into();
+    new.k_mut().p = iter.pos().into();
     t.update(&iter, new, UpdateTriggerFlags::empty())?;
     Ok(Some(acl))
 }

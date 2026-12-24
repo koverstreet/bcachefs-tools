@@ -545,7 +545,7 @@ impl<'a> Worker<'a> {
             return fs.throw(Errcode::emergency_ro);
         }
 
-        let orig = BkeyBuf::from_key(a.as_sc().into());
+        let orig = BkeyBuf::from_key(a.as_sc());
 
         let v = a.v_mut();
         // kept in step for downgrades: alloc_data_type() no longer reads it

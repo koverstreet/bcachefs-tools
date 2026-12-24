@@ -905,7 +905,7 @@ pub fn remap_range(
                 v.set_may_update_options(true);
             }
 
-            let mut dst_p = t.bkey_reassemble(BkeySC::<ReflinkP>::from(&BkeyI { v, ..BkeyI::at(dst_iter.pos()) }))?;
+            let mut dst_p = t.alloc_dst(BkeyI::new(dst_iter.pos(), v))?;
             dst_p.k_mut().resize((src_p.k.p.offset - src_want.offset)
                                  .min(dst_end.offset - dst_iter.pos().offset) as u32);
 

@@ -22,19 +22,12 @@ pub enum RenameMode {
 pub use super::dirent_format::{set_field, DType, DirentName, DirentTarget, RawNames};
 use crate::btree::bkey::prelude::*;
 
-use crate::btree::bkey::{pos, spos, BkeyI, BkeySC, In};
-use crate::data_structures::dst_room::{collect, DstInit};
-use crate::util::once_either::Either;
-use crate::util::thin::ThinMut;
+use crate::btree::bkey::{pos, spos, BkeyI, BkeySC};
 use crate::util::vstructs::Validated;
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::posix::{dirent_format, inode};
-use crate::posix::dirent_format::{DIRENT_NAME_MAX, DirentBits, DirentCf, DirentCfWhole, DirentPlain,
-    DirentPlainWhole, DirentTargetRaw, DirentWhole};
-use crate::format::Val;
-use crate::types::Le16;
-use core::mem::offset_of;
+use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::posix::inode::InodeUnpacked;
 use crate::snapshots::{subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
@@ -135,52 +128,6 @@ pub fn hash(info: &HashInfo<'_>, name: &OsStr) -> u64 {
 
 // ── Making dirents ───────────────────────────────────────────────────────
 
-/// Where a dirent's names start: past its target and bits.
-const NAME_BLOCK: usize = offset_of!(dirent_format::Dirent, repr.name_block);
-/// Where a casefolded dirent's start: past their lengths.
-const CF_NAMES: usize = offset_of!(DirentCf, repr.d_names);
-
-impl dirent_format::Dirent {
-    /// A dirent's value: pointing at @target, listed as its type, named
-    /// @name. ENAMETOOLONG if the name is.
-    pub fn new(target: DirentTarget, name: DirentName<'_>)
-        -> Result<impl DstInit<In<Self, Validated>> + '_, BchError>
-    {
-        const { assert!(NAME_BLOCK == size_of::<DirentTargetRaw>() + size_of::<DirentBits>(), "target, bits") };
-        const { assert!(CF_NAMES == 2 + 2 * size_of::<Le16>(), "d_pad, d_name_len, d_cf_name_len") };
-
-        let (name, cf) = match name {
-            DirentName::Plain(name)             => (name.as_bytes(), None),
-            DirentName::Casefolded { name, cf } => (name.as_bytes(), Some(cf.as_bytes())),
-        };
-        if name.len() > DIRENT_NAME_MAX as usize {
-            return Err(Errcode::ENAMETOOLONG_dirent_name.into());
-        }
-
-        let (target, d_type) = target.raw();
-        let mut bits = DirentBits::new();
-        bits.set_d_type(d_type);
-        bits.set_d_casefold(cf.is_some().into());
-
-        let head = DirentWhole { v: Val { __nothing: [] }, target, bits, name_block: [] };
-        Ok(match cf {
-            None => Either::Left(collect::<In<Self, Validated>, DirentPlain<Validated>, _>(
-                head, collect(DirentPlainWhole { d_name: [] }, name.iter().copied()))),
-            Some(cf) => {
-                let lens = DirentCfWhole {
-                    d_pad:              0,
-                    __d_name_len_align: 0,
-                    d_name_len:         (name.len() as u16).into(),
-                    d_cf_name_len:      (cf.len() as u16).into(),
-                    d_names:            [],
-                };
-                Either::Right(collect::<In<Self, Validated>, DirentCf<Validated>, _>(
-                    head, collect(lens, name.iter().chain(cf).copied())))
-            }
-        })
-    }
-}
-
 /// @name's names in a directory with @info: and its casefolded name, if the
 /// directory casefolds - @cf_name if the caller has it, otherwise made here.
 fn names<'n, 'a: 'n>(t: &'a TransAttempt<'_>, info: &HashInfo<'_>, name: &'n OsStr, cf_name: Option<&'n OsStr>)
@@ -203,14 +150,14 @@ fn names<'n, 'a: 'n>(t: &'a TransAttempt<'_>, info: &HashInfo<'_>, name: &'n OsS
 /// A new dirent in directory @dir named @name, pointing at @target, its
 /// casefolded name @cf_name if the caller has it. Its position in the
 /// directory is for the caller to fill in.
-pub fn create_key<'a>(
-    t:         &'a TransAttempt<'_>,
+pub fn create_key<'a, 't>(
+    t:         &'a TransAttempt<'t>,
     hash_info: &HashInfo<'_>,
     dir:       u64,
     name:      &OsStr,
     cf_name:   Option<&OsStr>,
     target:    DirentTarget,
-) -> Result<ThinMut<'a, BkeyI<dirent_format::Dirent<Validated>>>, BchError> {
+) -> Result<TransBkey<'a, 't, dirent_format::Dirent<Validated>>, BchError> {
     let v = dirent_format::Dirent::new(target, names(t, hash_info, name, cf_name)?)?;
     t.alloc_dst(BkeyI::new(pos(dir, 0), v))
 }
@@ -444,7 +391,7 @@ fn dir_emit(ctx: &mut impl DirEmit, t: &TransAttempt<'_>, d: Dirent<'_>, target:
     // In kernel space, ctx->pos is updated by the VFS code.
     ctx.set_pos(offset);
 
-    let k = BkeyBuf::from_key(d.k().into());
+    let k = BkeyBuf::from_key(d.k());
     let d = Dirent::new(BkeySC::from(&k)).expect("a dirent");
     let name = d.name().as_bytes();
     let d_type = match d.d_type() {
@@ -523,18 +470,12 @@ impl OldDirent {
     fn is_subvol(&self) -> bool {
         matches!(self.target, DirentTarget::Subvol { .. })
     }
-
-    /// A dirent pointing at what this pointed at - as dirent_copy_target() -
-    /// named @name.
-    fn renamed<'n>(&self, name: DirentName<'n>) -> Result<impl DstInit<In<dirent_format::Dirent, Validated>> + 'n, BchError> {
-        dirent_format::Dirent::new(self.target, name)
-    }
 }
 
 /// If @k is a subvolume's dirent, it lists in @dir's subvolume - the
 /// directory it's being moved into.
-fn set_subvol_parent(k: &mut BkeyI, dir: SubvolInum) {
-    if let Some(d) = k.arm::<dirent_format::Dirent>().map(|k| k.v_mut()) {
+fn set_subvol_parent(k: &mut TransBkey<'_, '_>, dir: SubvolInum) {
+    if let Some(d) = k.as_mut().arm::<dirent_format::Dirent>().map(|k| k.v_mut()) {
         if d.d_type() == DType::subvol {
             d.set_parent_subvol(dir.subvol);
         }
@@ -604,8 +545,8 @@ pub fn rename(
     let cf = |hash: &HashInfo<'_>, lookup| hash.cf_encoding.is_some().then_some(lookup);
 
     // Untyped, as new_src may be a deletion or a whiteout:
-    let v = old_src.renamed(names(t, dst_hash, dst_name, cf(dst_hash, dst_lookup))?)?;
-    let mut new_dst = t.alloc_dst(BkeyI::new(dst_pos, v))?.into_any();
+    let v = dirent_format::Dirent::new(old_src.target, names(t, dst_hash, dst_name, cf(dst_hash, dst_lookup))?)?;
+    let mut new_dst: TransBkey<'_, '_> = t.alloc_dst(BkeyI::new(dst_pos, v))?.into();
 
     // Positions as the hash table orders them, by inode and offset:
     let le = |l: Bpos, r: Bpos| (l.inode, l.offset) <= (r.inode, r.offset);
@@ -613,8 +554,8 @@ pub fn rename(
 
     let mut new_src = if mode == BCH_RENAME_EXCHANGE {
         let old_dst = old_dst.expect("exchange looked dst up");
-        let v = old_dst.renamed(names(t, src_hash, src_name, cf(src_hash, src_lookup))?)?;
-        Some(t.alloc_dst(BkeyI::new(src_pos, v))?.into_any())
+        let v = dirent_format::Dirent::new(old_dst.target, names(t, src_hash, src_name, cf(src_hash, src_lookup))?)?;
+        Some(t.alloc_dst(BkeyI::new(src_pos, v))?.into())
     } else if le(dst_hashed, src_pos) && lt(src_pos, dst_pos) {
         // A hash collision for the new dst, and src - the key we're deleting -
         // is between dst's hashed slot and the slot it's going in: deleting
@@ -634,7 +575,7 @@ pub fn rename(
 
     let (new_src, new_dst_pos) = match new_src.take() {
         None => {
-            new_dst.k.p = src_pos.into();
+            new_dst.k_mut().p = src_pos.into();
             (new_dst, src_pos)
         }
         Some(mut new_src) => {
@@ -650,8 +591,8 @@ pub fn rename(
     // A subvolume's dirent is deleted outright, not whited out in this
     // snapshot: there's only ever the one dirent for a subvolume, visible in
     // its parent - versions of it in other snapshots would only confuse fsck.
-    let new_src_pos = new_src.k.p;
-    let new_src_deleted = (&*new_src).is::<Deleted>();
+    let new_src_pos = new_src.k().p;
+    let new_src_deleted = new_src.is::<Deleted>();
     let delete_src = old_src.is_subvol() && new_src_pos.snapshot != old_src.snapshot;
     let delete_dst = old_dst.is_some_and(|o| o.is_subvol() && new_dst_pos.snapshot() != o.snapshot);
 

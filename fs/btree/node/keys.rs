@@ -371,9 +371,7 @@ impl<'a> BsetTreeMut<'a> {
     /// accounted - Vec::splice(), of one key: the u64s it takes. The keys
     /// after move, and its length is set once.
     pub fn splice(&mut self, at: u16, remove_u64s: u16, init: impl DstInit<BkeyP<Unvalidated>>) -> u16 {
-        let bytes = init.size().expect("a key a bset holds");
-        let u64s = (bytes % size_of::<u64>() == 0).then(|| u16::try_from(bytes / size_of::<u64>()).ok()).flatten()
-            .unwrap_or_else(|| panic!("a key of {bytes} bytes, not whole u64s a bset holds"));
+        let u64s = (init.size() / size_of::<u64>()) as u16;
         let at = self.move_keys(at, remove_u64s, u64s);
         let k = Slot::of(&mut self.bset.elems_mut()[at..][..u64s as usize]).make(init)
             .expect("a key, in the room made for it");
