@@ -13,6 +13,11 @@
  * instead (btree/cache).
  */
 
+//! A transaction's flush runs attempts of its own, so it's the transaction's
+//! owner's, between attempts - an attempt flushes by close() - and it returns
+//! with the transaction unlocked: its next use begins, and the paths the flush
+//! left go.
+
 mod flush;
 mod intake;
 mod keys;
@@ -25,6 +30,7 @@ use crate::btree::bkey::{lex_order, BKEY_U64S, BkeyI, BkeySC, BkeyV};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeTrans, TransAttempt};
+use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::keys::{KeysLive, WbKeys};
 use crate::btree::write_buffer::WbFlushCaller as Caller;
 use crate::btree::FsBtree;
@@ -442,24 +448,16 @@ impl<P: FieldPath<Self, To = Pin>> PinHolder<P> for FsBtreeWriteBuffer {
     }
 }
 
-impl BtreeTrans<'_> {
-    /*
-     * Drops the transaction's locks - it commits the buffered keys itself. Call
-     * bch2_trans_begin() before touching the btree again.
-     *
-     * Every caller today satisfies that only by happening to follow this with a
-     * for_each_btree_key* or commit_do, which begin on their own. Put a plain read
-     * after it instead and you get "trans should be locked, unlocked by
-     * btree_write_buffer_flush_seq" - at runtime, in a kernel build, and nowhere
-     * that a tools build or a compile would show you.
-     */
+impl TransGuard<'_> {
     pub fn write_buffer_flush_sync(&self) -> Result<(), BchError> {
         let fs = self.fs();
         let mut did_work = false;
 
         fs.event_inc_trace(events::write_buffer_flush_sync, |out| prt!(out, "{}", self.fn_name()));
 
-        flush_seq(self, fs.journal_cur_seq(), &mut did_work, Caller::sync)
+        let ret = flush_seq(self, fs.journal_cur_seq(), &mut did_work, Caller::sync);
+        self.unlock();
+        ret
     }
 
     fn write_buffer_flush_nocheck_rw(&self) -> Result<(), BchError> {
@@ -475,7 +473,7 @@ impl BtreeTrans<'_> {
 
     /// Flush what the btree write buffer holds, if anything - not waiting on
     /// a flush already running, and erofs_no_writes if the filesystem's
-    /// going read-only. It may leave the transaction unlocked.
+    /// going read-only.
     pub fn write_buffer_tryflush(&self) -> Result<(), BchError> {
         let fs = self.fs();
 
@@ -487,7 +485,9 @@ impl BtreeTrans<'_> {
             return fs.throw(Errcode::erofs_no_writes_wb_tryflush);
         };
 
-        self.write_buffer_flush_nocheck_rw()
+        let ret = self.write_buffer_flush_nocheck_rw();
+        self.unlock();
+        ret
     }
 }
 

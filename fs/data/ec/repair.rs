@@ -27,8 +27,7 @@ use crate::alloc::{disk_groups::Target, disk_groups_format::TargetEncoded};
 use crate::btree::bkey::{pos, BkeySC, BkeyV};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags,
-                         TransAttempt, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::data::ec::format::{Stripe, StripeRedundancy};
@@ -104,7 +103,7 @@ fn extent_good_in_buf(fs: &Fs, k: BkeySC<'_>, s: BkeySC<'_, Stripe<Validated>>, 
 /// @count: count the sb error as well as recording it - not when the read
 /// already counted the failure. @buf: the stripe as read, if it was; an extent
 /// that checks out against it isn't lost.
-pub fn record_lost_blocks(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, blocks: StripeBlockMask,
+pub fn record_lost_blocks(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, blocks: StripeBlockMask,
                           err: SbErrorId, count: bool, buf: Option<&StripeBuf>) {
     let fs = trans.fs();
 

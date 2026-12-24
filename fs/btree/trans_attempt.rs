@@ -412,8 +412,8 @@ impl<'t> TransAttempt<'t> {
         !self.trans.attempt_live()
     }
 
-    /// For what a step does to the transaction itself - a write buffer flush,
-    /// a nested loop - which ends this attempt.
+    /// For what a step does to the transaction itself - a nested loop - which
+    /// ends this attempt. A write buffer flush is the owner's: close().
     pub fn trans(&self) -> &BtreeTrans<'t> {
         self.check_live();
         &self.trans

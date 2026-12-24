@@ -899,7 +899,7 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
 /// data - it only shrinks keys - so it mustn't wait behind a reserve for a
 /// btree node. It's what copygc's btree node allocations get
 /// (watermark_hipri()), and no bucket reserve is below it.
-fn invalidate_one_bucket_by_bps(trans: &BtreeTrans<'_>, ca: &Dev, bucket: Bpos, generation: u8,
+fn invalidate_one_bucket_by_bps(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos, generation: u8,
                                 last_flushed: &mut WbMaybeFlush) -> Result<(), BchError>
 {
     let res = DiskReservation::new(trans.fs());

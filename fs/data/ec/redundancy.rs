@@ -27,7 +27,7 @@ use crate::alloc::backpointers::BpCoverage;
 use crate::alloc::capacity::DiskReservation;
 use crate::btree::bkey::{pos, BkeyI, BkeySC};
 use crate::btree::bkey::prelude::*;
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, UpdateTriggerFlags,
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, UpdateTriggerFlags,
                          Watermark};
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
@@ -79,7 +79,7 @@ impl Wants {
     }
 }
 
-pub(crate) fn stripe_decide(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, mut last_flushed: WbFlush<'_>)
+pub(crate) fn stripe_decide(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, mut last_flushed: WbFlush<'_>)
     -> Result<Change, BchError>
 {
     let fs = trans.fs();

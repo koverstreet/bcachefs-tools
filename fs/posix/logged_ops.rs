@@ -9,6 +9,7 @@
 use crate::btree::bkey::{pos, BkeyI, BkeySC, POS_MIN};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::btree::trans::TransGuard;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
                          TransAttempt, UpdateTriggerFlags};
 use crate::posix::logged_ops_format::LoggedOpsInum;
@@ -55,7 +56,7 @@ struct LoggedOp {
     /// repaired what they walk. Either pass resumes only the ops from before
     /// this mount: see note_unfinished().
     early:  bool,
-    resume: fn(&BtreeTrans<'_>, &mut BkeyI) -> Result<(), BchError>,
+    resume: fn(&TransGuard<'_>, &mut BkeyI) -> Result<(), BchError>,
 }
 
 const LOGGED_OPS: [LoggedOp; 4] = {

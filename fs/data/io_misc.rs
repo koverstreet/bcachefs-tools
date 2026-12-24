@@ -23,6 +23,7 @@ use crate::alloc::capacity::DiskReservation;
 use crate::alloc::foreground::{AllocWait, OpenBuckets, Watermark};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans,
                          CommitFlags, CommitOpts, TransAttempt, TransBkey, UpdateTriggerFlags};
+use crate::btree::trans::TransGuard;
 use crate::alloc::capacity::ReservationFlags;
 use crate::alloc::disk_groups::Target;
 use crate::alloc::write_point::WritePointSpecifier;
@@ -282,7 +283,7 @@ fn __resume_truncate(
 }
 
 /// For recovery's logged ops table.
-pub fn resume_truncate(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
+pub fn resume_truncate(trans: &TransGuard<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
     __resume_truncate(trans, op_k.arm::<LoggedOpTruncate>().expect("a truncate op"), None)
 }
 
@@ -548,7 +549,7 @@ fn __resume_finsert(
 }
 
 /// For recovery's logged ops table.
-pub fn resume_finsert(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
+pub fn resume_finsert(trans: &TransGuard<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
     __resume_finsert(trans, op_k.arm::<LoggedOpFinsert>().expect("a finsert op"), None)
 }
 

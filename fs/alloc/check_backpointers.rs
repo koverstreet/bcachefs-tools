@@ -368,9 +368,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
             nr_deletes += 1;
 
             if nr_deletes > 256 {
-                t.commit(None, CommitFlags::NO_ENOSPC)?;
-                t.trans().write_buffer_flush_sync()?;
-                return Err(t.restart(Errcode::transaction_restart_write_buffer_flush));
+                return Err(t.close(CommitFlags::NO_ENOSPC, |trans| trans.write_buffer_flush_sync()));
             }
 
             need_commit = true;

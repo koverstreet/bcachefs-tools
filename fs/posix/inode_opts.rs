@@ -20,8 +20,7 @@
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{spos, BkeyI, BkeySC, POS_MIN};
 use crate::util::{vstructs::Unvalidated, Printbuf, ToText};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
-                         TransAttempt, UpdateTriggerFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, CommitOpts, TransAttempt, UpdateTriggerFlags};
 use crate::btree::trans::TransGuard;
 use crate::alloc::disk_groups_format::TargetEncoded;
 use crate::data::compress::CompressionOptValue;
@@ -612,7 +611,7 @@ fn needs_scan(t: &TransAttempt<'_>, inum: u64) -> Result<(), BchError> {
 }
 
 /// Climb from the op's cursor to the root, a commit per level.
-pub fn resume_propagate(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
+pub fn resume_propagate(trans: &TransGuard<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
     let fs = trans.fs();
     let op = op_k.arm::<LoggedOpInodeOptPropagate>().expect("an inode_opt_propagate op");
     let inum = op.v.inum.get();

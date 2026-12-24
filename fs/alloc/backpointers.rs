@@ -668,7 +668,7 @@ impl BpExtents {
     }
 
     /// The flushes wait on other threads' updates, which may need our locks.
-    fn flush(&self, trans: &BtreeTrans<'_>) -> Result<(), BchError> {
+    fn flush(&self, trans: &TransGuard<'_>) -> Result<(), BchError> {
         trans.unlock();
         if let BpOwner::Bucket { .. } = self.owner {
             trans.fs().btree_interior_updates_flush();
@@ -729,7 +729,7 @@ impl BpExtents {
     }
 
     /// @walk returns whether its body stopped it.
-    fn checked(&self, trans: &BtreeTrans<'_>, mut walk: impl FnMut(&mut BpSums) -> Result<bool, BchError>)
+    fn checked(&self, trans: &TransGuard<'_>, mut walk: impl FnMut(&mut BpSums) -> Result<bool, BchError>)
         -> Result<BpCoverage, BchError>
     {
         let mut flushed = false;
@@ -748,7 +748,7 @@ impl BpExtents {
         }
     }
 
-    pub fn for_each<'t, F>(&self, trans: &'t BtreeTrans<'t>, flags: BtreeIterFlags,
+    pub fn for_each<'t, F>(&self, trans: &'t TransGuard<'t>, flags: BtreeIterFlags,
                            mut last_flushed: WbFlush<'_>, mut f: F) -> Result<BpCoverage, BchError>
     where
         F: for<'a, 'k, 'e> FnMut(&'a TransAttempt<'t>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
@@ -765,7 +765,7 @@ impl BpExtents {
     }
 
     /// @res put before each.
-    pub fn for_each_commit<'t, F>(&self, trans: &'t BtreeTrans<'t>, flags: BtreeIterFlags,
+    pub fn for_each_commit<'t, F>(&self, trans: &'t TransGuard<'t>, flags: BtreeIterFlags,
                                   mut last_flushed: WbFlush<'_>, res: Option<&DiskReserved>,
                                   opts: CommitOpts, mut f: F) -> Result<(), BchError>
     where

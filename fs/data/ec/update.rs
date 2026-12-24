@@ -22,6 +22,7 @@ use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts, TransAttempt,
                          UpdateTriggerFlags, Watermark};
+use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::data::ec::format::Stripe;
 use crate::data::extents_format::{ExtentStripePtr, BKEY_EXTENT_U64s_MAX};
@@ -211,7 +212,7 @@ fn stripe_update_extent(t: &TransAttempt<'_>, u: &mut BlockUpdate<'_, '_>, bp: B
     Ok(())
 }
 
-fn stripe_update_bucket(trans: &BtreeTrans<'_>, old: Block<'_>, new: Block<'_>, fresh: bool, watermark: Watermark)
+fn stripe_update_bucket(trans: &TransGuard<'_>, old: Block<'_>, new: Block<'_>, fresh: bool, watermark: Watermark)
     -> Result<(), BchError>
 {
     let fs = trans.fs();
@@ -256,7 +257,7 @@ pub(crate) fn stripe_update_inject_crash(trans: &BtreeTrans<'_>) -> Result<(), B
 /// The first @old_block_map.len() data blocks are carried from @old, the rest
 /// @new's own. A map that doesn't fit the two - a damaged op, resumed - is an
 /// error.
-pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, Stripe<Validated>>,
+pub(crate) fn stripe_update_extents<'k>(trans: &TransGuard<'_>, old: BkeySC<'k, Stripe<Validated>>,
                                         new: BkeySC<'k, Stripe<Validated>>, old_block_map: &[u8],
                                         watermark: Watermark)
     -> Result<(), BchError>
@@ -264,13 +265,13 @@ pub(crate) fn stripe_update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, 
     update_extents(trans, old, new, old_block_map, old_block_map.len(), watermark)
 }
 
-pub(crate) fn stripe_lower_extents(trans: &BtreeTrans<'_>, s: BkeySC<'_, Stripe<Validated>>, watermark: Watermark)
+pub(crate) fn stripe_lower_extents(trans: &TransGuard<'_>, s: BkeySC<'_, Stripe<Validated>>, watermark: Watermark)
     -> Result<(), BchError>
 {
     update_extents(trans, s, s, &[], s.v().nr_data() as usize, watermark)
 }
 
-fn update_extents<'k>(trans: &BtreeTrans<'_>, old: BkeySC<'k, Stripe<Validated>>,
+fn update_extents<'k>(trans: &TransGuard<'_>, old: BkeySC<'k, Stripe<Validated>>,
                       new: BkeySC<'k, Stripe<Validated>>, old_block_map: &[u8],
                       fresh_from: usize, watermark: Watermark)
     -> Result<(), BchError>
@@ -302,7 +303,7 @@ pub(crate) fn create_watermark(w: Watermark) -> Watermark {
     w.max(Watermark::copygc)
 }
 
-pub fn resume_logged_op(trans: &BtreeTrans<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
+pub fn resume_logged_op(trans: &TransGuard<'_>, op_k: &mut BkeyI) -> Result<(), BchError> {
     let fs = trans.fs();
     let op = op_k.arm::<LoggedOpStripeUpdate>().expect("a stripe update op");
     let (old_idx, new_idx) = (op.v.old_idx.get(), op.v.new_idx.get());
