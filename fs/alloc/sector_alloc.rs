@@ -394,8 +394,8 @@ impl<'f> LockedWritePoint<'f> {
     /// bucket.
     pub fn append_ptrs(&mut self, k: &mut DstRoomIn<BkeyI, &mut [u64]>, sectors: u32, cached: bool) {
         let (fs, user) = (self.fs, self.wp.alloc.data_type == DataType::user);
-        let g = self.g.as_mut().expect("locked till it's dropped");
-        assert!(sectors <= g.sectors_free, "{sectors} sectors from a write point with {} free", g.sectors_free);
+        let Some(g) = self.g.as_mut() else { crate::bug!() };
+        crate::bug_on!(sectors > g.sectors_free);
         g.sectors_free -= sectors;
         g.sectors_allocated = g.sectors_allocated.wrapping_add(u64::from(sectors));
 
@@ -403,14 +403,13 @@ impl<'f> LockedWritePoint<'f> {
             let ca = ob.ca();
             let mut ptr = ob.ptr_on(ca).with_cached(cached || (user && ca.mi.durability() == 0));
             if ob.flags.get(OpenBucketFlag::SEQ) {
-                assert!(self.extent != 0 && u64::from(self.extent) < ca.bucket_to_sector(1),
-                        "an append's pointer with no extent number, or one that could be an offset");
+                crate::bug_on!(self.extent == 0 || u64::from(self.extent) >= ca.bucket_to_sector(1));
                 ptr = ptr.with_offset(self.extent.into());
             }
             bkey_append_ptr(k, ptr).unwrap_or_else(|e| panic!("a write point's pointers past their key's room: {e}"));
 
             let free = ob.sectors_free.get();
-            assert!(sectors <= free, "{sectors} sectors from open bucket {} with {free} free", ob.idx().get());
+            crate::bug_on!(sectors > free);
             ob.sectors_free.set(free - sectors);
         }
     }

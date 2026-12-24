@@ -494,7 +494,8 @@ impl OpenBucketRef {
     /// before the device goes.
     pub fn ca(&self) -> &Dev {
         // SAFETY: an open bucket's device outlives it, as above
-        unsafe { self.fs().devs[usize::from(self.id().dev())].unguarded() }.expect("an open bucket's device")
+        let Some(ca) = (unsafe { self.fs().devs[usize::from(self.id().dev())].unguarded() }) else { crate::bug!() };
+        ca
     }
 
     /// Where its free space starts.
@@ -505,12 +506,14 @@ impl OpenBucketRef {
     #[inline]
     pub fn ptr_on(&self, ca: &Dev) -> ExtentPtr {
         let id = self.id();
+        let offset = (ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()))
+            .wrapping_sub(u64::from(self.sectors_free.get()));
 
-        ExtentPtr::new()
+        let Ok(ptr) = ExtentPtr::new()
             .with_generation(id.generation())
             .with_dev(id.dev())
-            .with_offset((ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()))
-                         .wrapping_sub(u64::from(self.sectors_free.get())))
+            .with_offset_checked(offset) else { crate::bug!() };
+        ptr
     }
 }
 

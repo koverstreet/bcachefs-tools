@@ -78,6 +78,62 @@ extern crate bcachefs_data_structures;
 #[cfg(kernel)]
 const __LOG_PREFIX: &[u8] = b"bcachefs\0";
 
+// The kernel build's panic!(), assert!()s and unreachable!(), before every
+// module: bug!(), bug_on!() - vstructs/lib.rs says why, and has the same.
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! panic {
+    () => { crate::bug!() };
+    ($($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug!()
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! unreachable {
+    () => { crate::bug!() };
+    ($($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug!()
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert {
+    ($cond:expr $(,)?) => { crate::bug_on!(!$cond) };
+    ($cond:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug_on!(!$cond)
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert_eq {
+    ($l:expr, $r:expr $(,)?) => {
+        match (&$l, &$r) { (l, r) => crate::bug_on!(!(*l == *r)) }
+    };
+    ($l:expr, $r:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        match (&$l, &$r) { (l, r) => crate::bug_on!(!(*l == *r)) }
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert_ne {
+    ($l:expr, $r:expr $(,)?) => {
+        match (&$l, &$r) { (l, r) => crate::bug_on!(*l == *r) }
+    };
+    ($l:expr, $r:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        match (&$l, &$r) { (l, r) => crate::bug_on!(*l == *r) }
+    }};
+}
+
 /// The kernel crate's concat_literals!(), for the asm the C preprocessor makes
 /// from the kernel's headers (os/linux_kernel/*_asm.rs.S, Makefile.rust): what C's asm
 /// macros expand to is string literals side by side, which Rust concatenates
@@ -216,7 +272,7 @@ pub mod locking;
 #[cfg_attr(not(kernel), path = "../os/linux_user/mod.rs")]
 pub mod os;
 pub use bcachefs_data_structures::list;
-pub use bcachefs_vstructs::{typeinfo, vstruct_family};
+pub use bcachefs_vstructs::{bug, bug_on, typeinfo, vstruct_family};
 pub mod util;
 /// The VFS, for its Rust entry points - kernel only.
 #[cfg(kernel)]

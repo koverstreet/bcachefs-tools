@@ -235,8 +235,7 @@ fn crc_width(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ExtentEntryType {
     } else if ExtentCrc128::fits(crc) {
         t::crc128
     } else {
-        panic!("a crc of checksum type {}, {} sectors, nonce {}: no entry holds it",
-               crc.csum_type.get(), crc.uncompressed_size, crc.nonce)
+        crate::bug!()
     }
 }
 

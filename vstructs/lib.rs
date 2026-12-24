@@ -88,6 +88,102 @@
 // The kernel build's cfgs are its .config's, which this crate doesn't declare,
 // as fs/mod.rs says.
 #![cfg_attr(kernel, allow(unexpected_cfgs))]
+// bug!()'s trap
+#![cfg_attr(kernel, feature(core_intrinsics, const_eval_select))]
+
+/// C's BUG(): in the kernel a trap, its oops at the call site - no message,
+/// as C's has none; in userspace a panic.
+#[macro_export]
+macro_rules! bug {
+    () => {{
+        #[cfg(kernel)]
+        $crate::trap();
+        #[cfg(not(kernel))]
+        panic!("BUG")
+    }};
+}
+
+#[cfg(kernel)]
+#[doc(hidden)]
+#[inline(always)]
+pub const fn trap() -> ! {
+    const fn in_const() -> ! {
+        ::core::panic!("BUG")
+    }
+    fn at_rt() -> ! {
+        core::intrinsics::abort()
+    }
+    core::intrinsics::const_eval_select((), in_const, at_rt)
+}
+
+// The kernel build's panic!(), assert!()s and unreachable!(): bug!(), bug_on!(),
+// their messages type-checked, not built - a test and a trap, where a
+// formatted panic is dozens of bytes of argument setup. Written out at each
+// crate root, before its modules: a macro-expanded macro_rules! can't shadow
+// the prelude's. fs/mod.rs has the same.
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! panic {
+    () => { crate::bug!() };
+    ($($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug!()
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! unreachable {
+    () => { crate::bug!() };
+    ($($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug!()
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert {
+    ($cond:expr $(,)?) => { crate::bug_on!(!$cond) };
+    ($cond:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        crate::bug_on!(!$cond)
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert_eq {
+    ($l:expr, $r:expr $(,)?) => {
+        match (&$l, &$r) { (l, r) => crate::bug_on!(!(*l == *r)) }
+    };
+    ($l:expr, $r:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        match (&$l, &$r) { (l, r) => crate::bug_on!(!(*l == *r)) }
+    }};
+}
+
+#[cfg(kernel)]
+#[allow(unused_macros)]
+macro_rules! assert_ne {
+    ($l:expr, $r:expr $(,)?) => {
+        match (&$l, &$r) { (l, r) => crate::bug_on!(*l == *r) }
+    };
+    ($l:expr, $r:expr, $($arg:tt)+) => {{
+        if false { let _ = ::core::format_args!($($arg)+); }
+        match (&$l, &$r) { (l, r) => crate::bug_on!(*l == *r) }
+    }};
+}
+
+/// C's BUG_ON().
+#[macro_export]
+macro_rules! bug_on {
+    ($cond:expr) => {
+        if $cond {
+            $crate::bug!()
+        }
+    };
+}
 
 pub mod dst_room;
 pub mod typeinfo;
