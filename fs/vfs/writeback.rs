@@ -43,8 +43,9 @@ use crate::util::alloc::{AllocError, Box};
 use crate::os::blkdev::plugged;
 use crate::os::bio::{BioRange, BioVecs, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
+use crate::util::rcu_pending::RcuPool;
 use crate::util::refcount::TryRefcount;
-use crate::util::task::{exclusive_size, CallerQueue, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::task::{CallerQueue, Exclusive, Resume, Spawn, TaskPool, TaskSlot};
 use crate::util::alloc::flags;
 use core::cell::Cell;
 use crate::os::kernel::unlikely;
@@ -81,15 +82,14 @@ struct Io {
     len:         u32,
 }
 
-type Pool = &'static Mempool<WritepageFut<'static>>;
-type Slot = TaskSlot<'static, Io, WritepageFut<'static>, Pool, Exclusive>;
+type Pool = TaskPool<Io, WritepageFut<'static>>;
+type Slot = TaskSlot<'static, Io, WritepageFut<'static>, &'static Pool, Exclusive>;
 
-static WRITEPAGES: Late<Mempool<WritepageFut<'static>>, ModuleInit> = ::pin_init::zeroed();
+static WRITEPAGES: Late<Pool, ModuleInit> = ::pin_init::zeroed();
 static WRITEPAGE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<Io, WritepageFut<'static>, Pool>();
-    WRITEPAGES.init(m, || Mempool::with_size(4, size))?;
+    WRITEPAGES.init(m, || RcuPool::rcu(4))?;
     Ok(WRITEPAGE_BVECS.init(m, || BvecMempool::new(4))?)
 }
 

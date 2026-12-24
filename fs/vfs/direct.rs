@@ -28,8 +28,8 @@ use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::unlikely;
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
-use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, waiter, Resume, Spawn, TaskSlot};
+use crate::util::rcu_pending::RcuPool;
+use crate::util::task::{waiter, Resume, Spawn, TaskPool, TaskSlot};
 use core::pin::pin;
 use core::ptr::NonNull;
 use cstruct_macros::{args_stored_once, in_place};
@@ -37,21 +37,47 @@ use pin_init::{pin_data, pin_init, stack_pin_init};
 
 type F = ReadFlags;
 type Splits<'s> = Scope<'s, Result<(), BchError>, waiter::Async>;
-type DioPool = &'static Mempool<DioFut<'static, Pinned>>;
-type SplitPool = &'static Mempool<SplitFut<'static, 'static, Pinned>>;
+type DioPool<P> = TaskPool<DioRead<P>, DioFut<'static, P>>;
+type SplitPool<P> = TaskPool<DioRead<P>, SplitFut<'static, 'static, P>>;
 
-static DIOS: Late<Mempool<DioFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
-static SPLITS: Late<Mempool<SplitFut<'static, 'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
+static DIOS_PINNED: Late<DioPool<Pinned>, ModuleInit> = ::pin_init::zeroed();
+static DIOS_CALLERS: Late<DioPool<Callers>, ModuleInit> = ::pin_init::zeroed();
+static SPLITS_PINNED: Late<SplitPool<Pinned>, ModuleInit> = ::pin_init::zeroed();
+static SPLITS_CALLERS: Late<SplitPool<Callers>, ModuleInit> = ::pin_init::zeroed();
 static DIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 static SPLIT_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
+/// The pools a dio read's boxes come from, by its pages.
+trait DioPools: UserPage {
+    fn dios() -> &'static DioPool<Self>;
+    fn splits() -> &'static SplitPool<Self>;
+}
+
+impl DioPools for Pinned {
+    fn dios() -> &'static DioPool<Self> {
+        &DIOS_PINNED
+    }
+
+    fn splits() -> &'static SplitPool<Self> {
+        &SPLITS_PINNED
+    }
+}
+
+impl DioPools for Callers {
+    fn dios() -> &'static DioPool<Self> {
+        &DIOS_CALLERS
+    }
+
+    fn splits() -> &'static SplitPool<Self> {
+        &SPLITS_CALLERS
+    }
+}
+
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let dio = exclusive_size::<DioRead<Pinned>, DioFut<'static, Pinned>, DioPool>()
-        .max(exclusive_size::<DioRead<Callers>, DioFut<'static, Callers>, DioPool>());
-    let split = exclusive_size::<DioRead<Pinned>, SplitFut<'static, 'static, Pinned>, SplitPool>()
-        .max(exclusive_size::<DioRead<Callers>, SplitFut<'static, 'static, Callers>, SplitPool>());
-    DIOS.init(m, || Mempool::with_size(4, dio))?;
-    SPLITS.init(m, || Mempool::with_size(1, split))?;
+    DIOS_PINNED.init(m, || RcuPool::rcu(4))?;
+    DIOS_CALLERS.init(m, || RcuPool::rcu(4))?;
+    SPLITS_PINNED.init(m, || RcuPool::rcu(1))?;
+    SPLITS_CALLERS.init(m, || RcuPool::rcu(1))?;
     DIO_BVECS.init(m, || BvecMempool::new(4))?;
     Ok(SPLIT_BVECS.init(m, || BvecMempool::new(1))?)
 }
@@ -59,8 +85,10 @@ pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
 pub fn pools_exit(q: &Quiesced<'_>) {
     SPLIT_BVECS.exit(q);
     DIO_BVECS.exit(q);
-    SPLITS.exit(q);
-    DIOS.exit(q);
+    SPLITS_CALLERS.exit(q);
+    SPLITS_PINNED.exit(q);
+    DIOS_CALLERS.exit(q);
+    DIOS_PINNED.exit(q);
 }
 
 type Ret = Result<usize, BchError>;
@@ -123,7 +151,7 @@ async fn split_task<'h, 's, P: UserPage>(split: &'h mut DioRead<P>, fs: &'s Fs, 
 /// What's left of @iter past the dio's first bio, in splits.
 #[inline(never)]
 #[args_stored_once]
-async fn read_splits<P: UserPage>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, mut offset: u64,
+async fn read_splits<P: DioPools>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, mut offset: u64,
                                   inum: SubvolInum, flags: F, should_dirty: bool) -> Result<(), BchError> {
     stack_pin_init!(let gather = Gather::new());
     let splits: Splits<'_> = Scope::new(&gather);
@@ -136,7 +164,7 @@ async fn read_splits<P: UserPage>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, 
     let started = core::iter::from_fn(|| (iter.get().count() != 0).then(|| {
         let (opts, err_report) = (rbio.opts, rbio.err_report.clone());
         let nr_vecs = iter.get().bio_pages();
-        let mut split = TaskSlot::exclusive_bio_in(&*SPLITS, &SPLIT_BVECS, nr_vecs, c::req_op_REQ_OP_READ,
+        let mut split = TaskSlot::exclusive_bio_in(P::splits(), &SPLIT_BVECS, nr_vecs, c::req_op_REQ_OP_READ,
             |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol, err_report, b.init()) }? BchError))
             .expect("a split's box: its pool waits for an element");
         let pages = split.home().get_mut().rbio.bio.get_mut();
@@ -151,7 +179,7 @@ async fn read_splits<P: UserPage>(fs: &Fs, rbio: &Rbio, iter: &mut CallersIter, 
 }
 
 #[in_place(DioFut, DioStart)]
-async fn dio_task<'h, P: UserPage>(dio: &'h mut DioRead<P>, end: End, mut iter: CallersIter, mut offset: u64,
+async fn dio_task<'h, P: DioPools>(dio: &'h mut DioRead<P>, end: End, mut iter: CallersIter, mut offset: u64,
                                    inum: SubvolInum, flags: F, count: usize) {
     let fs = end.inode().fs();
     let should_dirty = iter.get().user_backed();
@@ -195,7 +223,7 @@ fn read<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
     }
 }
 
-fn read_of<'k, P: UserPage>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
+fn read_of<'k, P: DioPools>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>, flags: F,
                             err_report: Option<&ReadErrReport>) -> Result<Taken<'k, usize>, BchError>
 {
     let inode = req.inode();
@@ -220,7 +248,7 @@ fn read_of<'k, P: UserPage>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIte
     let inum = inode.inum();
     let flags = F::retry_if_stale | F::may_promote | F::user_mapped | flags;
     let err_report = err_report.map(ReadErrReport::get);
-    let dio = TaskSlot::exclusive_bio_in(&*DIOS, &DIO_BVECS, iter.bio_pages(), c::req_op_REQ_OP_READ,
+    let dio = TaskSlot::exclusive_bio_in(P::dios(), &DIO_BVECS, iter.bio_pages(), c::req_op_REQ_OP_READ,
         |b| pin_init!(DioRead::<P> { rbio <- Rbio::new(opts, inum.subvol, err_report, b.init()) }? BchError))
         .expect("a dio's box: its pool waits for an element");
 

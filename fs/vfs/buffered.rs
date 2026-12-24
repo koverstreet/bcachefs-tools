@@ -42,9 +42,9 @@ use crate::os::kernel::PAGE_SIZE;
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::snapshots::subvolume::for_each_in_subvolume_max;
-use crate::util::mempool::Mempool;
+use crate::util::rcu_pending::RcuPool;
 use crate::util::sleep::Sleep;
-use crate::util::task::{exclusive_size, waiter, TaskSlot, WaitSync};
+use crate::util::task::{waiter, TaskPool, TaskSlot, WaitSync};
 use crate::{btree_trans, c, ratelimit};
 use crate::util::errno::Errno;
 use core::pin::Pin;
@@ -218,12 +218,11 @@ impl PinnedDrop for ReadBio {
 
 /// A read's box is freed when its task is done, after the read - when the
 /// filesystem may be gone: so from a pool of the module's.
-static READS: Late<Mempool<read::ExtentFut<'static>>, ModuleInit> = ::pin_init::zeroed();
+static READS: Late<TaskPool<ReadBio, read::ExtentFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<ReadBio, read::ExtentFut<'static>, &'static Mempool<read::ExtentFut<'static>>>();
-    READS.init(m, || Mempool::with_size(1, size))?;
+    READS.init(m, || RcuPool::rcu(1))?;
     Ok(READ_BVECS.init(m, || BvecMempool::new(1))?)
 }
 

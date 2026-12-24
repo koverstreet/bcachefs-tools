@@ -25,8 +25,8 @@ use crate::format::Btree;
 use crate::fs::{Fs, WriteRef};
 use crate::os::bio::{BioRange, BioVecs, Bvec, BvecMempool, Holds};
 use crate::util::alloc::AllocError;
-use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, requeue, CallerQueue, Exclusive, Resume, Spawn, TaskSlot};
+use crate::util::rcu_pending::RcuPool;
+use crate::util::task::{requeue, CallerQueue, Exclusive, Resume, Spawn, TaskPool, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
 use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely};
@@ -71,22 +71,40 @@ struct Dio<P: UserPage> {
     len:       u32,
 }
 
-type Pool = &'static Mempool<DioWriteFut<'static, Pinned>>;
-type Slot<P> = TaskSlot<'static, Dio<P>, DioWriteFut<'static, P>, Pool, Exclusive>;
+type Pool<P> = TaskPool<Dio<P>, DioWriteFut<'static, P>>;
+type Slot<P> = TaskSlot<'static, Dio<P>, DioWriteFut<'static, P>, &'static Pool<P>, Exclusive>;
 
-static DIO_WRITES: Late<Mempool<DioWriteFut<'static, Pinned>>, ModuleInit> = ::pin_init::zeroed();
+static DIO_WRITES_PINNED: Late<Pool<Pinned>, ModuleInit> = ::pin_init::zeroed();
+static DIO_WRITES_CALLERS: Late<Pool<Callers>, ModuleInit> = ::pin_init::zeroed();
 static DIO_WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
+/// The pool a dio write's box comes from, by its pages.
+trait DioPool: UserPage {
+    fn pool() -> &'static Pool<Self>;
+}
+
+impl DioPool for Pinned {
+    fn pool() -> &'static Pool<Self> {
+        &DIO_WRITES_PINNED
+    }
+}
+
+impl DioPool for Callers {
+    fn pool() -> &'static Pool<Self> {
+        &DIO_WRITES_CALLERS
+    }
+}
+
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<Dio<Pinned>, DioWriteFut<'static, Pinned>, Pool>()
-        .max(exclusive_size::<Dio<Callers>, DioWriteFut<'static, Callers>, Pool>());
-    DIO_WRITES.init(m, || Mempool::with_size(4, size))?;
+    DIO_WRITES_PINNED.init(m, || RcuPool::rcu(4))?;
+    DIO_WRITES_CALLERS.init(m, || RcuPool::rcu(4))?;
     Ok(DIO_WRITE_BVECS.init(m, || BvecMempool::new(4))?)
 }
 
 pub fn pools_exit(q: &Quiesced<'_>) {
     DIO_WRITE_BVECS.exit(q);
-    DIO_WRITES.exit(q);
+    DIO_WRITES_CALLERS.exit(q);
+    DIO_WRITES_PINNED.exit(q);
 }
 
 fn check_range_allocated(fs: &Fs, inum: SubvolInum, mut offset: u64, size: u64,
@@ -339,7 +357,7 @@ pub fn direct_write<'k>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>) -
     }
 }
 
-fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>)
+fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut IovIter<'_>)
     -> Result<Taken<'k, usize>, BchError>
 {
     let mapping = k.file().mapping();
@@ -387,7 +405,7 @@ fn direct_write_of<'k, P: UserPage>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Io
 
         let mut pages = BioVecs::<Holds<P>>::new_in(DIO_WRITE_BVECS.alloc());
         pages.reserve(nr_vecs.into()).expect("a dio write's bvecs: their pool waits for an element");
-        let mut task = Slot::<P>::exclusive_in::<_, BchError>(&*DIO_WRITES, pin_init!(Dio::<P> {
+        let mut task = Slot::<P>::exclusive_in::<_, BchError>(P::pool(), pin_init!(Dio::<P> {
             pos:       ki_pos,
             fdm:       FdmEntry::new(mapping),
             extending,
