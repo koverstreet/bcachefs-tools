@@ -60,12 +60,14 @@
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, NoRoom, TransBkey}};
-use crate::data_structures::dst_room::{Cursor, DstInit, Slot};
+use crate::data_structures::dst_room::{collect, Collect, Cursor, DstInit, Room, Slot};
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val, BKEY_U64s_MAX};
 use crate::fs::Fs;
+use crate::btree::bkey::pack::bkey_words;
+use crate::os::kernel::copy_u64s_small;
 use crate::typeinfo::{StructInfo, TypeInfo};
 use crate::util::thin::ThinMut;
-use crate::util::vstructs::{checked, ArmRef,
+use crate::util::vstructs::{cast_plain_slice, checked, ArmRef,
     DstDefault, DstHead, InState, Plain, SelfSized, SetLen, State, Unsized, Unvalidated, Validated, Whole};
 use sum_refinements::{Form, Payload, Retype, SumRefinement};
 
@@ -195,6 +197,10 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     pub fn val_bytes(&self) -> &'a [u8] {
         // SAFETY: its value follows its header, as long as u64s says, for 'a
         unsafe { core::slice::from_raw_parts(self.v.cast::<u8>().as_ptr(), self.k.val_bytes()) }
+    }
+
+    pub fn val_u64s(&self) -> &'a [u64] {
+        unsafe { core::slice::from_raw_parts(self.v.cast::<u64>().as_ptr(), self.k.val_u64s()) }
     }
 
     pub(crate) fn val_ptr(&self) -> NonNull<Val> {
@@ -446,87 +452,112 @@ where
     }
 }
 
+pub type KeyInit<V, I> = Collect<AnyKey<Validated>, V, I>;
+
 impl BkeyI {
-    pub fn new<V: ?Sized + ValTag, I: DstInit<V>>(p: Bpos, v: I) -> KeyInit<V, I> {
-        KeyInit { p, v, _v: PhantomData }
+    pub fn new<V: ?Sized + ValTag + Unsized, I: DstInit<V>>(p: Bpos, v: I) -> KeyInit<V, I> {
+        Self::with_header(Bkey { p: p.into(), ..Bkey::new() }, v)
+    }
+
+    pub fn with_header<V: ?Sized + ValTag + Unsized, I: DstInit<V>>(k: Bkey, v: I) -> KeyInit<V, I> {
+        collect(Bkey { type_: V::Tag::TYPE.0 as u8, ..k }, v)
     }
 }
 
-pub struct KeyInit<V: ?Sized, I> {
-    p:  Bpos,
-    v:  I,
-    _v: PhantomData<fn(&V)>,
-}
-
-impl<V, I> DstInit<BkeyI<V>> for KeyInit<V, I>
+unsafe impl<V, I> DstInit<BkeyI<V>> for KeyInit<V, I>
 where
     V: ?Sized + ValTag + Unsized,
     I: DstInit<V>,
     BkeyI<V>: SelfSized,
 {
-    fn size(&self) -> Result<usize, NoRoom> {
-        BkeyI::<V>::fits((size_of::<Bkey>() + self.v.size()?).next_multiple_of(size_of::<u64>()))
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        DstInit::<AnyKey<Validated>>::size_at(self, at)
     }
 
-    unsafe fn init(self, slot: Slot<BkeyI<V>>) {
-        let h = Bkey { u64s: (slot.bytes() / size_of::<u64>()) as u8, type_: V::Tag::TYPE.0 as u8, p: self.p.into(), ..Bkey::new() };
-        unsafe {
-            (&raw mut (*slot.ptr()).k).write(h);
-            self.v.init(slot.rest(size_of::<Bkey>()));
-        }
+    #[inline]
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        // a key of V's type, its type_ V's tag
+        DstInit::<AnyKey<Validated>>::init(self, room, at)
     }
 }
 
-impl<V, I, S> DstInit<AnyKey<S>> for KeyInit<V, I>
+unsafe impl<V, I> DstInit<AnyKey<Unvalidated>> for KeyInit<V, I>
 where
     V: ?Sized + ValTag + Unsized,
     I: DstInit<V>,
-    S: KeyState,
-    Validated: Implies<S>,
-    BkeyI<V>: SelfSized,
 {
-    fn size(&self) -> Result<usize, NoRoom> {
-        DstInit::<BkeyI<V>>::size(self)
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        DstInit::<AnyKey<Validated>>::size_at(self, at)
     }
 
-    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
-        unsafe { DstInit::<BkeyI<V>>::init(self, slot.cast()) }
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        DstInit::<AnyKey<Validated>>::init(self, room, at)
     }
 }
 
 impl<S: KeyState, C: Cursor<AnyKey<S>>> KeyCursor<S> for C {}
 
-impl<V, S> DstInit<AnyKey<S>> for BkeySC<'_, V>
+unsafe impl<V, S> DstInit<AnyKey<S>> for BkeySC<'_, V>
 where
     V: ?Sized + BkeyVal<State: Implies<S>>,
     S: KeyState,
 {
-    fn size(&self) -> Result<usize, NoRoom> {
-        Ok(self.k.bytes())
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        Ok(at + self.k.bytes())
     }
 
-    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
-        let (v, k) = (BkeySC::from(self).val_bytes(), slot.ptr());
-        unsafe {
-            (&raw mut (*k).k).write(*self.k);
-            core::ptr::copy_nonoverlapping(v.as_ptr(), (&raw mut (*k).v).cast::<u8>(), v.len());
-            slot.zero_from(self.k.bytes());
-        }
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        let n = self.k.bytes();
+        unsafe { copy_key_u64s(room.slot::<AnyKey<S>>(at, n)?, &bkey_words(self.k), BkeySC::from(self).val_u64s()) };
+        Ok(n)
     }
 }
 
-impl<V, S> DstInit<AnyKey<S>> for &BkeyI<V>
+/// A key's u64s, @words, copied into @slot a u64 at a time, inline:
+/// memcpy_u64s_small().
+///
+/// # Safety
+/// They're a T, as long as its header says - or, for one any bytes are,
+/// will say once the caller sets it.
+#[inline(always)]
+pub(crate) unsafe fn copy_key_words<'a, T: ?Sized + Unsized>(mut slot: Slot<'a, T>, words: &[u64]) -> &'a mut T {
+    let dst = unsafe { core::slice::from_raw_parts_mut(slot.base().cast::<u64>(), words.len()) };
+    copy_u64s_small(dst, words);
+    unsafe { slot.assume_made(size_of_val(words)) }
+}
+
+/// copy_key_words() of a key in two parts, @head then @tail: a header apart
+/// from its value.
+///
+/// # Safety
+/// As copy_key_words()'s, of both.
+#[inline(always)]
+pub(crate) unsafe fn copy_key_u64s<'a, T: ?Sized + Unsized>(mut slot: Slot<'a, T>, head: &[u64], tail: &[u64])
+    -> &'a mut T
+{
+    let n = head.len() + tail.len();
+    let dst = unsafe { core::slice::from_raw_parts_mut(slot.base().cast::<u64>(), n) };
+    let (h, t) = dst.split_at_mut(head.len());
+    copy_u64s_small(h, head);
+    copy_u64s_small(t, tail);
+    unsafe { slot.assume_made(n * size_of::<u64>()) }
+}
+
+unsafe impl<V, S> DstInit<AnyKey<S>> for &BkeyI<V>
 where
     V: ?Sized + BkeyVal<State: Implies<S>>,
     S: KeyState,
     BkeyI<V>: SelfSized,
 {
-    fn size(&self) -> Result<usize, NoRoom> {
-        Ok(self.k.bytes())
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        Ok(at + self.k.bytes())
     }
 
-    unsafe fn init(self, slot: Slot<AnyKey<S>>) {
-        unsafe { BkeySC::from(self).init(slot) }
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        let n = self.k.bytes();
+        let words = cast_plain_slice::<u64>(self.as_bytes()).expect("a key is whole u64s");
+        unsafe { copy_key_words(room.slot::<AnyKey<S>>(at, n)?, words) };
+        Ok(n)
     }
 }
 

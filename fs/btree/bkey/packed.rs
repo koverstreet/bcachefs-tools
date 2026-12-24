@@ -5,15 +5,16 @@
 
 use core::cmp::Ordering;
 use core::ptr::NonNull;
-use crate::btree::bkey::{AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, Implies, In, KeyState};
-use crate::data_structures::dst_room::{DstInit, NoRoom, Slot};
+use crate::btree::bkey::{copy_key_words, AnyKey, AnyKeyS, AnyKeySC, AnyVal, BKEY_U64S, BkeyS, BkeySC, BkeyVal, Implies,
+    In, KeyState};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Room};
 use sum_refinements::SumRefinement;
 use crate::btree::node::NodeMeta;
 use crate::format::{Bkey, BkeyFormat, BkeyType, Bpos, KEY_FORMAT_CURRENT};
 use crate::os::kernel::likely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{cast_plain, cast_plain_slice, cast_plain_slice_mut, from_bytes_mut, get, plain_bytes, plain_bytes_mut, ArmRef,
-    Plain, State, Unvalidated, Validated};
+use crate::util::vstructs::{cast, cast_plain, cast_plain_slice, cast_plain_slice_mut, from_bytes_mut, get,
+    plain_bytes, plain_bytes_mut, ArmRef, Plain, State, Unvalidated, Validated};
 
 pub use crate::format::BkeyP;
 
@@ -262,7 +263,7 @@ impl NodeMeta {
  */
 impl<'a> From<&'a AnyKey<Unvalidated>> for &'a BkeyP<Unvalidated> {
     fn from(k: &'a AnyKey<Unvalidated>) -> Self {
-        BkeyP::from_bytes(k.as_bytes()).expect("a bkey_i is a packed key")
+        cast(k.as_bytes()).expect("a bkey_i is a packed key")
     }
 }
 
@@ -285,14 +286,27 @@ impl<'a> TryFrom<&'a mut BkeyP<Unvalidated>> for &'a mut AnyKey<Unvalidated> {
     }
 }
 
-/// A key, unpacked, is a packed key in the current format: its copy is made
-/// as one.
-impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated>> for BkeySC<'_, V> {
-    fn size(&self) -> Result<usize, NoRoom> {
-        DstInit::<AnyKey<Unvalidated>>::size(self)
+/// A packed key's copy.
+unsafe impl<S: State> DstInit<BkeyP<Unvalidated>> for &BkeyP<S> {
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        Ok(at + self.bytes())
     }
 
-    unsafe fn init(self, slot: Slot<BkeyP<Unvalidated>>) {
-        unsafe { DstInit::<AnyKey<Unvalidated>>::init(self, slot.cast()) }
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        let n = self.bytes();
+        unsafe { copy_key_words(room.slot::<BkeyP<Unvalidated>>(at, n)?, self.as_slice()) };
+        Ok(n)
+    }
+}
+
+/// A key, unpacked, is a packed key in the current format: its copy is made
+/// as one.
+unsafe impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated>> for BkeySC<'_, V> {
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        DstInit::<AnyKey<Unvalidated>>::size_at(self, at)
+    }
+
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        DstInit::<AnyKey<Unvalidated>>::init(self, room, at)
     }
 }

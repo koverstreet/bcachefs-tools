@@ -761,7 +761,7 @@ use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, Replica, Replica
 use crate::data_structures::{array_vec::ArrayVec, dst_room::DstInit};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
-    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, CsumType};
+    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::{maybe_locked::Owner, MaybeLocked, MemallocFlags, SpinLockIrq};
 use crate::debug::trace::events;
@@ -1032,8 +1032,8 @@ impl BatchKeys<'_> {
         self.0.get().reserve(u64s)
     }
 
-    pub(crate) fn push_with<R>(&mut self, init: impl DstInit<BkeyI>, f: impl FnOnce(&mut BkeyI) -> R) -> R {
-        f(self.0.get().push_mut(init))
+    pub(crate) fn push(&mut self, init: impl DstInit<BkeyI>) {
+        self.0.get().push(init)
     }
 }
 
@@ -1463,7 +1463,7 @@ fn inline_data_key(st: &mut WriteState<'_>, keys: &mut WriteKeys, data: BioRange
 
     let sectors = data.len() >> 9;
     let p = st.pos.with_offset(st.pos.offset + u64::from(sectors));
-    let version = op.version;
+    let k = Bkey { p: p.into(), size: sectors, bversion: op.version, ..Bkey::new() };
 
     let data = data.take(data_len);
     let val_bytes = ty.min_val_size() + data_len as usize;
@@ -1472,14 +1472,12 @@ fn inline_data_key(st: &mut WriteState<'_>, keys: &mut WriteKeys, data: BioRange
     keys.reserve(room)?;
     st.pos = p;
 
-    let id = if ty == BkeyType::inline_data_v2 {
+    if ty == BkeyType::inline_data_v2 {
         let csum = InlineDataCsum::new(fs, &op.opts, data, pad);
-        keys.push_mut(BkeyI::new(p, InlineDataV2::new(csum, data)))
+        keys.push(BkeyI::with_header(k, InlineDataV2::new(csum, data)));
     } else {
-        keys.push_mut(BkeyI::new(p, InlineData::new(data)))
-    };
-    id.k.size = sectors;
-    id.k.bversion = version;
+        keys.push(BkeyI::with_header(k, InlineData::new(data)));
+    }
     Ok(())
 }
 

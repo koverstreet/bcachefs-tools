@@ -103,7 +103,7 @@ impl FoundBtreeNode {
         v.min_key = self.min_key.into();
         v.set_range_updated(self.range_updated);
 
-        NodeKey::init(BkeyI::new(self.max_key, BtreePtrV2::new(&v, self.ptrs.iter().map(Into::into))))
+        NodeKey::init(BkeyI::new(self.max_key, BtreePtrV2::new(&v, self.ptrs.iter())))
             .expect("a found node's pointers, in a node key")
     }
 }

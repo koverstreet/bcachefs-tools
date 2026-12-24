@@ -757,8 +757,8 @@ impl<'t> TransAttempt<'t> {
         self.trans.kmalloc_grow(layout.size().next_multiple_of(size_of::<u64>()), crate::ret_ip!())
     }
 
-    pub fn bkey_copy(&self, k: impl BkeyV<Holds: ValidatedVal>) -> Result<TransBkey<'_, 't>, BchError> {
-        TransBkey::new_in(k.as_sc(), self.allocator())
+    pub fn bkey_copy(&self, k: impl DstInit<BkeyI>) -> Result<TransBkey<'_, 't>, BchError> {
+        TransBkey::new_in(k, self.allocator())
     }
 
     pub fn bkey_reassemble<V: MutBkey<Mut = V> + ValidatedVal + ?Sized>(&self, k: BkeySC<'_, V>)

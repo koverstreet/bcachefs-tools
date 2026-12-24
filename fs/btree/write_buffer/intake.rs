@@ -254,7 +254,7 @@ impl<'a> Intake<'a> {
                     prt!(out, "{}", BkeySC::from(k).to_text(fs));
                 });
 
-                let new = AccountingKey::init(BtreeWriteBufferedKeyInit { journal_seq: 0, k: BkeySC::from(k) })
+                let new = AccountingKey::init(BtreeWriteBufferedKeyInit { journal_seq: 0, k })
                     .unwrap_or_else(|e| panic!("an accounting key, in an accounting key's room: {e}"));
 
                 b.inc.accounting.push(new)?;

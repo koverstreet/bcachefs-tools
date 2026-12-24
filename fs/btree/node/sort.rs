@@ -12,7 +12,6 @@ use crate::btree::node::keys::{key_at, keys_in};
 use crate::btree::node::{BsetAppender, BtreeNode, BtreeNrKeys, NodeContents, NodeContentsView, NodeMeta};
 use crate::btree::path::{LockedNode, Write};
 use crate::data_structures::array_vec::ArrayVec;
-use crate::data_structures::dst_room::CopyOf;
 use crate::format::{Bkey, BtreeNodeFirstEntry, BtreeNodeEntry, Bpos};
 use crate::fs::Fs;
 use crate::locking::MemallocFlags;
@@ -21,6 +20,7 @@ use crate::os::time::Instant;
 use crate::types::Le64;
 use crate::util::alloc::Box;
 use crate::util::mempool::Mempool;
+use crate::util::once_either::Either;
 use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::Head;
@@ -487,20 +487,20 @@ impl BsetAppender<'_, '_> {
     /// node's format, unpacked if it doesn't pack there - not needing a
     /// whiteout.
     pub(crate) fn repack_key(&mut self, src: &NodeMeta, k: ThinRef<'_, BkeyP>, repack: bool) {
-        let k = if !repack {
-            self.push(CopyOf(k.get().as_unvalidated()))
+        let mut u = Bkey::new();
+        let init = if !repack {
+            Either::Left(k.get())
         } else {
             let k_f = if k.is_packed() { &src.format } else { &BKEY_FORMAT_CURRENT };
             match bkey::transform(&self.t.meta.format, k_f, k) {
-                Some(p) => self.push(p),
+                Some(p) => Either::Right(Either::Left(p)),
                 None => {
-                    let mut u = Bkey::new();
                     let Ok(k) = k.get().disassemble(src, &mut u);
-                    self.push(k)
+                    Either::Right(Either::Right(k))
                 }
             }
         };
-        k.set_needs_whiteout(false);
+        self.push(init).set_needs_whiteout(false);
     }
 }
 

@@ -70,8 +70,9 @@
 //! longer than no value, has none. A List's walk measures each entry with a
 //! Measure: SelfLen, the entry's own head, or a table - the filesystem's
 //! extent entry sizes, which know types newer than this code. What writes an
-//! entry checks it against the walk's measure, assert_len(), so the walk
-//! reads back what was written.
+//! entry checks it against the walk's measure in debug builds,
+//! debug_assert_len(): that the walk reads back what was written is init()'s
+//! contract - a constructor's own bug, never what's on disk.
 //!
 //! Lists. List<E> is a container's tail, its words running to the
 //! container's end. ListBuf<E, B> is a List of its own that grows - its
@@ -225,7 +226,7 @@ use core::mem::MaybeUninit;
 use core::convert::Infallible;
 use core::fmt::Debug;
 use core::ops::{Deref, Range};
-use crate::dst_room::{DstInit, DstRoom, DstRoomIn, NoRoom, ReserveIn, VecStorage};
+use crate::dst_room::{fits_in, made_bytes, CopyOf, DstInit, DstRoom, NoRoom, ReserveIn, Room, Slot, VecStorage};
 use core::alloc::AllocError;
 use pin_init::Zeroable;
 
@@ -986,19 +987,18 @@ macro_rules! vstruct_family {
 
     // A whole value, by value, is its form in place's constructor
     (@whole_init $by_value:ty) => {
-        impl $crate::dst_room::DstInit<<$by_value as $crate::InState>::In<$crate::Validated>> for $by_value {
+        unsafe impl $crate::dst_room::DstInit<<$by_value as $crate::InState>::In<$crate::Validated>> for $by_value {
             #[inline]
-            fn size(&self) -> ::core::result::Result<usize, $crate::dst_room::NoRoom> {
-                Ok(::core::mem::size_of::<Self>())
+            fn size_at(&self, at: usize) -> ::core::result::Result<usize, $crate::dst_room::NoRoom> {
+                Ok(at + ::core::mem::size_of::<Self>())
             }
 
             #[inline]
-            unsafe fn init(self, slot: $crate::dst_room::Slot<<$by_value as $crate::InState>::In<$crate::Validated>>) {
-                let n = ::core::mem::size_of::<Self>();
-                unsafe {
-                    ::core::ptr::copy_nonoverlapping((&raw const self).cast::<u8>(), slot.start(), n);
-                    slot.zero_from(n);
-                }
+            fn init<R: $crate::dst_room::Room>(self, room: &mut R, at: usize) -> ::core::result::Result<usize, R::Err> {
+                let slot = room.slot::<<$by_value as $crate::InState>::In<$crate::Validated>>(at, ::core::mem::size_of::<Self>())?;
+                // the same bytes, in place
+                unsafe { slot.copy_of(&self) };
+                Ok(::core::mem::size_of::<Self>())
             }
         }
     };
@@ -1425,10 +1425,7 @@ pub trait SetLen: DstHead {
     fn set_len(h: &mut Self::Head, bytes: usize);
 
     fn fits(bytes: usize) -> Result<usize, NoRoom> {
-        if bytes > Self::MAX_BYTES {
-            return Err(NoRoom { need: bytes, have: Self::MAX_BYTES });
-        }
-        Ok(bytes)
+        fits_in(bytes, Self::MAX_BYTES)
     }
 }
 
@@ -1666,9 +1663,11 @@ impl<E: ?Sized> ListEnd<E> for Exact {
 pub trait Measure<E: ?Sized> {
     fn len_in(&self, b: &[u8]) -> Result<usize, VStructError>;
 
-    fn assert_len(&self, b: &[u8]) {
-        let len = self.len_in(b).unwrap_or_else(|e| panic!("an entry its List can't measure: {e}"));
-        assert_eq!(len, b.len(), "{}: an entry its List measures as another length", core::any::type_name::<E>());
+    fn debug_assert_len(&self, b: &[u8]) {
+        if cfg!(debug_assertions) {
+            let len = self.len_in(b).unwrap_or_else(|e| panic!("an entry its List can't measure: {e}"));
+            assert_eq!(len, b.len(), "{}: an entry its List measures as another length", core::any::type_name::<E>());
+        }
     }
 }
 
@@ -1891,9 +1890,8 @@ impl<E: ?Sized, End> List<E, Validated, End> {
     /// zeroes past the last: what a section's list ends at, or pads to its
     /// end with.
     pub fn rewrite<R>(&mut self, f: impl FnOnce(&mut ListWriter<'_, E>) -> R) -> R {
-        let rest = plain_bytes_mut(&mut self.words);
-        rest.fill(0);
-        f(&mut ListWriter { rest, written: 0, _entry: PhantomData })
+        self.words.fill(0);
+        f(&mut ListWriter::new(&mut self.words))
     }
 }
 
@@ -1982,43 +1980,32 @@ where
 }
 
 pub struct ListWriter<'a, E: ?Sized> {
-    rest:    &'a mut [u8],
-    written: usize,
-    _entry:  PhantomData<fn(&E)>,
+    slot: Slot<'a, List<E, Validated>>,
+    at:   usize,
+}
+
+fn no_room<E: ?Sized>(e: NoRoom) -> VStructError {
+    VStructError::Overrun { ty: core::any::type_name::<E>(), want: e.need, have: e.have }
 }
 
 impl<'a, E: ?Sized> ListWriter<'a, E> {
     pub fn new<U: Plain>(room: &'a mut [U]) -> Self {
         const { assert!(align_of::<U>() >= align_of::<u64>(), "a List written into storage less aligned than its words") };
-        ListWriter { rest: plain_bytes_mut(room), written: 0, _entry: PhantomData }
-    }
-
-    pub fn push_list(&mut self, l: &List<E, Validated>) -> Result<(), VStructError> {
-        let b = l.as_bytes();
-        if b.len() > self.rest.len() {
-            return Err(self.overrun(b.len()));
-        }
-        self.take(b.len()).copy_from_slice(b);
-        Ok(())
-    }
-
-    fn overrun(&self, want: usize) -> VStructError {
-        VStructError::Overrun { ty: core::any::type_name::<E>(), want, have: self.rest.len() }
-    }
-
-    fn take(&mut self, len: usize) -> &'a mut [u8] {
-        let (slot, rest) = core::mem::take(&mut self.rest).split_at_mut(len);
-        self.rest = rest;
-        self.written += len;
-        slot
+        ListWriter { slot: unsafe { Slot::new(room.as_mut_ptr().cast(), size_of_val(room)) }, at: 0 }
     }
 
     pub fn u64s(&self) -> usize {
-        self.written.div_ceil(size_of::<u64>())
+        self.at.div_ceil(size_of::<u64>())
     }
 
     pub fn room(&self) -> usize {
-        self.rest.len() / size_of::<u64>()
+        (self.slot.room() - self.at) / size_of::<u64>()
+    }
+
+    pub fn push_list(&mut self, l: &List<E, Validated>) -> Result<(), VStructError> {
+        self.at += self.slot.slot::<List<E, Validated>>(self.at, size_of_val(l)).map_err(no_room::<E>)?
+            .copy(l).as_bytes().len();
+        Ok(())
     }
 
     #[inline(always)]
@@ -2027,13 +2014,10 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
         E: Unsized,
         SelfLen: Measure<E>,
     {
-        let len = init.size().map_err(|e| self.overrun(e.need))?;
-        if len > self.rest.len() {
-            return Err(self.overrun(len));
-        }
-        let slot = self.take(len);
-        unsafe { init.init(crate::dst_room::Slot::new(slot.as_mut_ptr(), len)) };
-        SelfLen.assert_len(slot);
+        let n = init.init(&mut self.slot, self.at).map_err(no_room::<E>)?;
+        SelfLen.debug_assert_len(unsafe { made_bytes(&mut self.slot, self.at, n) });
+        // what it made is in its room, past at
+        self.at = self.at.wrapping_add(n);
         Ok(())
     }
 }
@@ -2111,24 +2095,18 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
         self.buf.truncate(0)
     }
 
-    fn set_u64s(&mut self, u64s: usize) {
-        self.buf.truncate(u64s)
-    }
-
     pub fn push(&mut self, init: impl DstInit<E>) {
-        self.push_mut(init);
+        self.extend(init);
     }
 
     pub fn push_mut(&mut self, init: impl DstInit<E>) -> &mut E {
-        let init = init.measured().unwrap_or_else(|e| panic!("a List entry: {e}"));
-        DstRoomIn::<E, _>::new_with(self.extend(init.bytes().div_ceil(size_of::<u64>())), init)
-            .unwrap_or_else(|e| panic!("a List entry, in the room extend() made for it: {e}"))
-            .into_mut()
+        self.extend(init)
     }
 
-    fn extend(&mut self, u64s: usize) -> &mut [u64] {
-        self.buf.extend_zeroed(u64s)
-            .unwrap_or_else(|e| panic!("a List entry of {u64s} u64s, past the room reserve() made: {e}"))
+    #[inline]
+    fn extend<T: ?Sized + Unsized>(&mut self, init: impl DstInit<T>) -> &mut T {
+        let Ok(e) = self.buf.extend_init(init) else { crate::bug!() };
+        e
     }
 
     pub fn append(&mut self, src: &mut Self) {
@@ -2149,7 +2127,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
     }
 
     fn move_u64s(&mut self, src: &mut Self, u64s: usize) {
-        self.extend(u64s).copy_from_slice(&src.buf.elems()[..u64s]);
+        self.extend::<[u64]>(CopyOf(&src.buf.elems()[..u64s]));
         src.remove_u64s(0, u64s);
     }
 
@@ -2169,7 +2147,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
         let mut c = self.list_mut().compact();
         let r = f(&mut c);
         let bytes = c.finish();
-        self.set_u64s(bytes / size_of::<u64>());
+        self.buf.truncate(bytes / size_of::<u64>());
         r
     }
 

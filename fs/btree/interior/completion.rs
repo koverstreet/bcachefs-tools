@@ -215,7 +215,7 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
         let level = u32::from(i.level) + 1;
         key_delete_trigger(t, btree, level, &i.key)?;
 
-        t.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_overwrite::of(BkeySC::from(&*i.key))))?;
+        t.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_overwrite::of(&*i.key)))?;
     }
 
     for i in u.owned.borrow().new_nodes.iter() {
@@ -225,7 +225,7 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
             Pointee::Deleted(pos) => {
                 // A merge's, which the parent has had since the merge
                 t.journal_entry_add(JsetEntry::new(btree.0 as u8, (level + 1) as u8,
-                                                   jset_entry_btree_keys::of(BkeySC::from(BkeyI::<Deleted>::at(pos).as_ref()))))?;
+                                                   jset_entry_btree_keys::of(BkeyI::<Deleted>::at(pos).as_ref())))?;
                 continue;
             }
         };
@@ -266,9 +266,9 @@ fn nodes_written_trans<'t>(t: &'t TransAttempt<'t>, u: &BtreeUpdate, held: &mut 
         key_trigger(t, &mut op)?;
 
         if root {
-            t.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_btree_root::of(BkeySC::from(k.as_ref()))))?;
+            t.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_btree_root::of(k.as_ref())))?;
         } else {
-            t.journal_entry_add(JsetEntry::new(btree.0 as u8, (level + 1) as u8, jset_entry_btree_keys::of(BkeySC::from(k.as_ref()))))?;
+            t.journal_entry_add(JsetEntry::new(btree.0 as u8, (level + 1) as u8, jset_entry_btree_keys::of(k.as_ref())))?;
         }
 
         // The parent's copy in memory, the split's, given the key - a noop the

@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeySC};
+use crate::btree::bkey::{BKEY_U64S, BkeyI};
 use crate::btree::write_buffer::{BtreeWriteBufferedKey, BtreeWriteBufferedKeyInit, SEQ_U64S, WbKeyRef};
 use crate::format::Bkey;
 use crate::os::kernel::prefetch;
@@ -124,7 +124,7 @@ impl WbKeys {
 
     /// @k, from journal entry @seq, in room the caller checked.
     pub(super) fn push(&mut self, live: &KeysLiveMut, seq: u64, k: &BkeyI) {
-        self.0.push(BtreeWriteBufferedKeyInit { journal_seq: seq, k: BkeySC::from(k) });
+        self.0.push(BtreeWriteBufferedKeyInit { journal_seq: seq, k });
         self.publish(live);
     }
 

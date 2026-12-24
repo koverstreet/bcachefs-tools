@@ -201,7 +201,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
             Some((_, bp)) => bp.set_idx(idx),
             None if idx != 0 => {
                 let end = self.entries_end();
-                self.insert_entry(fs, end, (&ExtentReconcileBp::new().with_idx(idx)).into())?;
+                self.insert_entry(fs, end, ExtentEntry::reconcile_bp(&ExtentReconcileBp::new().with_idx(idx)))?;
             }
             None => {}
         }

@@ -10,7 +10,8 @@ use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::extents_format::{self, ExtentEntryType};
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
-use crate::data::ptrs::{extent_nonce, CrcEntry};
+use crate::data::ptrs::{extent_nonce, CrcPack};
+use crate::util::once_either::Either;
 use crate::data::write::{write_op_error, BatchKept, BatchKeys, WRITE_BUFS, WRITE_BVECS, ExtentBuf, ExtentVecs, WriteState,
     WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
@@ -19,7 +20,7 @@ use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
-use crate::format::{Bversion, Csum, CompressionType, CsumType};
+use crate::format::{Bkey, Bversion, Csum, CompressionType, CsumType};
 use pin_init::init;
 
 fn csum_differs(a: Csum, b: Csum) -> bool {
@@ -38,14 +39,12 @@ fn init_append_extent(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, wp: &mu
 
     let (pos, cached) = (st.pos, st.op.has(w::cached));
     let crc_entry = (crc.csum_type != CsumType::none || crc.compression_type != CompressionType::none || crc.nonce != 0)
-        .then(|| CrcEntry::pack(&crc, ExtentEntryType::crc32));
-    let ptrs = wp.take_ptrs(crc.compressed_size, cached);
-    let entries = crc_entry.iter().map(CrcEntry::entry).chain(ptrs.iter().map(Into::into));
+        .then_some(CrcPack(&crc, ExtentEntryType::crc32));
+    let entries = crc_entry.into_iter().map(Either::Left)
+        .chain(wp.take_ptrs(crc.compressed_size, cached).map(Either::Right));
 
-    keys.push_with(BkeyI::new(pos, extents_format::Extent::new(entries)), |e| {
-        e.k.size = crc.live_size;
-        e.k.bversion = version;
-    });
+    let k = Bkey { p: pos.into(), size: crc.live_size, bversion: version, ..Bkey::new() };
+    keys.push(BkeyI::with_header(k, extents_format::Extent::new(entries)));
 }
 
 #[derive(Default)]

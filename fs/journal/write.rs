@@ -20,7 +20,7 @@ use crate::btree::write_buffer;
 use crate::c;
 use crate::data::dev_bio::{DevBio, DevErrs};
 use crate::data::extents_format::{Extent, ExtentPtr};
-use crate::data::ptrs::{BkeyVPtrs, Ptrs, PtrsMut};
+use crate::data::ptrs::{BkeyVPtrs, ExtentEntry, Ptrs, PtrsMut};
 use crate::data::write_replicas::{CloneSet, InFlight, IoRefs, Refs, ReplicaErrs};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
@@ -205,7 +205,7 @@ pub type JsetExtent = DstRoomIn<BkeyI, [Align8; BKEY_U64S + REPLICAS_MAX as usiz
 #[cstruct_macros::incoherent]
 impl JsetExtent {
     pub fn empty() -> Self {
-        Self::init(BkeyI::new(POS_MIN, Extent::new([]))).expect("an extent with no pointers, in a journal key")
+        Self::init(BkeyI::new(POS_MIN, Extent::new([] as [&ExtentPtr; 0]))).expect("an extent with no pointers, in a journal key")
     }
 }
 
@@ -474,7 +474,7 @@ fn __write_alloc(j: &Journal, a: &mut WriteAlloc, key: &mut JsetExtent, seq: u64
 
         let mut k = TransBkey::from_cursor(key.room_mut()).arm::<PtrsMut>().expect("a journal key: an extent");
         let end = k.entries_end();
-        k.insert_entry(fs, end, (&ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx)).into())
+        k.insert_entry(fs, end, ExtentEntry::ptr(&ExtentPtr::new().with_offset(offset).with_dev(ca.dev_idx)))
             .expect("a journal key's pointers fit in key_pad");
         chosen.set(ca.dev_idx.into(), true);
 

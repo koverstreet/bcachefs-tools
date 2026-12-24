@@ -339,7 +339,7 @@ pub type NodeKey = DstRoomIn<BkeyI, [u64; BKEY_BTREE_PTR_U64s_MAX]>;
 
 /// A new node's: an empty btree_ptr.
 fn empty_key() -> NodeKey {
-    NodeKey::init(BkeyI::new(POS_MIN, BtreePtr::new([]))).expect("an empty btree_ptr, in a node key")
+    NodeKey::init(BkeyI::new(POS_MIN, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0]))).expect("an empty btree_ptr, in a node key")
 }
 
 /// A node's key, as it's peeked at unlocked: its words.

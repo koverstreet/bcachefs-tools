@@ -76,7 +76,7 @@ use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstI
 use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, Align8, ArmOf, Entries,
                             EntriesMut, Head, List, ListWriter, SelfLen, State, Unsized, Unvalidated, VStructError,
                             Validated};
-use crate::btree::bkey::{AnyKey, BkeySC, ValidatedVal, BKEY_U64S};
+use crate::btree::bkey::{AnyKey, BKEY_U64S};
 use cstruct_macros::{bitfield, stable_enum, grown, tagged_union, unsized_vstruct, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 
 pub use crate::alloc::accounting_format::{DataType, DataTypes};
@@ -1825,7 +1825,7 @@ macro_rules! jset_entry_keys {
 
         impl $name<Validated> {
             /// A copy of @k - any form of key, of any type.
-            pub fn of<'a, V: ?Sized + ValidatedVal>(k: BkeySC<'a, V>) -> impl DstInit<Self> + 'a {
+            pub fn of<'a>(k: impl DstInit<AnyKey<Validated>> + Clone + 'a) -> impl DstInit<Self> + 'a {
                 collect::<Self, List<AnyKey<Validated>, Validated>, _>(Default::default(),
                                                                          entries_by(SelfLen, core::iter::once(k)))
             }

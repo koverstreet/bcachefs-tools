@@ -9,7 +9,7 @@ use core::cmp::Ordering;
 use crate::btree::bkey::format::{bkey_fields, fls64, u64_bitmask, BKEY_FORMAT_CURRENT, FIELDS,
     NR_FIELDS};
 use crate::btree::bkey::packed::BadU64s;
-use crate::btree::bkey::{spos, BKEY_U64S, BkeyP, BposFields};
+use crate::btree::bkey::{copy_key_u64s, spos, BKEY_U64S, BkeyP, BposFields};
 use crate::btree::node::{BkeyUnpackField, NodeMeta};
 use crate::debug::params::debug_check_bkey_unpack;
 use crate::format::BkeyField::{self, *};
@@ -17,7 +17,7 @@ use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{dst_room::{CopyOf, DstInit, DstRoomIn, NoRoom, Slot, Storage}, plain_bytes, plain_bytes_mut, State,
+use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, NoRoom, Room, Storage}, plain_bytes, plain_bytes_mut, State,
     Unvalidated};
 use crate::util::{Printbuf, ToText};
 
@@ -118,7 +118,7 @@ fn word(k: &[u64], p: u32) -> u64 {
     k.get(p as usize).copied().unwrap_or(0)
 }
 
-fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
+pub(crate) fn bkey_words(k: &Bkey) -> [u64; BKEY_U64S] {
     let mut w = [0u64; BKEY_U64S];
     plain_bytes_mut(&mut w).copy_from_slice(plain_bytes(k));
     w
@@ -603,20 +603,16 @@ pub struct Packed<'a> {
     pub(crate) val: &'a [u64],
 }
 
-impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
-    fn size(&self) -> Result<usize, NoRoom> {
-        Ok(self.key.bytes() + size_of_val(self.val))
+unsafe impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        Ok(at + self.key.bytes() + size_of_val(self.val))
     }
 
-    unsafe fn init(self, slot: Slot<BkeyP<Unvalidated>>) {
-        let (key, val) = (self.key.bytes(), size_of_val(self.val));
-        let p = slot.start();
-        unsafe {
-            CopyOf(&*self.key).init(Slot::new(p, key));
-            core::ptr::copy_nonoverlapping(self.val.as_ptr().cast::<u8>(), p.add(key), val);
-            slot.zero_from(key + val);
-            (*slot.ptr()).set_u64s(slot.bytes() / size_of::<u64>());
-        }
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        let n = self.key.bytes() + size_of_val(self.val);
+        let slot = room.slot::<BkeyP<Unvalidated>>(at, n)?;
+        unsafe { copy_key_u64s(slot, self.key.as_slice(), self.val) }.set_u64s(n / size_of::<u64>());
+        Ok(n)
     }
 }
 

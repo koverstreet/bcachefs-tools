@@ -148,20 +148,20 @@
 //! its tag; walk(), over a run of them (ArmWalk). No storage is made: HEAD
 //! and the arms have their own definitions.
 //!
-//! Or, `#[storage(ENTRY)] #[tag(by FN: TYPE)] #[size(table)]`, each value is
+//! Or, `#[storage(ENTRY)] #[tag(by GET[, SET]: TYPE)] #[size(table)]`, each value is
 //! an entry of a List, as long as the List's Measure says - a table, kept by
 //! what owns the List, which knows tags newer than this version: an extent
 //! entry's, the superblock's. ENTRY is a family's type, X<S> each state's; its
-//! tag is FN of the entry, not a field - an extent entry's, the lowest set
-//! bit of its first word. Each arm is plain data, all of an entry. What's
+//! tag is GET of the entry, not a field - an extent entry's, the lowest set
+//! bit of its first word - and SET writes it. With SET, a reference to an arm
+//! is a constructor of its entry: its bytes, then its tag, written - nothing
+//! to check. Each arm is plain data, all of an entry. What's
 //! generated is the arms' enum by reference, NAME<'a> - an arm, or Unknown,
 //! its tag and bytes, a tag this version doesn't know - and NAMEMut<'a>, to
 //! edit; on the enum ty(), bytes(), and arm_bytes(), an arm's size by its
 //! tag; and on the storage ty(), typed(), and typed_mut(). An arm is edited
 //! as its type, never as bytes, so a typed edit keeps the tag the arm's own
-//! bits hold. Each arm's type is ArmOf the storage, and a reference to one
-//! upcasts, From, to a reference to the entry it is - checked that its bits
-//! say so.
+//! bits hold. Each arm's type is ArmOf the storage.
 //!
 //! The declaration is parsed into a TaggedUnion, which generate() takes.
 
@@ -193,8 +193,8 @@ struct TaggedUnion {
     /// #[tag(FIELD..)]: the tag's field, and its accessor.
     tag_field: Ident,
     tag_ty:    syn::Type,
-    /// #[tag(by FN: TYPE)]: the tag is FN(&storage).
     tag_by:    Option<syn::Path>,
+    tag_set:   Option<syn::Path>,
     /// An open #[tag_enum]: the tag as handed out, a newtype over an integer
     /// the tag widens to - or none, the tag as it is.
     tag_enum:  Option<syn::Type>,
@@ -318,7 +318,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
     let module = module.ok_or_else(|| err("no `in MODULE;` - NAME_match!, which expands where it's used, \
                                             names the arms' enum by it"))?;
 
-    let mut tag: Option<(Ident, Option<syn::Path>, syn::Type)> = None;
+    let mut tag: Option<(Ident, Option<(syn::Path, Option<syn::Path>)>, syn::Type)> = None;
     let (mut tag_enum, mut tag_mask): (Option<EnumDef>, _) = (None, None);
     let (mut storage, mut pad, mut size, mut packed) = (None, None, None, false);
     for a in &ours {
@@ -328,13 +328,20 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
             "tag" => tag = Some(a.parse_args_with(|i: ParseStream<'_>| {
                 let field: Ident = i.parse()?;
                 let by = match field == "by" && !i.peek(Token![:]) {
-                    true  => Some(i.parse::<syn::Path>()?),
+                    true  => {
+                        let get = i.parse::<syn::Path>()?;
+                        let set = match i.parse::<Option<Token![,]>>()? {
+                            Some(_) => Some(i.parse::<syn::Path>()?),
+                            None    => None,
+                        };
+                        Some((get, set))
+                    }
                     false => None,
                 };
                 i.parse::<Token![:]>()?;
                 let field = if by.is_some() { format_ident!("ty") } else { field };
                 Ok((field, by, i.parse()?))
-            }).map_err(|_| err("#[tag(FIELD: TYPE)] or #[tag(by FN: TYPE)]"))?),
+            }).map_err(|_| err("#[tag(FIELD: TYPE)] or #[tag(by GET[, SET]: TYPE)]"))?),
             "tag_enum" => {
                 let (e, mask) = stable_enum::tag_enum_masked(a.parse_args().map_err(bad)?)
                     .map_err(|m| err(&format!("#[tag_enum(..)]: {m}")))?;
@@ -356,7 +363,8 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
             _ => unreachable!(),
         }
     }
-    let (tag_field, tag_by, tag_ty) = tag.ok_or_else(|| err("no #[tag(..)]"))?;
+    let (tag_field, by, tag_ty) = tag.ok_or_else(|| err("no #[tag(..)]"))?;
+    let (tag_by, tag_set) = by.map_or((None, None), |(get, set)| (Some(get), set));
 
     let (body, defs) = arm_defs(body);
     let arms = stable_enum::arms(body, &Vec::new(), true).map_err(|m| err(&m))?;
@@ -384,6 +392,7 @@ fn enum_form(input: TokenStream) -> Result<(Decl, TaggedUnion, TokenStream), Str
         tag_field,
         tag_ty,
         tag_by,
+        tag_set,
         tag_enum: tag_enum_ty,
         arms: arms.iter().map(|a| TaggedArm {
             name: a.name.clone(), ty: a.ty.clone().expect("typed arms"), value: a.value.clone(),
@@ -727,27 +736,55 @@ impl Gen<'_> {
         let tag_consts = quote!(#(const #consts: #tag_ty = #values;)*);
         let doc = format!(" One of {name}'s arms, all of an entry - or Unknown, a tag this\n \
                            version doesn't know, which its List's table steps over.");
+        let entry_init = tu.tag_set.as_ref().map(|set| quote! {
+            unsafe impl<'a, S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for #en<'a> {
+                #[inline]
+                fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
+                    Ok(at + self.bytes().len())
+                }
+
+                #[inline(always)]
+                fn init<R: #vs::dst_room::Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+                    let (ty, bytes) = (self.ty(), self.bytes());
+                    // an arm's bytes are its entry's, its tag written
+                    #set(unsafe { room.slot::<#s_ty<S>>(at, bytes.len())?.copy_of(bytes) }, ty);
+                    Ok(bytes.len())
+                }
+            }
+        });
         let ups = arms.iter().zip(&values).map(|(a, v)| {
-            let ty = &a.ty;
-            let msg = format!("tagged_union! {name}: an arm {} whose bits say it's another", a.name);
+            let (ty, arm) = (&a.ty, &a.name);
+            let init = tu.tag_set.as_ref().map(|_| quote! {
+                unsafe impl<'a, S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for &'a #ty {
+                    #[inline]
+                    fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
+                        Ok(at + ::core::mem::size_of::<#ty>())
+                    }
+
+                    #[inline]
+                    fn init<R: #vs::dst_room::Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+                        #vs::dst_room::DstInit::<#s_ty<S>>::init(#en::#arm(self), room, at)
+                    }
+                }
+
+                unsafe impl<S: #vs::InPlace> #vs::dst_room::DstInit<#s_ty<S>> for #ty {
+                    #[inline]
+                    fn size_at(&self, at: usize) -> Result<usize, #vs::dst_room::NoRoom> {
+                        #vs::dst_room::DstInit::<#s_ty<S>>::size_at(&self, at)
+                    }
+
+                    #[inline]
+                    fn init<R: #vs::dst_room::Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+                        #vs::dst_room::DstInit::<#s_ty<S>>::init(&self, room, at)
+                    }
+                }
+            });
             quote! {
+                #init
+
                 impl<S: #vs::InPlace> crate::util::vstructs::ArmOf<#s_ty<S>> for #ty {
                     type Tag = #tag_ty;
                     const TAG: #tag_ty = #v;
-                }
-
-                impl<'a, S: #vs::InPlace> From<&'a #ty> for &'a #s_ty<S> {
-                    fn from(arm: &'a #ty) -> Self {
-                        const {
-                            assert!(::core::mem::align_of::<#ty>() >= <#s_ty<S> as #vs::Unsized>::ALIGN);
-                            assert!(::core::mem::size_of::<#ty>() %
-                                    ::core::mem::size_of::<<#s_ty<S> as #vs::Unsized>::Elem>() == 0);
-                        }
-                        let b = #vs::plain_bytes(arm);
-                        let e: &#s_ty<S> = unsafe { &*<#s_ty<S> as #vs::Unsized>::from_raw(b.as_ptr(), b.len()) };
-                        assert!(e.ty() == #v, #msg);
-                        e
-                    }
                 }
             }
         });
@@ -790,6 +827,8 @@ impl Gen<'_> {
                     None
                 }
             }
+
+            #entry_init
 
             impl #en_mut<'_> {
                 #vis fn as_entry(&self) -> #en<'_> {

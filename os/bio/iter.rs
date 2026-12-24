@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::{Bio, BioVec};
-use crate::data_structures::dst_room::{DstInit, NoRoom, Slot};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Room};
 use crate::util::alloc::{Alloc, Box};
 use crate::util::volatile::VolatileSlice;
 use crate::c;
@@ -208,18 +208,16 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
 }
 
 /// Its bytes, copied out: what they're collected into.
-impl<V: Borrow<c::bio_vec>> DstInit<[u8]> for BioRange<'_, V> {
-    fn size(&self) -> Result<usize, NoRoom> {
-        Ok(self.len() as usize)
+unsafe impl<V: Borrow<c::bio_vec>> DstInit<[u8]> for BioRange<'_, V> {
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        Ok(at + self.len() as usize)
     }
 
-    unsafe fn init(self, slot: Slot<[u8]>) {
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
         let n = self.len() as usize;
-        assert!(n <= slot.bytes(), "a bio range of {n} bytes, collected into a slot of {}", slot.bytes());
-        unsafe {
-            self.copy_to_raw(slot.start());
-            slot.zero_from(n);
-        }
+        let mut slot = room.slot::<[u8]>(at, n)?;
+        unsafe { self.copy_to_raw(slot.elems().as_mut_ptr().cast()) };
+        Ok(n)
     }
 }
 

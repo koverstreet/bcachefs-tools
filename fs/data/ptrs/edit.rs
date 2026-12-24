@@ -6,8 +6,8 @@
 
 use super::*;
 use crate::btree::{bkey::{BkeyI, BkeyS, KeyCursor}, iter::TransBkey};
-use crate::data_structures::dst_room::CopyOf;
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
+use crate::data_structures::dst_room::{DstInit, NoRoom, Room};
 use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, ExtentEntryType, ExtentCrc128, ExtentCrc64,
     ExtentFlags};
 
@@ -116,7 +116,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     /// Insert @entries, in order, at @at, the entries from there moving up:
     /// __extent_entry_insert(); at entries_end(), appended. NoRoom if the
     /// key's room can't hold them, and the key's as it was.
-    pub fn insert_entries(&mut self, fs: &Fs, at: EntryPos, entries: &[&AnyExtentEntry<Validated>])
+    pub fn insert_entries(&mut self, fs: &Fs, at: EntryPos, entries: &[ExtentEntry<'_>])
         -> Result<(), C::Err>
     {
         let end = at == self.entries_end();
@@ -125,7 +125,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
                 "no entry at u64 {} of a key's entries, to insert at", at.0);
         // each put in ahead of the one after it
         for (i, e) in entries.iter().rev().enumerate() {
-            if let Err(err) = c.insert(CopyOf(*e)) {
+            if let Err(err) = c.insert(*e) {
                 (0..i).for_each(|_| c.remove_current());
                 return Err(err);
             }
@@ -134,7 +134,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
     }
 
     /// insert_entries() of one.
-    pub fn insert_entry(&mut self, fs: &Fs, at: EntryPos, entry: &AnyExtentEntry<Validated>)
+    pub fn insert_entry(&mut self, fs: &Fs, at: EntryPos, entry: ExtentEntry<'_>)
         -> Result<(), C::Err>
     {
         self.insert_entries(fs, at, &[entry])
@@ -149,7 +149,7 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
             return Ok(());
         }
 
-        self.insert_entry(fs, EntryPos(0), (&ExtentFlagsEntry::new().with_flags(flags)).into())
+        self.insert_entry(fs, EntryPos(0), ExtentEntry::flags(&ExtentFlagsEntry::new().with_flags(flags)))
     }
 
     /// @p inserted where its crc applies: its pointer, after its stripe_ptr if
@@ -177,12 +177,12 @@ impl<C: KeyCursor> TransBkey<'_, '_, PtrsMut, C> {
             self.entries_end()
         };
 
-        let mut entries = ArrayVec::<&AnyExtentEntry<Validated>, 3>::new();
+        let mut entries = ArrayVec::<ExtentEntry<'_>, 3>::new();
         entries.extend(crc.as_ref().map(CrcEntry::entry));
         if let Some(ec) = &p.ec {
-            entries.push(ec.into());
+            entries.push(ExtentEntry::stripe_ptr(ec));
         }
-        entries.push((&p.ptr).into());
+        entries.push(ExtentEntry::ptr(&p.ptr));
         self.insert_entries(fs, at, &entries)
     }
 
@@ -235,6 +235,27 @@ pub(crate) enum CrcEntry {
     Crc128(ExtentCrc128),
 }
 
+impl CrcEntry {
+    /// @crc as the smallest crc entry it packs into, of type @min or larger.
+    pub(crate) fn pack(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> Self {
+        use crate::data::extents_format::ExtentEntryType as t;
+
+        match crc_width(crc, min) {
+            t::crc32 => Self::Crc32(ExtentCrc32::pack_fitting(crc)),
+            t::crc64 => Self::Crc64(ExtentCrc64::pack_fitting(crc)),
+            _        => Self::Crc128(ExtentCrc128::pack_fitting(crc)),
+        }
+    }
+
+    pub(crate) fn entry(&self) -> ExtentEntry<'_> {
+        match self {
+            Self::Crc32(e)  => ExtentEntry::crc32(e),
+            Self::Crc64(e)  => ExtentEntry::crc64(e),
+            Self::Crc128(e) => ExtentEntry::crc128(e),
+        }
+    }
+}
+
 /// The smallest crc entry type @crc fits, of type @min or larger:
 /// bch2_extent_crc_append()'s choice.
 #[inline(always)]
@@ -252,23 +273,24 @@ fn crc_width(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ExtentEntryType {
     }
 }
 
-impl CrcEntry {
-    /// @crc as the smallest crc entry it packs into, of type @min or larger.
-    pub(crate) fn pack(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> Self {
-        use crate::data::extents_format::ExtentEntryType as t;
+/// The crc entry @crc packs into, of type @min or larger, made where it goes:
+/// bch2_extent_crc_append().
+#[derive(Clone, Copy)]
+pub(crate) struct CrcPack<'a>(pub &'a ExtentCrcUnpacked, pub ExtentEntryType);
 
-        match crc_width(crc, min) {
-            t::crc32 => Self::Crc32(ExtentCrc32::pack_fitting(crc)),
-            t::crc64 => Self::Crc64(ExtentCrc64::pack_fitting(crc)),
-            _        => Self::Crc128(ExtentCrc128::pack_fitting(crc)),
-        }
+unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for CrcPack<'_> {
+    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
+        DstInit::<AnyExtentEntry<S>>::size_at(&CrcEntry::pack(self.0, self.1).entry(), at)
     }
 
-    pub(crate) fn entry(&self) -> &AnyExtentEntry<Validated> {
-        match self {
-            Self::Crc32(e)  => e.into(),
-            Self::Crc64(e)  => e.into(),
-            Self::Crc128(e) => e.into(),
+    #[inline(never)]
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        use crate::data::extents_format::ExtentEntryType as t;
+
+        match crc_width(self.0, self.1) {
+            t::crc32 => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc32::pack_fitting(self.0), room, at),
+            t::crc64 => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc64::pack_fitting(self.0), room, at),
+            _        => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc128::pack_fitting(self.0), room, at),
         }
     }
 }

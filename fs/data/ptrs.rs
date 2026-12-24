@@ -54,7 +54,7 @@ mod read;
 mod ops;
 mod mask;
 
-pub(crate) use edit::CrcEntry;
+pub(crate) use edit::CrcPack;
 pub use mask::{brand, Branded, PtrBits, PtrMask};
 pub use read::{dev_to_text, BkeyVRead, DevIoFailures, IoFailures};
 pub use ops::{bkey_ptrs_to_text, bkey_ptrs_validate, ptr_swab};

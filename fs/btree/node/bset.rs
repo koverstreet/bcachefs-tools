@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::mem::offset_of;
-use crate::btree::bkey::{BkeyI, BkeyP, BkeySC, BkeyV, Packed, PackedPos};
+use crate::btree::bkey::{BkeyI, BkeyP, BkeyV, Packed, PackedPos};
 use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, BtreeNode, BtreeNrKeys, LastBsetMut, NodeContents,
     NodeContentsView, NodeMeta};
@@ -14,6 +14,7 @@ use crate::os::kernel::{likely, random_u64};
 use crate::prt;
 use crate::types::Le64;
 use crate::util::log::Log;
+use crate::util::once_either::Either;
 use crate::util::thin::ThinRef;
 use crate::util::vstructs::{cast_plain_mut, plain_bytes_mut, Head, Unsized};
 use crate::util::{Msg, Printbuf};
@@ -602,11 +603,11 @@ impl LastBsetMut<'_> {
         self.as_ref().bset_verify_rw_aux_tree();
 
         let f = &self.meta.format;
-        let (packed, val) = (f.pack_key(&insert.k), insert_p.val(f));
-        let src_u64s = match packed {
-            Some(key) => self.splice(where_, clobber_u64s, Packed { key, val }),
-            None      => self.splice(where_, clobber_u64s, BkeySC::from(insert)),
+        let k = match f.pack_key(&insert.k) {
+            Some(key) => Either::Left(Packed { key, val: insert_p.val(f) }),
+            None      => Either::Right(insert_p),
         };
+        let src_u64s = self.splice(where_, clobber_u64s, k);
 
         if src_u64s != clobber_u64s {
             self.bset_fix_lookup_table(where_, clobber_u64s, src_u64s);

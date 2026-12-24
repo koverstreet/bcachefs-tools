@@ -117,7 +117,7 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
             return t.extent_update(iter, r, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc());
         };
         let (ptrs, got) = wp.unwritten_ptrs(sectors as u32, &mut obs);
-        let mut e = TransBkey::new_in(BkeyI::new(iter.pos(), Extent::new(ptrs.iter().map(Into::into))), t.allocator())?;
+        let mut e = TransBkey::new_in(BkeyI::new(iter.pos(), Extent::new(ptrs.iter())), t.allocator())?;
         e.k_mut().resize(got);
         sectors_allocated = got.into();
         t.extent_update(iter, e, &res, Some(&mut *i_sectors_delta), ExtentUpdateOpts::check_enospc())

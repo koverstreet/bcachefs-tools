@@ -186,7 +186,7 @@ fn stripe_update_extent(t: &TransAttempt<'_>, u: &mut BlockUpdate<'_, '_>, bp: B
             .with_block(u.new.idx())
             .with_redundancy(new.v().nr_redundant)
             .with_idx(new_idx);
-        kp.insert_entry(fs, at, (&stripe_ptr).into())?;
+        kp.insert_entry(fs, at, ExtentEntry::stripe_ptr(&stripe_ptr))?;
 
         brand(kp.reborrow(), |k| {
             let moved = k.where_(fs, |d| u32::from(d.ptr.dev()) == new_dev);

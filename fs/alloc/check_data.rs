@@ -36,7 +36,7 @@ use crate::c;
 use crate::data::checksum::csum_err_msg;
 use crate::data::ec::stripe::ptr_matches_stripe_m;
 use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, ExtentPtr};
-use crate::data::ptrs::{brand, extent_nonce, ptr_data_type, BkeyVPtrs, BtreePtrs, DecodedPtr,
+use crate::data::ptrs::{brand, extent_nonce, ExtentEntry, ptr_data_type, BkeyVPtrs, BtreePtrs, DecodedPtr,
     Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
@@ -518,7 +518,7 @@ fn repair_ptrs(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, btree: Btree, level: 
         let ptr = ExtentPtr::new().with_dev(MEMBER_INVALID as u8);
         let mut kp = new.reborrow().arm::<PtrsMut>().expect("a btree node pointer: entries to its end");
         let end = kp.entries_end();
-        kp.insert_entry(fs, end, (&ptr).into())?;
+        kp.insert_entry(fs, end, ExtentEntry::ptr(&ptr))?;
     }
 
     // No triggers, at either level: gc owns alloc info and accounting here

@@ -15,7 +15,8 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
-use crate::data_structures::dst_room::{NoRoom, Storage};
+use crate::data_structures::dst_room::{sizes_whole, DstInit, NoRoom, Slot, Storage, VecStorage};
+use crate::util::vstructs::Unsized;
 use crate::util::alloc::{init_at, AllocError};
 use crate::util::vstructs::Unit;
 use pin_init::{Init, Zeroable};
@@ -158,6 +159,32 @@ impl<B: Buf> Vector<B> {
             p.write_bytes(0, n);
             self.set_len(len + n);
             Ok(slice::from_raw_parts_mut(p, n))
+        }
+    }
+
+    /// The T @init makes, in elements added for it, if there's room for them:
+    /// NoRoom, never a reallocation, if there isn't.
+    pub fn extend_init_within_capacity<T>(&mut self, init: impl DstInit<T>) -> Result<&mut T, NoRoom>
+    where
+        T: ?Sized + Unsized,
+        B::Elem: Unit,
+    {
+        const { assert!(<T as Unsized>::ALIGN <= align_of::<B::Elem>(), "a T in elements less aligned than it") };
+        let (p, len, cap) = self.0.parts();
+        invariant!(len <= cap);
+        let elem = size_of::<B::Elem>();
+        unsafe {
+            let p = p.add(len).cast::<u8>();
+            let bytes = init.init(&mut Slot::<T>::new(p, (cap - len).wrapping_mul(elem)), 0)?;
+            let n = if sizes_whole::<T>(0, elem) {
+                bytes / elem
+            } else {
+                let n = bytes.div_ceil(elem);
+                p.add(bytes).write_bytes(0, n * elem - bytes);
+                n
+            };
+            self.set_len(len + n);
+            Ok(&mut *T::from_raw_mut(p, bytes))
         }
     }
 
@@ -511,6 +538,24 @@ impl<B: Buf> Storage for Vector<B> where B::Elem: Unit {
             self.extend_zeroed_within_capacity(more).expect("room, just reserved");
         }
         self
+    }
+}
+
+impl<B: Buf> VecStorage for Vector<B> where B::Elem: Unit {
+    fn capacity(&self) -> usize {
+        Vector::capacity(self)
+    }
+
+    fn extend_init<T: ?Sized + Unsized>(&mut self, init: impl DstInit<T>) -> Result<&mut T, NoRoom> {
+        self.extend_init_within_capacity(init)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        Vector::truncate(self, len)
+    }
+
+    fn remove_range(&mut self, r: core::ops::Range<usize>) {
+        self.drain(r);
     }
 }
 

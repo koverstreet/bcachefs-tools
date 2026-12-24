@@ -696,7 +696,7 @@ impl BtreeTrans<'_> {
                 }
 
                 invariant!(w.room() >= jset_u64s(k.k.u64s.into()));
-                w.push(JsetEntry::new(btree, level, jset_entry_btree_keys::of(BkeySC::from(k))))?;
+                w.push(JsetEntry::new(btree, level, jset_entry_btree_keys::of(k)))?;
             }
 
             self.journal_entries.with(|e| {

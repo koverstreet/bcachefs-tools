@@ -129,7 +129,7 @@ mod tests {
         let ptrs = [1, 2, 3].map(|dev| ExtentPtr::new().with_dev(dev));
         let mut l = Keylist::<0>::new();
         l.reserve(BKEY_U64S + 3).unwrap();
-        l.push(BkeyI::new(pos(0, 1), Extent::new(ptrs.each_ref().map(Into::into))));
+        l.push(BkeyI::new(pos(0, 1), Extent::new(ptrs.each_ref())));
         push(&mut l, 2, 2);
 
         shrink(&mut l);

@@ -22,14 +22,14 @@ use crate::btree::node::sort::{btree_sort_into, build_aux_trees};
 use crate::btree::node::{BtreeNode, NodeContents, NodeKey};
 use crate::btree::path::{LockedNode, PathIdx, Paths};
 use crate::util::errno::Errno;
-use crate::data_structures::array_vec::CapacityError;
+use crate::data_structures::array_vec::{ArrayVec, CapacityError};
 use crate::data::durability::BkeyVDurability;
-use crate::data::extents_format::BtreePtrV2;
+use crate::data::extents_format::{BtreePtrV2, ExtentPtr};
 use crate::data::ptrs::{BkeyVPtrs, BtreePtrs};
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BkeyFormat, Bpos, DataType, DiskBpos, Level};
+use crate::format::{BkeyFormat, Bpos, DataType, DiskBpos, Level, BKEY_PTRS_MAX};
 use crate::fs::Fs;
 use crate::init::dev::DevsList;
 use crate::os::kernel::WRITE;
@@ -261,9 +261,9 @@ impl<'t> InteriorUpdate<'t> {
             }
             drop(cache);
 
-            let ptrs = wp.take_ptrs(fs.btree_sectors(), false);
+            let ptrs: ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }> = wp.take_ptrs(fs.btree_sectors(), false).collect();
             n.update_key(|k| {
-                k.set(BkeyI::new(POS_MIN, BtreePtrV2::new(&BtreePtrV2::default(), ptrs.iter().map(Into::into))))
+                k.set(BkeyI::new(POS_MIN, BtreePtrV2::new(&BtreePtrV2::default(), ptrs.iter())))
                     .expect("a new node's pointers, in a node key");
             });
 

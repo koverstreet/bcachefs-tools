@@ -234,7 +234,7 @@ pub(crate) fn root_alloc_fake_trans(trans: &BtreeTrans<'_>, btree: Btree, level:
     let mut locked = b.locked();
     let n = locked.node();
     locked.update_key(|room| {
-        room.set(BkeyI::new(SPOS_MAX, BtreePtr::new([]))).expect("an empty btree_ptr, in a node key");
+        room.set(BkeyI::new(SPOS_MAX, BtreePtr::new([] as [&crate::data::extents_format::ExtentPtr; 0]))).expect("an empty btree_ptr, in a node key");
     });
 
     let contents = locked.contents_mut();

@@ -13,7 +13,7 @@ use crate::data::reflink_format::{ReflinkP, ReflinkV};
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut,
                         Ptrs};
-use crate::data_structures::dst_room::{collect, entries_by, CopyOf, DstInit};
+use crate::data_structures::dst_room::{collect, entries_by, DstInit};
 use crate::util::vstructs::Measure;
 use crate::errcode::BchError;
 use crate::fs::Fs;
@@ -353,9 +353,9 @@ impl Extent {
     /// types - collected.
     pub fn new<'a, E>(entries: E) -> impl DstInit<In<Self, Validated>> + 'a
     where
-        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
     {
-        collect(Default::default(), entries_by(EntrySizes::ours(), entries.into_iter().map(CopyOf)))
+        collect(Default::default(), entries_by(EntrySizes::ours(), entries))
     }
 }
 
@@ -364,10 +364,10 @@ impl ReflinkV {
     /// as long as @sizes says - collected.
     pub fn new_by<'a, E, M>(sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
     where
-        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
         M: Measure<AnyExtentEntry<Validated>> + 'a,
     {
-        collect(Default::default(), entries_by(sizes, entries.into_iter().map(CopyOf)))
+        collect(Default::default(), entries_by(sizes, entries))
     }
 }
 
@@ -376,9 +376,9 @@ impl BtreePtr {
     /// types - collected.
     pub fn new<'a, E>(entries: E) -> impl DstInit<In<Self, Validated>> + 'a
     where
-        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
     {
-        collect(Default::default(), entries_by(EntrySizes::ours(), entries.into_iter().map(CopyOf)))
+        collect(Default::default(), entries_by(EntrySizes::ours(), entries))
     }
 }
 
@@ -387,7 +387,7 @@ impl BtreePtrV2 {
     /// entries, of this code's types - collected.
     pub fn new<'a, E>(head: &'a Self, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
     where
-        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
     {
         Self::new_by(head, EntrySizes::ours(), entries)
     }
@@ -396,10 +396,10 @@ impl BtreePtrV2 {
     /// types newer than this code.
     pub fn new_by<'a, E, M>(head: &'a Self, sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
     where
-        E: IntoIterator<Item = &'a AnyExtentEntry<Validated>, IntoIter: Clone + 'a>,
+        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
         M: Measure<AnyExtentEntry<Validated>> + 'a,
     {
-        collect(head.repr.clone(), entries_by(sizes, entries.into_iter().map(CopyOf)))
+        collect(head.repr.clone(), entries_by(sizes, entries))
     }
 }
 

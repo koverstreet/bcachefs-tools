@@ -368,7 +368,7 @@ fn link_data(
         let ptr = ExtentPtr::new().with_offset(physical).with_dev(0).with_generation(generation);
 
         let mut k = DstRoomIn::<BkeyI, [Align8; BKEY_U64S + BKEY_EXTENT_VAL_U64s_MAX]>::default();
-        k.set(BkeyI::new(spos(dst.bi_inum, logical + sectors, u32::MAX), Extent::new([(&ptr).into()])))
+        k.set(BkeyI::new(spos(dst.bi_inum, logical + sectors, u32::MAX), Extent::new([&ptr])))
             .expect("room for an extent of one pointer");
         k.k.size = sectors as u32;
 

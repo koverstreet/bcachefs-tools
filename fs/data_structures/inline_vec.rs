@@ -31,7 +31,7 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::data_structures::dst_room::{NoRoom, ReserveIn, Storage, VecStorage};
+use crate::data_structures::dst_room::{ReserveIn, Storage};
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
@@ -183,7 +183,8 @@ unsafe impl<T, const N: usize, L: LenUint, A: Alloc + Copy> Buf for InlineBuf<T,
             let mut h = self.heap();
             (h.as_mut_ptr(), h.len(), h.capacity())
         } else {
-            (self.as_mut_ptr(), self.len(), N)
+            let inline = unsafe { &mut *self.repr.inline };
+            (inline.elems.as_mut_ptr().cast(), inline.tag.to_usize() >> 1, N)
         }
     }
 
@@ -270,24 +271,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
                 DstVec::<T, L, A>::read_rcu(word.load(Acquire).map_addr(|a| a & !SPILLED))
             }
         }
-    }
-}
-
-impl<E: Unit, const N: usize, L: LenUint, A: Alloc + Copy> VecStorage for InlineVec<E, N, L, A> {
-    fn capacity(&self) -> usize {
-        Vector::capacity(self)
-    }
-
-    fn extend_zeroed(&mut self, n: usize) -> Result<&mut [E], NoRoom> {
-        self.extend_zeroed_within_capacity(n)
-    }
-
-    fn truncate(&mut self, len: usize) {
-        Vector::truncate(self, len)
-    }
-
-    fn remove_range(&mut self, r: core::ops::Range<usize>) {
-        self.drain(r);
     }
 }
 

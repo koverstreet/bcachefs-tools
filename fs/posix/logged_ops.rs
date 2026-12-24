@@ -181,7 +181,7 @@ pub fn start(t: &TransAttempt<'_>, k: &mut BkeyI) -> Result<(), BchError> {
 
     k.k.p = iter.pos().into();
 
-    t.update(&iter, t.bkey_copy(k)?, UpdateTriggerFlags::empty())
+    t.update(&iter, t.bkey_copy(&*k)?, UpdateTriggerFlags::empty())
 }
 
 /// Fails once if logged_op_fail_next is armed for @ty, standing in for a

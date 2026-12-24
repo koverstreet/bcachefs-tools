@@ -570,7 +570,7 @@ impl DataUpdate {
             let (mut keys, mut buckets) = (WriteKeys::new(), OpenBuckets::default());
             keys.reserve(WRITE_EXTENT_U64s_MAX)?;
             let (ptrs, sectors) = wp.unwritten_ptrs((end.offset - pos.offset) as u32, &mut buckets);
-            keys.push_mut(BkeyI::new(pos, Extent::new(ptrs.iter().map(Into::into)))).k.resize(sectors);
+            keys.push_mut(BkeyI::new(pos, Extent::new(ptrs.iter()))).k.resize(sectors);
             pos.offset += u64::from(sectors);
 
             let r = crate::data::update_index::index_update(trans, op, res, &mut keys, index);

@@ -188,8 +188,8 @@ impl<'a, 't> TransAttempt<'t> {
                 key_trigger(self, &mut op)?;
             }
 
-            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get() + 1, jset_entry_overwrite::of(BkeySC::from(&*old))))?;
-            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get(), jset_entry_btree_root::of(BkeySC::from(key.as_ref()))))?;
+            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get() + 1, jset_entry_overwrite::of(&*old)))?;
+            self.journal_entry_add(JsetEntry::new(btree.0 as u8, level.get(), jset_entry_btree_root::of(key.as_ref())))?;
 
             /*
              * propagated back to c->btree.roots[].key by

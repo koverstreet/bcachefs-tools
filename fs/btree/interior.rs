@@ -10,7 +10,7 @@ use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, SeqCst}};
 use crate::alloc::{capacity::DiskReserved, disk_groups_format::TargetEncoded, foreground::{OpenBucket, OpenBuckets}};
-use crate::btree::bkey::{BkeyI, BkeySC, BkeyV};
+use crate::btree::bkey::{BkeyI, BkeyV};
 use crate::btree::cache::OwnedNode;
 use crate::btree::iter::{BtreeNodeRef, BtreeTrans, CommitFlags, CommitOpts, TransAttempt};
 use crate::btree::node::{BtreeNode, NodeKey};
@@ -1030,7 +1030,7 @@ fn push_roots(fs: &Fs, root_lock: &RootsGuard<'_>, skip: Btrees, w: &mut JsetEnt
     -> Result<(), VStructError>
 {
     for (id, r) in roots(fs, root_lock, skip) {
-        w.push(JsetEntry::new(id as u8, r.level, jset_entry_btree_root::of(BkeySC::from(&*r.key))))?;
+        w.push(JsetEntry::new(id as u8, r.level, jset_entry_btree_root::of(&*r.key)))?;
     }
     Ok(())
 }

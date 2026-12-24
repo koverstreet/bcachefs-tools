@@ -491,7 +491,7 @@ impl TransAttempt<'_> {
     /// @k, a key of @btree at @level, into the journal with this
     /// transaction's commit.
     pub fn log_bkey(&self, btree: Btree, level: u32, k: &BkeyI) -> Result<(), BchError> {
-        self.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_log_bkey::of(BkeySC::from(k))))
+        self.journal_entry_add(JsetEntry::new(btree.0 as u8, level as u8, jset_entry_log_bkey::of(k)))
     }
 
     pub fn set_journal_seq_to_pin(&self, seq: u64) {

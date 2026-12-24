@@ -21,7 +21,7 @@ use crate::btree::bkey::{BkeyI, BkeySC, KeyState, ValidateFlags, BkeyValidateFro
 use crate::util::vstructs::{cast_plain, plain_bytes, InPlace, Unvalidated, Validated};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey_methods::{self, SetError, SetKey};
-use crate::format::{Bkey, Val};
+use crate::format::Val;
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -476,7 +476,6 @@ fn set_name<'p>(k: &mut SetKey, _fs: &Fs, val: &'p str) -> Result<(), SetError<'
     let (h, target) = (d.k, d.v().target());
     let v = Dirent::new(target, DirentName::Plain(OsStr::from_bytes(val.as_bytes())))
         .map_err(|_| SetError::BadName { val })?;
-    crate::data_structures::dst_room::Cursor::set(k, BkeyI::new(h.p.into(), v)).expect("a dirent, in a room for any key");
-    k.k = Bkey { u64s: k.k.u64s, type_: k.k.type_, ..h };
+    crate::data_structures::dst_room::Cursor::set(k, BkeyI::with_header(h, v)).expect("a dirent, in a room for any key");
     Ok(())
 }

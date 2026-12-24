@@ -356,7 +356,7 @@ where
             Some((at, _)) => k.drop_entry(fs, at),
             None if should_have => {
                 let end = k.entries_end();
-                k.insert_entry(fs, end, (&new).into())?;
+                k.insert_entry(fs, end, ExtentEntry::reconcile(&new))?;
             }
             None => {}
         }
@@ -375,7 +375,7 @@ where
             for _ in 0..n {
                 let end = k.entries_end();
                 let ptr = ExtentPtr::new().with_dev(MEMBER_INVALID as u8);
-                k.insert_entry(fs, end, (&ptr).into())?;
+                k.insert_entry(fs, end, ExtentEntry::ptr(&ptr))?;
             }
         }
         Ok(())
