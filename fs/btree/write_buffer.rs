@@ -595,6 +595,14 @@ impl WbFlush<'_> {
      * if this is a key we haven't yet checked.
      */
     pub fn maybe_flush(&mut self, t: &TransAttempt<'_>, referring_k: BkeySC<'_>) -> Result<(), BchError> {
+        self.maybe_flush_interior(t, referring_k, referring_k.is::<BtreePtrs>())
+    }
+
+    /// maybe_flush(), the interior updates in flight flushed first if
+    /// @interior_updates: what @referring_k refers to may be theirs.
+    pub fn maybe_flush_interior(&mut self, t: &TransAttempt<'_>, referring_k: BkeySC<'_>, interior_updates: bool)
+        -> Result<(), BchError>
+    {
         let (fs, trans) = (t.fs(), t.trans());
         let f = &mut *self.0;
 
@@ -621,8 +629,7 @@ impl WbFlush<'_> {
 
             let tmp = BkeyBuf::from_key(referring_k);
 
-            if referring_k.is::<BtreePtrs>() &&
-                fs.btree_interior_updates_pending() {
+            if interior_updates && fs.btree_interior_updates_pending() {
                 trans.unlock_long();
                 fs.btree_interior_updates_flush();
             }

@@ -40,8 +40,9 @@
 //! which says what the range's backpointers add up to. Its walk sums those
 //! that resolve, and checks the sum against the owner as it is after: what
 //! leaves the range meanwhile only makes it over. Short, the write buffer is
-//! flushed and the range walked again - the body can see an extent twice;
-//! still short, backpointers are missing: reported, a bucket marked for
+//! flushed - once per owner key, as for a lookup - and the range walked again:
+//! the body can see an extent twice. Still short, or no flush due, backpointers
+//! are missing: reported, a bucket marked for
 //! check_extents_to_backpointers as its audit would, and the repair
 //! scheduled (BpCoverage::Short). A backpointer that resolves to nothing
 //! isn't summed, so a stale one can't hide a missing one. A walk the body
@@ -374,6 +375,16 @@ pub(super) fn backpointers_maybe_flush(t: &TransAttempt<'_>, visiting_k: BkeySC<
     last_flushed.maybe_flush(t, visiting_k)
 }
 
+/// For bucket @alloc_k: a btree bucket's backpointers come from interior
+/// updates.
+pub(super) fn bucket_backpointers_maybe_flush(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>, a: &AllocV4,
+                                              mut last_flushed: WbFlush<'_>) -> Result<(), BchError> {
+    if debug_params::backpointers_no_use_write_buffer() {
+        return Ok(());
+    }
+    last_flushed.maybe_flush_interior(t, alloc_k, a.data_type() == DataType::btree)
+}
+
 /// Reported, and on repair deleted - a commit, and with @last_flushed another.
 fn backpointer_target_not_found(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>,
                                 target: BkeySC<'_>, last_flushed: Option<WbFlush<'_>>)
@@ -650,30 +661,39 @@ impl BpExtents {
         }
     }
 
-    fn short(&self, t: &TransAttempt<'_>, sums: &BpSums) -> Result<bool, BchError> {
+    fn flush_if_short(&self, t: &TransAttempt<'_>, sums: &BpSums, flush: Option<WbFlush<'_>>)
+        -> Result<bool, BchError>
+    {
+        let fs = t.fs();
+        // Pre upgrade, we expect all the buckets to be wrong, a write buffer
+        // flush is pointless:
+        let flush = flush.filter(|_| fs.version_upgrade_complete() >= MetadataVersion::backpointer_bucket_gen);
+
         match self.owner {
             BpOwner::Bucket { pos, .. } => {
                 let mut iter = BtreeIter::new(t, Btree::alloc, pos, BtreeIterFlags::empty());
-                let a = alloc_to_v4(iter.peek_slot(t)?.expect("a slot always has a key"));
+                let alloc_k = iter.peek_slot(t)?.expect("a slot always has a key");
+                let a = alloc_to_v4(alloc_k);
 
-                Ok(self.generation.is_none_or(|g| g == a.generation) && BucketCounts::of(t.fs(), &a).short(sums))
+                let short = self.generation.is_none_or(|g| g == a.generation) && BucketCounts::of(fs, &a).short(sums);
+                if let Some(last_flushed) = flush.filter(|_| short) {
+                    bucket_backpointers_maybe_flush(t, alloc_k, &a, last_flushed)?;
+                }
+                Ok(short)
             }
             BpOwner::StripeBlock { idx, block } => {
                 let mut iter = BtreeIter::new(t, Btree::stripes, pos(0, idx), BtreeIterFlags::empty());
-                let want = iter.peek_slot(t)?.and_then(|k| k.arm::<Stripe>())
+                let Some(k) = iter.peek_slot(t)? else { return Ok(false) };
+                let want = k.arm::<Stripe>()
                     .and_then(|s| s.v().blockcounts().map(|c| u64::from(c[block as usize].get())));
-                Ok(want.is_some_and(|want| u64::from(sums.sectors.stripe) < want))
+
+                let short = want.is_some_and(|want| u64::from(sums.sectors.stripe) < want);
+                if let Some(last_flushed) = flush.filter(|_| short) {
+                    backpointers_maybe_flush(t, k, last_flushed)?;
+                }
+                Ok(short)
             }
         }
-    }
-
-    /// The flushes wait on other threads' updates, which may need our locks.
-    fn flush(&self, trans: &TransGuard<'_>) -> Result<(), BchError> {
-        trans.unlock();
-        if let BpOwner::Bucket { .. } = self.owner {
-            trans.fs().btree_interior_updates_flush();
-        }
-        trans.write_buffer_flush_sync()
     }
 
     #[cold]
@@ -729,32 +749,36 @@ impl BpExtents {
     }
 
     /// @walk returns whether its body stopped it.
-    fn checked(&self, trans: &TransGuard<'_>, mut walk: impl FnMut(&mut BpSums) -> Result<bool, BchError>)
+    fn checked(&self, trans: &TransGuard<'_>, mut last_flushed: WbFlush<'_>,
+               mut walk: impl FnMut(&mut BpSums, WbFlush<'_>) -> Result<bool, BchError>)
         -> Result<BpCoverage, BchError>
     {
         let mut flushed = false;
         loop {
             let mut sums = BpSums::default();
-            let stopped = walk(&mut sums)?;
-            if stopped || !trans.lockrestart_do(|t| self.short(t, &sums))? {
+            if walk(&mut sums, last_flushed.reborrow())? {
                 return Ok(BpCoverage::Complete);
             }
-            if flushed {
+
+            let nr_flushes = last_flushed.nr_flushes();
+            if !trans.lockrestart_do(|t| self.flush_if_short(t, &sums, (!flushed).then(|| last_flushed.reborrow())))? {
+                return Ok(BpCoverage::Complete);
+            }
+            if flushed || last_flushed.nr_flushes() == nr_flushes {
                 self.missing(trans.fs(), &sums)?;
                 return Ok(BpCoverage::Short);
             }
-            self.flush(trans)?;
             flushed = true;
         }
     }
 
     pub fn for_each<'t, F>(&self, trans: &'t TransGuard<'t>, flags: BtreeIterFlags,
-                           mut last_flushed: WbFlush<'_>, mut f: F) -> Result<BpCoverage, BchError>
+                           last_flushed: WbFlush<'_>, mut f: F) -> Result<BpCoverage, BchError>
     where
         F: for<'a, 'k, 'e> FnMut(&'a TransAttempt<'t>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
                -> Result<ControlFlow<()>, BchError>,
     {
-        self.checked(trans, |sums| {
+        self.checked(trans, last_flushed, |sums, mut last_flushed| {
             BtreeIter::new(trans, self.btree, *self.range.start(), BtreeIterFlags::empty())
                 .for_each_max(trans, *self.range.end(), |t, _, bp_k| {
                     let next = ControlFlow::Continue(());
@@ -766,14 +790,14 @@ impl BpExtents {
 
     /// @res put before each.
     pub fn for_each_commit<'t, F>(&self, trans: &'t TransGuard<'t>, flags: BtreeIterFlags,
-                                  mut last_flushed: WbFlush<'_>, res: Option<&DiskReserved>,
+                                  last_flushed: WbFlush<'_>, res: Option<&DiskReserved>,
                                   opts: CommitOpts, mut f: F) -> Result<(), BchError>
     where
         F: for<'a, 'k, 'e> FnMut(&'a TransAttempt<'t>, BkeySC<'k, Backpointer>, Extent<'e, 'a>)
                -> Result<(), BchError>,
     {
         let fs = trans.fs();
-        self.checked(trans, |sums| {
+        self.checked(trans, last_flushed, |sums, mut last_flushed| {
             BtreeIter::new(trans, self.btree, *self.range.start(), BtreeIterFlags::empty())
                 .for_each_max_commit(trans, *self.range.end(), BtreeIterFlags::empty(), res, opts, |t, _, bp_k| {
                     if let Some(res) = res {
