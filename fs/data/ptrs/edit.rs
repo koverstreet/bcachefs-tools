@@ -222,19 +222,33 @@ pub(crate) fn extent_crc_append(k: &mut DstRoomIn<BkeyI, &mut [u64]>, crc: &Exte
     k.append_val(&e)
 }
 
+/// The smallest crc entry type @crc fits, of type @min or larger:
+/// bch2_extent_crc_append()'s choice.
+#[inline(always)]
+fn crc_width(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ExtentEntryType {
+    use crate::data::extents_format::ExtentEntryType as t;
+
+    if min.0 <= t::crc32.0 && ExtentCrc32::fits(crc) {
+        t::crc32
+    } else if min.0 <= t::crc64.0 && ExtentCrc64::fits(crc) {
+        t::crc64
+    } else if ExtentCrc128::fits(crc) {
+        t::crc128
+    } else {
+        panic!("a crc of checksum type {}, {} sectors, nonce {}: no entry holds it",
+               crc.csum_type.get(), crc.uncompressed_size, crc.nonce)
+    }
+}
+
 /// @crc as the smallest crc entry it packs into, of type @min or larger, in
 /// u64s.
 pub(crate) fn crc_entry(crc: &ExtentCrcUnpacked, min: ExtentEntryType) -> ArrayVec<u64, 3> {
     use crate::data::extents_format::ExtentEntryType as t;
     let words = |b: &[u8]| b.chunks(8).map(|w| u64::from_ne_bytes(w.try_into().unwrap())).collect();
 
-    if let Some(e) = (min.0 <= t::crc32.0).then(|| ExtentCrc32::pack(crc)).flatten() {
-        [e.into_bits().0].into_iter().collect()
-    } else if let Some(e) = (min.0 <= t::crc64.0).then(|| ExtentCrc64::pack(crc)).flatten() {
-        words(plain_bytes(&e))
-    } else {
-        let e = ExtentCrc128::pack(crc)
-            .unwrap_or_else(|| panic!("a crc no entry holds: csum type {}", crc.csum_type.get()));
-        words(plain_bytes(&e))
+    match crc_width(crc, min) {
+        t::crc32 => [ExtentCrc32::pack_fitting(crc).into_bits().0].into_iter().collect(),
+        t::crc64 => words(plain_bytes(&ExtentCrc64::pack_fitting(crc))),
+        _        => words(plain_bytes(&ExtentCrc128::pack_fitting(crc))),
     }
 }

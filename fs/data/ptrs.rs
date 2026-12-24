@@ -28,7 +28,8 @@ use crate::data::extents::{BkeyVExtents, ExtentCrcUnpacked, ExtentPtrDecoded};
 use crate::errcode::BchError;
 use crate::data::ec::format::Stripe;
 use crate::data::reflink_format::ReflinkV;
-use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX,
+use crate::data::extents_format::{BtreePtr, BtreePtrV2, Extent, ExtentCrc32, ExtentPtr, CRC32_NONCE_MAX, CRC32_SIZE_MAX,
+    CRC64_NONCE_MAX, CRC64_SIZE_MAX, CRC128_NONCE_MAX, CRC128_SIZE_MAX,
     ExtentCrc128, ExtentCrc64, ExtentFlags, ExtentCrc64Bits,
     ExtentCrc128Bits, ExtentEntryType, AnyExtentEntry, extent_entry_type_at};
 use crate::init::dev::DevsList;
@@ -788,11 +789,6 @@ pub(crate) fn crc_unpack(k: &Bkey, entry: ExtentEntry<'_>) -> Option<ExtentCrcUn
 // Packing, pack(): each entry type's pack() is None unless
 // @crc fits it exactly, where C truncates.
 
-/// A size as a crc entry has it, biased by 1.
-fn crc_size_raw<T: TryFrom<u32>>(size: u32) -> Option<T> {
-    T::try_from(size.checked_sub(1)?).ok()
-}
-
 /// @crc's checksum type's size in bytes, if it's one this version knows.
 fn crc_csum_bytes(crc: &ExtentCrcUnpacked) -> Option<u32> {
     crc.csum_type.get().bytes()
@@ -826,63 +822,97 @@ impl ExtentPtr {
     }
 }
 
-impl ExtentCrc32 {
-    /// @crc as a crc32 entry, if it fits: a checksum of at most 4 bytes, and
-    /// no nonce.
-    pub fn pack(crc: &ExtentCrcUnpacked) -> Option<Self> {
-        if crc_csum_bytes(crc)? > 4 || u32::from(crc.nonce) > CRC32_NONCE_MAX {
-            return None;
-        }
-        let csum = csum_bytes(&crc.csum);
+/// A crc entry: the checksum bytes, sizes and nonce it holds, and its packer.
+/// pack_fitting() masks each field to its width, C's bitfield assignment,
+/// which fits() says loses nothing.
+trait PackedCrc: Sized {
+    const CSUM: u32;
+    const SIZE_MAX: u32;
+    const NONCE_MAX: u32;
 
+    fn pack_fitting(crc: &ExtentCrcUnpacked) -> Self;
+
+    #[inline(always)]
+    fn fits(crc: &ExtentCrcUnpacked) -> bool {
+        crc_csum_bytes(crc).is_some_and(|b| b <= Self::CSUM) &&
+            (1..=Self::SIZE_MAX).contains(&crc.compressed_size) &&
+            (1..=Self::SIZE_MAX).contains(&crc.uncompressed_size) &&
+            u32::from(crc.offset) < Self::SIZE_MAX &&
+            u32::from(crc.nonce) <= Self::NONCE_MAX &&
+            crc.compression_type.get().into_bits() < 16
+    }
+
+    fn pack(crc: &ExtentCrcUnpacked) -> Option<Self> {
+        Self::fits(crc).then(|| Self::pack_fitting(crc))
+    }
+
+    #[inline(always)]
+    fn fields(crc: &ExtentCrcUnpacked) -> [u16; 4] {
+        let m = Self::SIZE_MAX - 1;
+        [(crc.compressed_size.wrapping_sub(1) & m) as u16, (crc.uncompressed_size.wrapping_sub(1) & m) as u16,
+         (u32::from(crc.offset) & m) as u16, (u32::from(crc.nonce) & Self::NONCE_MAX) as u16]
+    }
+}
+
+impl PackedCrc for ExtentCrc32 {
+    const CSUM: u32 = 4;
+    const SIZE_MAX: u32 = CRC32_SIZE_MAX;
+    const NONCE_MAX: u32 = CRC32_NONCE_MAX;
+
+    #[inline]
+    fn pack_fitting(crc: &ExtentCrcUnpacked) -> Self {
+        let [compressed, uncompressed, offset, _] = Self::fields(crc);
         Self::new()
-            .with_compressed_size_raw_checked(crc_size_raw(crc.compressed_size)?).ok()?
-            .with_uncompressed_size_raw_checked(crc_size_raw(crc.uncompressed_size)?).ok()?
-            .with_offset_checked(crc.offset.try_into().ok()?).ok()?
-            .with_csum_type_checked(crc.csum_type.get()).ok()?
-            .with_compression_type_checked(crc.compression_type.get()).ok()?
-            .with_csum_checked(u32::from_ne_bytes([csum[0], csum[1], csum[2], csum[3]])).ok()
+            .with_compressed_size_raw(compressed as u8)
+            .with_uncompressed_size_raw(uncompressed as u8)
+            .with_offset(offset as u8)
+            .with_csum_type(crc.csum_type.get())
+            .with_compression_type(crc.compression_type.get())
+            .with_csum(u32::from_ne_bytes(csum_bytes(&crc.csum)[..4].try_into().unwrap()))
     }
 }
 
-impl ExtentCrc64 {
-    /// @crc as a crc64 entry, if it fits: a checksum of at most 10 bytes.
-    pub fn pack(crc: &ExtentCrcUnpacked) -> Option<Self> {
-        if crc_csum_bytes(crc)? > 10 {
-            return None;
-        }
+impl PackedCrc for ExtentCrc64 {
+    const CSUM: u32 = 10;
+    const SIZE_MAX: u32 = CRC64_SIZE_MAX;
+    const NONCE_MAX: u32 = CRC64_NONCE_MAX;
+
+    #[inline]
+    fn pack_fitting(crc: &ExtentCrcUnpacked) -> Self {
+        let [compressed, uncompressed, offset, nonce] = Self::fields(crc);
         let csum = csum_bytes(&crc.csum);
-
-        Some(ExtentCrc64 {
+        ExtentCrc64 {
             bits: ExtentCrc64Bits::new()
-                .with_compressed_size_raw_checked(crc_size_raw(crc.compressed_size)?).ok()?
-                .with_uncompressed_size_raw_checked(crc_size_raw(crc.uncompressed_size)?).ok()?
-                .with_offset_checked(crc.offset).ok()?
-                .with_nonce_checked(crc.nonce).ok()?
-                .with_csum_type_checked(crc.csum_type.get()).ok()?
-                .with_compression_type_checked(crc.compression_type.get()).ok()?
-                .with_csum_hi_checked(u16::from_ne_bytes([csum[8], csum[9]])).ok()?,
+                .with_compressed_size_raw(compressed)
+                .with_uncompressed_size_raw(uncompressed)
+                .with_offset(offset)
+                .with_nonce(nonce)
+                .with_csum_type(crc.csum_type.get())
+                .with_compression_type(crc.compression_type.get())
+                .with_csum_hi(u16::from_ne_bytes([csum[8], csum[9]])),
             csum_lo: u64::from_ne_bytes(csum[..8].try_into().unwrap()),
-        })
+        }
     }
 }
 
-impl ExtentCrc128 {
-    /// @crc as a crc128 entry, if it fits - a checksum type this version
-    /// knows, any of which this holds.
-    pub fn pack(crc: &ExtentCrcUnpacked) -> Option<Self> {
-        crc_csum_bytes(crc)?;
+impl PackedCrc for ExtentCrc128 {
+    const CSUM: u32 = 16;
+    const SIZE_MAX: u32 = CRC128_SIZE_MAX;
+    const NONCE_MAX: u32 = CRC128_NONCE_MAX;
 
-        Some(ExtentCrc128 {
+    #[inline]
+    fn pack_fitting(crc: &ExtentCrcUnpacked) -> Self {
+        let [compressed, uncompressed, offset, nonce] = Self::fields(crc);
+        ExtentCrc128 {
             bits: ExtentCrc128Bits::new()
-                .with_compressed_size_raw_checked(crc_size_raw(crc.compressed_size)?).ok()?
-                .with_uncompressed_size_raw_checked(crc_size_raw(crc.uncompressed_size)?).ok()?
-                .with_offset_checked(crc.offset).ok()?
-                .with_nonce_checked(crc.nonce).ok()?
-                .with_csum_type_checked(crc.csum_type.get()).ok()?
-                .with_compression_type_checked(crc.compression_type.get()).ok()?,
+                .with_compressed_size_raw(compressed)
+                .with_uncompressed_size_raw(uncompressed)
+                .with_offset(offset)
+                .with_nonce(nonce)
+                .with_csum_type(crc.csum_type.get())
+                .with_compression_type(crc.compression_type.get()),
             csum: crc.csum,
-        })
+        }
     }
 }
 
