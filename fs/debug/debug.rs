@@ -440,6 +440,37 @@ impl DebugFile for Tasks {
     }
 }
 
+/// noio_unfailable: each call stack that made an allocation the page
+/// allocator can't fail without __GFP_IO, with how many it made - see
+/// os/linux_kernel/unfailable.rs.
+#[cfg(all(kernel, CONFIG_BCACHEFS_DEBUG))]
+enum NoioUnfailable {}
+
+#[cfg(all(kernel, CONFIG_BCACHEFS_DEBUG))]
+impl DebugFile for NoioUnfailable {
+    type Obj = ();
+
+    async fn show(_: &(), out: &mut DebugOut) -> Result<(), Errno> {
+        use crate::os::unfailable::{dropped, site, SITES};
+
+        prt!(out, "{} more, their stacks not kept\n", dropped());
+        let mut next = 0;
+        out.print_each(|out| {
+            let Some((i, (count, frames))) = (next..SITES).find_map(|i| site(i).map(|s| (i, s))) else {
+                return Ok(false);
+            };
+            prt!(out, "{count}\n");
+            for &addr in frames.iter().take_while(|&&addr| addr != 0) {
+                prt!(out, "  ");
+                crate::util::backtrace::prt_symbol(out, addr);
+                prt!(out, "\n");
+            }
+            next = i + 1;
+            Ok(true)
+        }).await
+    }
+}
+
 /* Creating and removing them */
 
 /// /sys/kernel/debug/bcachefs/, if debugfs is up.
@@ -541,4 +572,6 @@ pub fn debug_module_exit(m: &ModuleExit) {
 pub fn debug_module_init() {
     DEBUG_ROOT.init(c"bcachefs");
     DEBUG_ROOT.file::<Tasks>(c"tasks", &TASKS);
+    #[cfg(all(kernel, CONFIG_BCACHEFS_DEBUG))]
+    DEBUG_ROOT.file::<NoioUnfailable>(c"noio_unfailable", &());
 }
