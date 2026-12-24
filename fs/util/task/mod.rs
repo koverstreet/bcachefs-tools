@@ -119,8 +119,7 @@ pub use select::{Select, SelectWait};
 pub use start_list::StartList;
 pub use wait_llist::{WaitLlist, WaitLlistCompletion};
 pub use waitlist::{Complete, DynComplete, WaitList, WaitlistCompletion};
-pub use r#box::{exclusive_size, spawn, Exclusive, Join, MakeTask, PooledTask, Shared, TaskBox, TaskPool, TaskSlot,
-                UninitSlot};
+pub use r#box::{spawn, Exclusive, Join, MakeTask, PooledTask, Shared, TaskBox, TaskPool, TaskSlot, UninitSlot};
 
 use core::cell::Cell;
 use core::fmt;

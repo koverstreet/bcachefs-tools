@@ -12,7 +12,7 @@
 //! and others may meanwhile, through the box; with no done of its owner's,
 //! the box frees itself when its task is done. An Exclusive task's is what a
 //! closure returns, handed Pin<&mut H>: a future with a name, if it's an
-//! #[in_place] fn's, so a pool can be sized for its box - exclusive_size().
+//! #[in_place] fn's, so a pool can be of its box - a TaskPool.
 //! Started, the box is the task's alone, freed when it's done: spawn()'s,
 //! a Join's. A Join is a task its spawner awaits, for what it returns, through
 //! a CompletionReturn. Started in a Scope (util::gather), what it returns is
@@ -310,12 +310,6 @@ where
                  make: impl MakeTask<H, Fut<'static> = F> + 'static) {
         self.start_held((), move |_| at, list, make)
     }
-}
-
-/// The size of an Exclusive box of @H and @F's task, from @A: what a pool's
-/// elements are, for one.
-pub fn exclusive_size<H, F: Future, A: Alloc + Copy>() -> usize {
-    size_of::<WithTask<'static, H, F, A>>()
 }
 
 impl<H, M, A: Alloc + Copy, K> TaskSlot<'_, H, M, A, K> {

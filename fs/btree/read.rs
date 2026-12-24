@@ -72,8 +72,8 @@ use crate::types::{Le32, Le64};
 use crate::util::backref::BackRef;
 use crate::util::late::{Late, ModuleInit};
 use crate::util::log::LogLevel;
-use crate::util::mempool::Mempool;
-use crate::util::task::{exclusive_size, waiter, Resumable, Resume, Spawn, TaskSlot};
+use crate::util::rcu_pending::RcuPool;
+use crate::util::task::{waiter, Resumable, Resume, Spawn, TaskPool, TaskSlot};
 use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
@@ -147,12 +147,11 @@ crate::has_bio!(NodeReadBio, bio);
 /// The module's, not the filesystem's: a box is freed a grace period after its
 /// read, when the filesystem may be gone. A mempool: node reads must make
 /// progress under memory pressure.
-static NODE_READS: Late<Mempool<NodeReadFut<'static>>, ModuleInit> = ::pin_init::zeroed();
+static NODE_READS: Late<TaskPool<NodeReadBio, NodeReadFut<'static>>, ModuleInit> = ::pin_init::zeroed();
 static NODE_READ_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<NodeReadBio, NodeReadFut<'static>, &'static Mempool<NodeReadFut<'static>>>();
-    NODE_READS.init(m, || Mempool::with_size(1, size))?;
+    NODE_READS.init(m, || RcuPool::rcu(1))?;
     Ok(NODE_READ_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
