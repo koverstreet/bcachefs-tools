@@ -197,7 +197,7 @@ pub(crate) fn fiemap(inode: &InodeInfo, mut info: Fiemap<'_>, start: u64, mut le
     let Some(end) = start.checked_add(len) else {
         return fs.throw(Errcode::EINVAL_fiemap_overflow);
     };
-    let (mut start, end) = (start >> 9, end >> 9);
+    let (mut start, end) = (start >> 9, end.div_ceil(512));
 
     let trans = crate::btree_trans!(fs);
     let mut prev: Option<Mapping> = None;
