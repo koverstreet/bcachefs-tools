@@ -27,7 +27,7 @@
 use core::ops::{ControlFlow, RangeInclusive};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_del, backpointers_match, backpointers_maybe_flush,
-    bucket_backpointer_mod, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
+    bucket_backpointer_mod, bucket_backpointers_maybe_flush, extent_ptr_to_bp, get_key, BackpointerPos, BpScanIter, BpSums, BucketCounts,
     BucketSectors};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_data::{drop_double_allocation, kill_replica_if_checksum_bad};
@@ -439,11 +439,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
     // Pre upgrade, we expect all the buckets to be wrong, a write buffer
     // flush is pointless:
     if !before_bucket_gen {
-        if a.data_type() == DataType::btree {
-            t.unlock_long();
-            fs.btree_interior_updates_flush();
-        }
-        backpointers_maybe_flush(t, alloc_k, last_flushed)?;
+        bucket_backpointers_maybe_flush(t, alloc_k, &a, last_flushed)?;
     }
 
     ca.bucket_backpointer_mismatch.put(&ca, alloc_k.k.p.offset, true).or_else(|_| ca.fs().throw(Errcode::ENOMEM_backpointer_mismatches_bitmap))?;
