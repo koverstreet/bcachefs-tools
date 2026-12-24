@@ -168,9 +168,18 @@ impl<'a, V: ?Sized + BkeyVal> BkeySC<'a, V> {
     /// Whether its value is as long as its type's shortest, which a key
     /// armed to its type is: a check validate makes, so for an Unvalidated
     /// key, made here - a form's Retype::holds().
+    ///
+    /// @tags are the types it's being retyped to, its own among them. When
+    /// that's one type, checking it by the constant folds val_fits() to that
+    /// type's check.
     #[inline]
-    pub(crate) fn fits(&self) -> bool {
-        <V::State as State>::check_with(|| self.k.key_type().val_fits(self.val_bytes()), || ()).is_ok()
+    pub(crate) fn fits(&self, tags: u64) -> bool {
+        let ty = if tags.is_power_of_two() {
+            BkeyType(tags.trailing_zeros())
+        } else {
+            self.k.key_type()
+        };
+        <V::State as State>::check_with(|| ty.val_fits(self.val_bytes()), || ()).is_ok()
     }
 }
 
@@ -411,8 +420,8 @@ macro_rules! key_form {
 
         impl<$($g)* V: ?Sized + BkeyVal + 'static, W: ?Sized + 'static> Retype<W> for $form {
             #[inline]
-            fn holds(&self) -> bool {
-                self.as_sc().fits()
+            fn holds(&self, tags: u64) -> bool {
+                self.as_sc().fits(tags)
             }
 
             unsafe fn retype(self) -> $as {
@@ -462,8 +471,8 @@ impl<V: ?Sized + BkeyVal + 'static> Form for BkeyI<V> {
 
 impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W> for &'a BkeyI<V> {
     #[inline]
-    fn holds(&self) -> bool {
-        BkeySC::from(*self).fits()
+    fn holds(&self, tags: u64) -> bool {
+        BkeySC::from(*self).fits(tags)
     }
 
     unsafe fn retype(self) -> &'a BkeyI<W> {
@@ -473,8 +482,8 @@ impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W>
 
 impl<'a, V: ?Sized + BkeyVal + 'static, W: ?Sized + Unsized + 'static> Retype<W> for &'a mut BkeyI<V> {
     #[inline]
-    fn holds(&self) -> bool {
-        BkeySC::from(&**self).fits()
+    fn holds(&self, tags: u64) -> bool {
+        BkeySC::from(&**self).fits(tags)
     }
 
     unsafe fn retype(self) -> &'a mut BkeyI<W> {

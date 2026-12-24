@@ -223,7 +223,7 @@ pub trait SumRefinement<S: ?Sized + Sum> {
     /// Whether `tag` is one of its variants.
     #[inline]
     fn has(tag: u32) -> bool {
-        Self::TAGS.checked_shr(tag).is_some_and(|t| t & 1 != 0)
+        __private::has(Self::TAGS, tag)
     }
 }
 
@@ -257,8 +257,7 @@ pub trait Form {
     fn narrow<W>(self) -> Result<Self::As<Of<Self, W>>, Self>
         where W: ?Sized + SumRefinement<Self::Sum>, Self: Sized + Retype<Of<Self, W>>, Self::As<Of<Self, W>>: Sized
     {
-        let is = self.is::<W>();
-        __private::narrow::<_, Of<Self, W>>(self, is)
+        __private::narrow::<_, Of<Self, W>>(self, W::TAGS)
     }
 
     /// [`Form::narrow`], by reference: for a value form, whose `&K` and
@@ -278,7 +277,7 @@ pub trait Form {
         where W: ?Sized + SumRefinement<Self::Sum>, &'a Self: Retype<Of<Self, W>>,
               <&'a Self as Form>::As<Of<Self, W>>: Sized
     {
-        __private::narrow::<_, Of<Self, W>>(self, self.is::<W>()).ok()
+        __private::narrow::<_, Of<Self, W>>(self, W::TAGS).ok()
     }
 
     /// [`Form::narrow_ref`], mutably.
@@ -286,8 +285,7 @@ pub trait Form {
         where W: ?Sized + SumRefinement<Self::Sum>, &'a mut Self: Retype<Of<Self, W>>,
               <&'a mut Self as Form>::As<Of<Self, W>>: Sized
     {
-        let is = Self::is::<W>(self);
-        __private::narrow::<_, Of<Self, W>>(self, is).ok()
+        __private::narrow::<_, Of<Self, W>>(self, W::TAGS).ok()
     }
 
     /// The same form holding `W`, a refinement with all of these variants.
@@ -340,10 +338,11 @@ pub trait Form {
 /// Retyping a form to hold `W`, as narrowing, widening and the views do. The
 /// owner implements it for each `W`, with whatever bounds it needs.
 pub trait Retype<W: ?Sized + 'static>: Form {
-    /// Whether a value whose tag is one of `W`'s really is a `W`: for an
-    /// owner that checks more than the tag, such as a key read from disk
-    /// being long enough for its type.
-    fn holds(&self) -> bool {
+    /// Whether a value whose tag is one of `W`'s, `tags`, really is a `W`:
+    /// for an owner that checks more than the tag, such as a key read from
+    /// disk being long enough for its type. Where `tags` is one tag, the
+    /// value's is known without reading it.
+    fn holds(&self, _tags: u64) -> bool {
         true
     }
 
@@ -485,10 +484,18 @@ macro_rules! sum_match {
 pub mod __private {
     use super::*;
 
-    /// [`Form::narrow`] of a value whose tag @is `W`'s, or isn't.
+    /// Whether @tag is one of @tags.
     #[inline(always)]
-    pub fn narrow<K: Retype<W>, W: ?Sized + 'static>(k: K, is: bool) -> Result<K::As<W>, K> where K::As<W>: Sized {
-        if is && k.holds() { Ok(unsafe { k.retype() }) } else { Err(k) }
+    pub fn has(tags: u64, tag: u32) -> bool {
+        tags.checked_shr(tag).is_some_and(|t| t & 1 != 0)
+    }
+
+    /// [`Form::narrow`], to the type @tags are of, `W`.
+    #[inline(always)]
+    pub fn narrow<K: Retype<W>, W: ?Sized + 'static>(k: K, tags: u64) -> Result<K::As<W>, K>
+        where K::As<W>: Sized
+    {
+        if has(tags, k.tag()) && k.holds(tags) { Ok(unsafe { k.retype() }) } else { Err(k) }
     }
 
     /// A [`SubsetEnum`]'s retype: `t` as `W`.

@@ -476,7 +476,9 @@ impl SumAt<'_> {
             }
         });
         let (unknown, k_copy) = (unknown.map(|u| quote!(#u(__K),)), unknown.map(|_| quote!(__K: ::core::marker::Copy,)));
-        let guards = types.iter().map(|ty| r.is_none().then(|| quote!(if sum_refinements::Retype::<#ty>::holds(&k))));
+        let guards = own.iter().filter_map(|v| Some((v.ty.as_ref()?, &v.tag))).map(|(ty, tag)| {
+            r.is_none().then(|| quote!(if sum_refinements::Retype::<#ty>::holds(&k, 1u64 << #tag)))
+        });
 
         Ok(quote! {
             #[allow(non_camel_case_types)]
@@ -500,7 +502,7 @@ impl SumAt<'_> {
             {
                 type View = #this;
 
-                #[inline]
+                #[inline(always)]
                 fn view(k: __K) -> Self::View {
                     match sum_refinements::Form::tag(&k) {
                         #(#tags #guards => #ident::#idents(unsafe { sum_refinements::Retype::<#types>::retype(k) }),)*
