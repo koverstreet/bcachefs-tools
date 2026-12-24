@@ -19,6 +19,7 @@ use core::ops::Deref;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
 use crate::c::rcu_head;
+use crate::data_structures::array_vec::ArrayVec;
 use crate::data_structures::genradix::NewNode;
 use crate::util::errno::Errno;
 use crate::locking::{Locked, SpinLockIrq};
@@ -203,8 +204,8 @@ impl Seq {
         self.objs.get(i).copied().flatten().expect("a seq's entry, below its nr")
     }
 
-    fn iter(&self) -> impl Iterator<Item = Raw> + '_ {
-        (0..self.nr).map(|i| self.get(i))
+    fn leaves(&self) -> impl Iterator<Item = &[Option<Raw>]> + '_ {
+        self.objs.leaves(..self.nr)
     }
 
     /// Onto the end: false if that needs a node, and there's none to be had
@@ -345,8 +346,8 @@ struct Pcpu<T: RcuRealloc, A: Alloc + Sync, D: Deref<Target = Srcu> + Sync> {
 
 fn expired_work<T: RcuRealloc, A: Alloc + Sync, D: Deref<Target = Srcu> + Sync>(p: &Pcpu<T, A, D>) {
     loop {
-        let e = p.lock.lock().take_expired(p.parent.domain());
-        let Some(e) = e else { break };
+        let mut e = p.lock.lock().take_expired(p.parent.domain());
+        let Some(e) = e.as_mut() else { break };
         p.parent.process_expired(p, e);
     }
 }
@@ -423,18 +424,33 @@ impl<T: RcuRealloc, A: Alloc + Sync, D: Deref<Target = Srcu> + Sync> RcuPending<
         unsafe { self.backing().deallocate(p.cast(), Layout::new::<T>()) }
     }
 
-    /// What take_expired() took out of @p, processed - with the lock dropped.
-    fn process_expired(&self, p: &Pcpu<T, A, D>, e: Expired) {
-        for raw in e.objs.iter().flat_map(Seq::iter) {
-            self.process_raw(raw);
-            p.nr.fetch_sub(1, Relaxed);
-        }
-        drop(e.objs);
+    /// What take_expired() took out of @p, processed - with the lock dropped:
+    /// back to A a batch at a time, kfree_bulk() where A has it.
+    fn process_expired(&self, p: &Pcpu<T, A, D>, e: &mut Expired) {
+        let mut batch = ArrayVec::<NonNull<u8>, 32>::new();
+        let flush = |batch: &mut ArrayVec<NonNull<u8>, 32>| {
+            unsafe { self.backing().deallocate_bulk(batch.as_mut_slice(), Layout::new::<T>()) };
+            p.nr.fetch_sub(batch.len(), Relaxed);
+            batch.clear();
+        };
+        let mut free = |raw: Raw| {
+            let t = unsafe { from_raw::<T>(raw) };
+            if !<T as RcuFreeing>::drops_at_free() {
+                unsafe { ptr::drop_in_place(t.as_ptr()) };
+            }
+            batch.push(t.cast());
+            if batch.is_full() {
+                flush(&mut batch);
+            }
+        };
 
-        for h in e.list {
-            self.process_raw(h);
-            p.nr.fetch_sub(1, Relaxed);
+        if let Some(objs) = &e.objs {
+            for leaf in objs.leaves() {
+                leaf.iter().for_each(|raw| free(raw.expect("a seq's entry, below its nr")));
+            }
         }
+        e.list.by_ref().for_each(&mut free);
+        flush(&mut batch);
     }
 
     /// Onto a list, the radix being out of reach: whether the list is new,
@@ -511,9 +527,9 @@ impl<T: RcuRealloc, A: Alloc + Sync, D: Deref<Target = Srcu> + Sync> RcuPending<
             };
 
             if may_sleep {
-                if let Some(e) = s.take_expired(self.domain()) {
+                if let Some(mut e) = s.take_expired(self.domain()) {
                     lock = None;
-                    self.process_expired(p, e);
+                    self.process_expired(p, &mut e);
                     continue 'retry;
                 }
             }
