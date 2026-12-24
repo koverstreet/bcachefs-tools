@@ -176,7 +176,11 @@ unsafe impl<T, const CAP: usize, L: LenUint> Buf for ArrayBuf<T, CAP, L> {
     type Error = CapacityError;
 
     #[inline(always)]
-    fn len(&self) -> usize { self.len.to_usize() }
+    fn len(&self) -> usize {
+        let len = self.len.to_usize();
+        invariant!(len <= CAP);
+        len
+    }
 
     unsafe fn set_len(&mut self, length: usize) {
         debug_assert!(length <= CAP);
