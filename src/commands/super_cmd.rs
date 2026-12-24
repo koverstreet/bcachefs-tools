@@ -66,6 +66,20 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         print_default_fields = false;
     }
 
+    // The superblock is never encrypted, but opening the filesystem decrypts
+    // its key - from the keyring, or by asking for the passphrase. Printing
+    // it needs neither: with a passphrase set, print the superblock as read
+    // rather than wait on a question nobody may be there to answer.
+    let dev = bcachefs_kernel::path_to_cstr(&cli.device);
+    let read = bcachefs_kernel::sb::io::read_super(&dev, &mut OptsGiven { noexcl: Some(true), ..OptsGiven::NONE }, None)
+        .map_err(|e| anyhow!("Error opening {}: {e}", cli.device))?;
+
+    if crate::key::sb_is_encrypted(&read) {
+        print_sb(None, read.sb(), &cli, fields, field_only, print_default_fields);
+        return Ok(());
+    }
+    drop(read);
+
     let fs_opts = OptsGiven { no_version_check: Some(true), nostart: Some(true), ..preset::INSPECT };
 
     let fs = bcachefs_kernel::fs::Fs::open(&[std::path::PathBuf::from(&cli.device)], fs_opts)?;
@@ -76,25 +90,33 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         // copied: printing it wants no sb_lock held
         let sb = bcachefs_kernel::sb::io::SbBuf::from_sb(
             fs.dev_sb(&fs.sb_lock(), &ca).expect("an online device's superblock").sb());
-        let sb = sb.sb();
-
-        let mut fields = fields;
-        if print_default_fields {
-            if sb.field::<SbFieldMembersV2>().is_some() {
-                fields |= SbFieldType::members_v2;
-            } else {
-                fields |= SbFieldType::members_v1;
-            }
-            fields |= SbFieldType::errors;
-        }
-
-        let mut buf = Printbuf::new();
-        buf.set_human_readable(true);
-        crate::wrappers::sb_display::sb_to_text_with_names(&mut buf, Some(&fs), sb, cli.layout, fields, field_only);
-        print!("{}", buf);
+        print_sb(Some(&fs), sb.sb(), &cli, fields, field_only, print_default_fields);
     }
 
     Ok(())
+}
+
+fn print_sb(
+    fs: Option<&bcachefs_kernel::fs::Fs>,
+    sb: &bcachefs_kernel::format::Sb,
+    cli: &ShowSuperCli,
+    mut fields: SbFieldTypes,
+    field_only: Option<SbFieldType>,
+    print_default_fields: bool,
+) {
+    if print_default_fields {
+        if sb.field::<SbFieldMembersV2>().is_some() {
+            fields |= SbFieldType::members_v2;
+        } else {
+            fields |= SbFieldType::members_v1;
+        }
+        fields |= SbFieldType::errors;
+    }
+
+    let mut buf = Printbuf::new();
+    buf.set_human_readable(true);
+    crate::wrappers::sb_display::sb_to_text_with_names(&mut buf, fs, sb, cli.layout, fields, field_only);
+    print!("{}", buf);
 }
 
 pub const CMD: super::CmdDef = typed_cmd!("show-super", "Print superblock information", ShowSuperCli, cmd_show_super);
