@@ -113,4 +113,8 @@ unsafe impl<T> Allocator for KmemCache<T> {
 /// Charging T, whatever it's asked to charge: it allocates nothing else.
 unsafe impl<T> Alloc for KmemCache<T> {
     crate::util::alloc::charges_itself!();
+
+    unsafe fn deallocate_bulk(&self, ps: &mut [NonNull<u8>], _: Layout) {
+        unsafe { c::kmem_cache_free_bulk(self.as_ptr(), ps.len(), ps.as_mut_ptr().cast()) }
+    }
 }

@@ -53,6 +53,17 @@ pub unsafe trait Alloc: Allocator {
     /// How a T it gave is freed: as T says, or at once.
     type Frees: Frees = AsTypeSays;
 
+    /// deallocate() of each of @ps, all @layout: in one call where the
+    /// allocator has one - kfree_bulk().
+    ///
+    /// # Safety
+    /// As deallocate()'s, for each.
+    unsafe fn deallocate_bulk(&self, ps: &mut [NonNull<u8>], layout: Layout) {
+        for p in ps {
+            unsafe { self.deallocate(*p, layout) }
+        }
+    }
+
     /// allocate() - @p none - or grow() of @p, from @old to @new - zeroed, if
     /// @zeroed - charged to @tag: what's allocated, a Box<T>'s T. An allocator
     /// over another passes @tag on to it. Required, so none can drop it unseen:
@@ -162,6 +173,10 @@ unsafe impl<A: Alloc + ?Sized> Alloc for &A {
     {
         unsafe { (**self).realloc_tagged(p, old, new, zeroed, tag) }
     }
+
+    unsafe fn deallocate_bulk(&self, ps: &mut [NonNull<u8>], layout: Layout) {
+        unsafe { (**self).deallocate_bulk(ps, layout) }
+    }
 }
 
 /// Allocator's allocate() and grow(), with flags: for what knows its context
@@ -235,6 +250,10 @@ unsafe impl<A: AllocGfp> Alloc for WithFlags<A> {
     {
         let gfp = if zeroed { self.1 | flags::ZERO } else { self.1 };
         unsafe { self.0.realloc_gfp_tagged(p, old, new, gfp, tag) }
+    }
+
+    unsafe fn deallocate_bulk(&self, ps: &mut [NonNull<u8>], layout: Layout) {
+        unsafe { self.0.deallocate_bulk(ps, layout) }
     }
 }
 

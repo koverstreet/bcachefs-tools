@@ -95,7 +95,7 @@ macro_rules! allocators {
 allocators!(Kmalloc, KVmalloc);
 
 macro_rules! allocs {
-    ($($a:ident => $realloc:expr, $layout:expr),*) => {$(
+    ($($a:ident => $realloc:expr, $layout:expr, $slab:expr),*) => {$(
         // Without a tag, what's allocated is charged to the allocator
         unsafe impl Allocator for $a {
             fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
@@ -134,6 +134,16 @@ macro_rules! allocs {
             {
                 let gfp = if zeroed { flags::ZERO } else { Flags::empty() };
                 unsafe { $a::c_realloc(p, new, old, gfp, tag) }
+            }
+
+            unsafe fn deallocate_bulk(&self, ps: &mut [NonNull<u8>], layout: Layout) {
+                let l: Layout = $layout(layout);
+                if l.size() != 0 && ($slab)(l) {
+                    return unsafe { c::kmem_cache_free_bulk(core::ptr::null_mut(), ps.len(), ps.as_mut_ptr().cast()) };
+                }
+                for p in ps {
+                    unsafe { self.deallocate(*p, layout) }
+                }
             }
         }
 
@@ -206,12 +216,14 @@ macro_rules! allocs {
 }
 
 // kmalloc() sizes a size padded to its alignment, as the kernel's Rust has it.
+// What's always a slab object, kfree_bulk()'s: kvmalloc()'s of a page or less
+// too, which never falls back to vmalloc().
 allocs!(Kmalloc  => |p, _, size, align, gfp, nid| unsafe { krealloc_noprof(p, size, align, gfp, nid) },
-                    |l: Layout| l.pad_to_align(),
+                    |l: Layout| l.pad_to_align(), |_: Layout| true,
         Vmalloc  => |p, old, size, align, gfp, nid| unsafe { vrealloc(p, old, size, align, gfp, nid) },
-                    |l: Layout| l,
+                    |l: Layout| l, |_: Layout| false,
         KVmalloc => |p, old, size, align, gfp, nid| unsafe { kvrealloc_unbounded(p, old, size, align, gfp, nid) },
-                    |l: Layout| l.pad_to_align());
+                    |l: Layout| l.pad_to_align(), |l: Layout| l.size() <= super::kernel::PAGE_SIZE);
 
 /// C's kvrealloc(), past INT_MAX bytes too: kvmalloc() refuses more - "Don't
 /// even allow crazy sizes" - and vmalloc() doesn't. A kmalloc()'d @p, of @old
