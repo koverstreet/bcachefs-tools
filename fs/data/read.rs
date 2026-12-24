@@ -112,7 +112,7 @@ use crate::util::late::{Late, ModuleInit};
 use crate::util::mempool::Mempool;
 use crate::util::rcu::{read_lock, Detach, DropAnytime, DropAtomic, RcuHead, RcuMember};
 use crate::util::rcu_pending::{Pooled, RcuPool, RcuRealloc};
-use crate::util::task::{exclusive_size, requeue, waiter, MakeTask, Outlined, Resumable, Resume, ResumeAt, Spawn, TaskSlot};
+use crate::util::task::{requeue, waiter, MakeTask, Outlined, Resumable, Resume, ResumeAt, Spawn, TaskPool, TaskSlot};
 use crate::os::workqueue::Queue;
 use crate::util::{Printbuf, ToText};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -514,8 +514,36 @@ struct FragmentBio<B: BioOwns = Data> {
 crate::has_bio!(FragmentBio<B>, rbio.bio, owns B where B: BioOwns);
 
 /// A fragment's task, in place: freed when it's done, after its read is - so
-/// from a pool of the module's, as the box may outlive the filesystem.
-static FRAGMENTS: Late<Mempool<FragmentFut<'static, 'static>>, ModuleInit> = ::pin_init::zeroed();
+/// from a pool of the module's, as the box may outlive the filesystem. One
+/// pool each by its home: a clone's bio, a bounce's, or a promote's none.
+type FragmentTasks<H> = TaskPool<H, FragmentFut<'static, 'static>>;
+
+static FRAGMENT_TASKS_CLONE: Late<FragmentTasks<FragmentBio<Cloned<'static>>>, ModuleInit> = ::pin_init::zeroed();
+static FRAGMENT_TASKS_BOUNCE: Late<FragmentTasks<FragmentBio<Pages>>, ModuleInit> = ::pin_init::zeroed();
+static FRAGMENT_TASKS_PROMOTE: Late<FragmentTasks<()>, ModuleInit> = ::pin_init::zeroed();
+
+/// The pool of the tasks of fragments with a bio of B's in their home.
+trait FragmentHome: BioOwns {
+    type Static: BioOwns + Send + 'static;
+
+    fn tasks() -> &'static FragmentTasks<FragmentBio<Self::Static>>;
+}
+
+impl FragmentHome for Cloned<'_> {
+    type Static = Cloned<'static>;
+
+    fn tasks() -> &'static FragmentTasks<FragmentBio<Cloned<'static>>> {
+        &FRAGMENT_TASKS_CLONE
+    }
+}
+
+impl FragmentHome for Pages {
+    type Static = Pages;
+
+    fn tasks() -> &'static FragmentTasks<FragmentBio<Pages>> {
+        &FRAGMENT_TASKS_BOUNCE
+    }
+}
 
 /// The fragments read in their caller's task - a retry's, a data update's, a
 /// page cache extent's: each caller has one at a time, read and dropped before
@@ -532,11 +560,10 @@ static FRAGMENT_BIO_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 static RETRIES: Late<RetryPool, ModuleInit> = ::pin_init::zeroed();
 
-type Pool = &'static Mempool<FragmentFut<'static, 'static>>;
-
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    let size = exclusive_size::<FragmentBio<Pages>, FragmentFut<'static, 'static>, Pool>();
-    FRAGMENTS.init(m, || Mempool::with_size(1, size))?;
+    FRAGMENT_TASKS_CLONE.init(m, || RcuPool::rcu(1))?;
+    FRAGMENT_TASKS_BOUNCE.init(m, || RcuPool::rcu(1))?;
+    FRAGMENT_TASKS_PROMOTE.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_CLONES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BOUNCES.init(m, || RcuPool::rcu(1))?;
     FRAGMENT_BVECS.init(m, || BvecMempool::new(1))?;
@@ -550,7 +577,9 @@ pub fn pools_exit(q: &Quiesced<'_>) {
     FRAGMENT_BVECS.exit(q);
     FRAGMENT_BOUNCES.exit(q);
     FRAGMENT_CLONES.exit(q);
-    FRAGMENTS.exit(q);
+    FRAGMENT_TASKS_PROMOTE.exit(q);
+    FRAGMENT_TASKS_BOUNCE.exit(q);
+    FRAGMENT_TASKS_CLONE.exit(q);
 }
 
 pub(crate) struct Fragment<'r, 'h> {
@@ -1495,7 +1524,7 @@ impl<'r> Planned<'r, '_> {
         -> Result<(), BchError>
     where
         'r: 's,
-        B: Typed + Send + 's,
+        B: Typed + FragmentHome + Send + 's,
         FragmentBio<B>: DropAtomic + DropAnytime,
         I: PinInit<Bio<B>, BchError>,
     {
@@ -1504,7 +1533,7 @@ impl<'r> Planned<'r, '_> {
         let opf = orig.bio().opf();
 
         let _noio = MemallocFlags::noio();
-        let mut slot = TaskSlot::exclusive_bio_in(&*FRAGMENTS, &FRAGMENT_BVECS, nr_vecs, 0, |b| {
+        let mut slot = TaskSlot::exclusive_bio_in(B::tasks(), &FRAGMENT_BVECS, nr_vecs, 0, |b| {
             pin_init!(FragmentBio { rbio <- Rbio::fragment(orig, bio(b)) }? BchError)
         })?;
         slot.home().bio_mut().set_opf(opf);
@@ -1538,7 +1567,7 @@ impl<'r> Planned<'r, '_> {
         }
 
         let _noio = MemallocFlags::noio();
-        let slot = match TaskSlot::exclusive_in(&*FRAGMENTS, ()) {
+        let slot = match TaskSlot::exclusive_in(&*FRAGMENT_TASKS_PROMOTE, ()) {
             Ok(slot) => slot,
             // the promote ended with the error, not dropped unstarted
             Err(e) => {
