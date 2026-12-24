@@ -115,18 +115,13 @@ pub fn race_fault() -> bool {
 }
 
 /// memcpy_u64s_small(): @src into @dst, as long, inline - a key's few u64s.
-/// A pair at a time: LLVM makes a loop of single u64s, or copy_from_slice(),
-/// a memcpy() call.
+/// A loop, not copy_from_slice()'s memcpy(): Makefile.rust keeps LLVM from
+/// making it one.
 #[inline(always)]
 pub fn copy_u64s_small(dst: &mut [u64], src: &[u64]) {
     assert_eq!(dst.len(), src.len(), "copying {} u64s into {}", src.len(), dst.len());
 
-    let (dst_pairs, dst_rest) = dst.as_chunks_mut::<2>();
-    let (src_pairs, src_rest) = src.as_chunks::<2>();
-    for (d, s) in dst_pairs.iter_mut().zip(src_pairs) {
-        *d = *s;
-    }
-    if let (Some(d), Some(s)) = (dst_rest.first_mut(), src_rest.first()) {
+    for (d, s) in dst.iter_mut().zip(src) {
         *d = *s;
     }
 }

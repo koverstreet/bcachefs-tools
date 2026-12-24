@@ -231,6 +231,11 @@ ifdef CONFIG_X86_64
 RUSTFLAGS_mod.o += -Ctarget-feature=+fsrm -Cllvm-args=-x86-use-fsrm-for-memcpy
 endif
 
+# A loop of loads and stores stays a loop, as C's -fno-tree-loop-distribute-patterns
+# has it: made a memcpy() or memset(), it's a rep movsb or stosb, slower at a key's
+# few u64s - with no SSE, the loop is the fastest copy we have.
+RUSTFLAGS_mod.o += -Cllvm-args=-disable-loop-idiom-memcpy -Cllvm-args=-disable-loop-idiom-memset
+
 # What leads only to a cold call - a panic's message formatted, an expect(),
 # a failed bounds check, invariant_failed() - out of the function it's in, into
 # one of its own in .text.unlikely: the code that runs is denser.
