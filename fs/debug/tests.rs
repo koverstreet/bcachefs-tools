@@ -13,7 +13,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter, BtreeNodeRef,
     TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::os::kernel::NSEC_PER_SEC;
 use crate::data::{ec::open::OpenStripe, extents_format::{Extent, InlineData}, ptrs::{BtreePtrs, ExtentEntry, ExtentEntryMut, Ptrs}};
-use crate::data_structures::dst_room::{Cursor, DstRoomIn};
+use crate::data_structures::dst_room::{Cursor, Slot};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Cookie};
 use crate::fs::Fs;
@@ -741,9 +741,8 @@ fn test_snapshots(fs: &Fs, _nr: u64) -> TestRet {
 fn bkey_buf_test_key(buf: &mut [u64], seed: u64) -> BkeySC<'_> {
     let data = (0..(buf.len() - BKEY_U64S) * size_of::<u64>()).map(|i| (seed as usize + i) as u8);
 
-    let k = DstRoomIn::<BkeyI, _>::new_with(buf, BkeyI::new(pos(0, seed), InlineData::new(data)))
+    let k: &BkeyI = Slot::of(buf).make(BkeyI::new(pos(0, seed), InlineData::new(data)))
         .expect("a key of its room's size");
-    let k: &BkeyI = k.into_mut();
     BkeySC::from(k)
 }
 

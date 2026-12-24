@@ -1832,8 +1832,7 @@ macro_rules! jset_entry_keys {
 
             /// Copies of @keys.
             pub fn keys(keys: &List<AnyKey<Validated>, Validated>) -> impl DstInit<Self> + '_ {
-                collect::<Self, List<AnyKey<Validated>, Validated>, _>(Default::default(),
-                                                                         entries_by(SelfLen, keys.iter().map(CopyOf)))
+                collect::<Self, _, _>(Default::default(), CopyOf(keys))
             }
         }
     )* };

@@ -1989,9 +1989,8 @@ fn no_room<E: ?Sized>(e: NoRoom) -> VStructError {
 }
 
 impl<'a, E: ?Sized> ListWriter<'a, E> {
-    pub fn new<U: Plain>(room: &'a mut [U]) -> Self {
-        const { assert!(align_of::<U>() >= align_of::<u64>(), "a List written into storage less aligned than its words") };
-        ListWriter { slot: unsafe { Slot::new(room.as_mut_ptr().cast(), size_of_val(room)) }, at: 0 }
+    pub fn new<U: Unit>(room: &'a mut [U]) -> Self {
+        ListWriter { slot: Slot::of(room), at: 0 }
     }
 
     pub fn u64s(&self) -> usize {

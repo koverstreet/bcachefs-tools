@@ -8,7 +8,7 @@ use crate::btree::node::{BsetAppender, BsetTree, BsetTreeMut, BtreeNode, LastBse
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyType, Bpos, Bset};
 use crate::types::L1_CACHE_BYTES;
 use crate::util::thin::{ThinMut, ThinRef};
-use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn}, plain_bytes, EntryWalk, SelfSized, Unsized, Unvalidated};
+use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, Slot}, plain_bytes, EntryWalk, SelfSized, Unsized, Unvalidated};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -375,9 +375,9 @@ impl<'a> BsetTreeMut<'a> {
         let u64s = (bytes % size_of::<u64>() == 0).then(|| u16::try_from(bytes / size_of::<u64>()).ok()).flatten()
             .unwrap_or_else(|| panic!("a key of {bytes} bytes, not whole u64s a bset holds"));
         let at = self.move_keys(at, remove_u64s, u64s);
-        let room = DstRoomIn::new_with(&mut self.bset.elems_mut()[at..][..u64s as usize], init)
+        let k = Slot::of(&mut self.bset.elems_mut()[at..][..u64s as usize]).make(init)
             .expect("a key, in the room made for it");
-        self.meta.nr.account_key_add(self.set, ThinRef::from(&*room));
+        self.meta.nr.account_key_add(self.set, ThinRef::from(&*k));
         u64s
     }
 
@@ -400,9 +400,8 @@ impl BsetAppender<'_, '_> {
         let at = self.end - t.entry().data_offset as usize;
         let words = t.bset.elems_mut();
         assert!(at <= words.len(), "appending at {at} of a bset's room of {} u64s", words.len());
-        let k = DstRoomIn::new_with(&mut words[at..], init)
-            .unwrap_or_else(|e| panic!("{e:?}: a key appended at u64 {at} of a bset"))
-            .into_mut();
+        let k = Slot::of(&mut words[at..]).make(init)
+            .unwrap_or_else(|e| panic!("{e:?}: a key appended at u64 {at} of a bset"));
 
         t.meta.nr.account_key_add(t.set, ThinRef::from(&*k));
         self.end += k.u64s();

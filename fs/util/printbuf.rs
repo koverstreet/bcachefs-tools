@@ -523,7 +523,7 @@ impl Printbuf {
 
         let n = n.min(self.buf.capacity().saturating_sub(self.buf.len().max(1)));
         self.buf.pop();
-        self.buf.extend_zeroed_within_capacity(n + 1).ok()
+        self.buf.extend_zeroed_within_capacity(n + 1)
             .and_then(|new| new.split_last_mut())
             .map_or(&mut [], |(_, new)| new)
     }

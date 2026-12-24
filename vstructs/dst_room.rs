@@ -149,13 +149,6 @@ impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
     }
 }
 
-impl<'a, T: ?Sized + SelfSized, E: Unit> DstRoomIn<T, &'a mut [E]> {
-    pub fn into_mut(self) -> &'a mut T {
-        let () = Self::ALIGNED;
-        unsafe { &mut *T::from_thin(self.buf.as_mut_ptr().cast()).cast_mut() }
-    }
-}
-
 impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
     pub fn new_with(buf: B, init: impl DstInit<T>) -> Result<Self, NoRoom> {
         let mut r = DstRoomIn { _t: PhantomData, buf };
@@ -324,6 +317,16 @@ impl<'a, T: ?Sized> Slot<'a, T> {
 }
 
 impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
+    pub fn of<U: Unit>(s: &'a mut [U]) -> Self {
+        const { assert!(T::ALIGN <= align_of::<U>(), "a slot in storage less aligned than what's made in it") };
+        unsafe { Slot::new(s.as_mut_ptr().cast(), size_of_val(s)) }
+    }
+
+    pub fn make(mut self, init: impl DstInit<T>) -> Result<&'a mut T, NoRoom> {
+        let n = init.init(&mut self, 0)?;
+        Ok(unsafe { self.assume_made(n) })
+    }
+
     pub fn copy(self, src: &T) -> &'a mut T {
         unsafe { self.copy_of(src) }
     }

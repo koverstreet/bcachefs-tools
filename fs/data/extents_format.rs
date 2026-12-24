@@ -3,7 +3,6 @@
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
 use crate::util::vstructs::InPlace;
-use crate::data_structures::dst_room::{CopyOf, DstInit, NoRoom, Room};
 use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{DiskBpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
@@ -170,16 +169,6 @@ pub(crate) fn extent_entry_type<S: InPlace>(e: &AnyExtentEntry<S>) -> u32 {
 pub(crate) fn set_extent_entry_type<S: InPlace>(e: &mut AnyExtentEntry<S>, ty: u32) {
     if let Some(w) = e._data.first_mut() {
         *w = (*w & !2u64.wrapping_shl(ty).wrapping_sub(1)) | 1u64.wrapping_shl(ty);
-    }
-}
-
-unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for &AnyExtentEntry<S> {
-    fn size_at(&self, at: usize) -> Result<usize, NoRoom> {
-        CopyOf(*self).size_at(at)
-    }
-
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        CopyOf(self).init(room, at)
     }
 }
 

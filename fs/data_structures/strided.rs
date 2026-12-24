@@ -15,7 +15,7 @@
 //! an index is one the owner has, so past the end is a bug, as a slice's.
 
 use core::marker::PhantomData;
-use crate::data_structures::dst_room::{DstInit, DstRoomIn};
+use crate::data_structures::dst_room::{DstInit, Slot};
 use crate::util::alloc::{flags, AllocError, AllocGfp, Global, Vec};
 use crate::util::projections::View;
 use crate::util::vstructs::{cast_plain_mut, plain_bytes, Plain, SelfSized, Unsized, VStruct};
@@ -157,7 +157,7 @@ impl<T: ?Sized + VStruct> StridedBuf<T> {
         let () = Self::BYTE_ALIGNED;
         self.bytes.reserve(self.stride)?;
         let slot = self.bytes.extend_zeroed_within_capacity(self.stride).expect("room just reserved");
-        DstRoomIn::new_with(slot, init).unwrap_or_else(|e| panic!("a strided buffer's entry: {e}"));
+        Slot::of(slot).make(init).unwrap_or_else(|e| panic!("a strided buffer's entry: {e}"));
         Ok(())
     }
 

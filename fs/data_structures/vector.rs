@@ -142,23 +142,22 @@ impl<B: Buf> Vector<B> {
         Ok(())
     }
 
-    /// @n more, zeroed, if there's room for them: NoRoom, never a reallocation,
+    /// @n more, zeroed, if there's room for them: None, never a reallocation,
     /// if there isn't.
-    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Result<&mut [B::Elem], NoRoom>
+    pub fn extend_zeroed_within_capacity(&mut self, n: usize) -> Option<&mut [B::Elem]>
     where
         B::Elem: Zeroable,
     {
         let (p, len, cap) = self.0.parts();
         invariant!(len <= cap);
         if n > cap - len {
-            let elem = size_of::<B::Elem>();
-            return Err(NoRoom { need: len.saturating_add(n).saturating_mul(elem), have: cap * elem });
+            return None;
         }
         unsafe {
             let p = p.add(len);
             p.write_bytes(0, n);
             self.set_len(len + n);
-            Ok(slice::from_raw_parts_mut(p, n))
+            Some(slice::from_raw_parts_mut(p, n))
         }
     }
 

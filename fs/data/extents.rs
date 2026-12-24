@@ -11,10 +11,9 @@ use crate::data::extents_format::{AnyExtentEntry, BtreePtr, BtreePtrV2, Extent, 
     CRC128_SIZE_MAX, CRC32_SIZE_MAX, CRC64_SIZE_MAX, Reservation};
 use crate::data::reflink_format::{ReflinkP, ReflinkV};
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
-use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntrySizes, ExtentEntry, ExtentEntryMut,
+use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntryList, EntrySizes, ExtentEntry, ExtentEntryMut,
                         Ptrs};
 use crate::data_structures::dst_room::{collect, entries_by, DstInit};
-use crate::util::vstructs::Measure;
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
@@ -360,14 +359,11 @@ impl Extent {
 }
 
 impl ReflinkV {
-    /// A reflink_v's value: no references yet, and @entries - a filesystem's,
-    /// as long as @sizes says - collected.
-    pub fn new_by<'a, E, M>(sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
-    where
-        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
-        M: Measure<AnyExtentEntry<Validated>> + 'a,
-    {
-        collect(Default::default(), entries_by(sizes, entries))
+    /// A reflink_v's value: no references yet, and @entries made as their
+    /// List - a filesystem's, copied, which can hold types newer than this
+    /// code.
+    pub fn with_entries<'a>(entries: impl DstInit<EntryList<Validated>> + 'a) -> impl DstInit<In<Self, Validated>> + 'a {
+        collect(Default::default(), entries)
     }
 }
 
@@ -389,17 +385,15 @@ impl BtreePtrV2 {
     where
         E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
     {
-        Self::new_by(head, EntrySizes::ours(), entries)
+        Self::with_entries(head, entries_by(EntrySizes::ours(), entries))
     }
 
-    /// new(), @entries as long as @sizes says: a filesystem's, which knows
-    /// types newer than this code.
-    pub fn new_by<'a, E, M>(head: &'a Self, sizes: M, entries: E) -> impl DstInit<In<Self, Validated>> + 'a
-    where
-        E: IntoIterator<Item: DstInit<AnyExtentEntry<Validated>>, IntoIter: Clone + 'a>,
-        M: Measure<AnyExtentEntry<Validated>> + 'a,
+    /// new(), @entries made as their List: a filesystem's, copied, which can
+    /// hold types newer than this code.
+    pub fn with_entries<'a>(head: &'a Self, entries: impl DstInit<EntryList<Validated>> + 'a)
+        -> impl DstInit<In<Self, Validated>> + 'a
     {
-        collect(head.repr.clone(), entries_by(sizes, entries))
+        collect(head.repr.clone(), entries)
     }
 }
 

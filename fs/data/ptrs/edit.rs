@@ -285,12 +285,6 @@ unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for CrcPack<'_> {
 
     #[inline(never)]
     fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        use crate::data::extents_format::ExtentEntryType as t;
-
-        match crc_width(self.0, self.1) {
-            t::crc32 => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc32::pack_fitting(self.0), room, at),
-            t::crc64 => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc64::pack_fitting(self.0), room, at),
-            _        => DstInit::<AnyExtentEntry<S>>::init(ExtentCrc128::pack_fitting(self.0), room, at),
-        }
+        DstInit::<AnyExtentEntry<S>>::init(CrcEntry::pack(self.0, self.1).entry(), room, at)
     }
 }

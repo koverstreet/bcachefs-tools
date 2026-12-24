@@ -18,12 +18,13 @@ use crate::btree::iter::{BtreeIterFlags, BtreeNodeIter, CommitFlags, TransAttemp
 use crate::btree::journal_overlay::{self, shoot_down_journal_keys, BtreeAndJournalIter};
 use crate::btree::node::iter::KeyIter;
 use crate::btree::node::{BtreeNode, NodeKey};
+use crate::data_structures::dst_room::CopyOf;
 use crate::btree::node_scan::{btree_has_scanned_nodes, btree_node_is_stale, get_scanned_nodes, scan_found_nodes};
 use crate::btree::path::{LockedNode, NodePtr, PathIdx, Paths};
 use crate::btree::read::drop_keys_outside_node;
 use crate::btree::trans::BtreeTrans;
 use crate::util::errno::Errno;
-use crate::data::{extents_format::BtreePtrV2, ptrs::{EntrySizes, HasPtrsMut, PtrsMut}};
+use crate::data::{extents_format::BtreePtrV2, ptrs::{HasPtrsMut, PtrsMut}};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BTREE_MAX_DEPTH, BkeyType, Bpos, Btree, Level};
 use crate::fs::{btree_id_can_reconstruct, btree_id_recovers_from_scan, Fs};
@@ -45,7 +46,7 @@ enum Repair {
 
 /// @b's key as a btree_ptr_v2 - a v1's converted - at the position and with
 /// the value's head as @f leaves them.
-fn btree_ptr_to_v2(fs: &Fs, b: Node<'_>, f: impl FnOnce(&mut Bpos, &mut BtreePtrV2)) -> NodeKey {
+fn btree_ptr_to_v2(b: Node<'_>, f: impl FnOnce(&mut Bpos, &mut BtreePtrV2)) -> NodeKey {
     let contents = b.contents();
     let src = BkeySC::from(b.key());
 
@@ -63,8 +64,7 @@ fn btree_ptr_to_v2(fs: &Fs, b: Node<'_>, f: impl FnOnce(&mut Bpos, &mut BtreePtr
     f(&mut p, &mut v);
 
     let ptrs = src.arm::<PtrsMut>().expect("a btree node's key, with pointers");
-    let sizes = EntrySizes::of(fs);
-    NodeKey::init(BkeyI::new(p, BtreePtrV2::new_by(&v, sizes, ptrs.list().iter_by(sizes))))
+    NodeKey::init(BkeyI::new(p, BtreePtrV2::with_entries(&v, CopyOf(ptrs.list()))))
         .expect("a node key's pointers, in a node key")
 }
 
@@ -83,7 +83,7 @@ fn set_node_min(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
             "set_node_min(): {} -> {new_min}", BkeySC::from(b.key()).to_text(fs)));
     }
 
-    let new = btree_ptr_to_v2(fs, b, |_, v| {
+    let new = btree_ptr_to_v2(b, |_, v| {
         v.min_key = new_min.into();
         v.set_range_updated(true);
     });
@@ -113,7 +113,7 @@ fn set_node_max(trans: &BtreeTrans<'_>, paths: &mut Paths<'_>, idx: PathIdx, lev
             "set_node_max(): {} -> {new_max}", BkeySC::from(b.key()).to_text(fs)));
     }
 
-    let new = btree_ptr_to_v2(fs, b, |p, v| {
+    let new = btree_ptr_to_v2(b, |p, v| {
         *p = new_max;
         v.set_range_updated(true);
     });

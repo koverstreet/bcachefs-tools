@@ -44,11 +44,11 @@ use crate::data::extents::{Data, Extents};
 use crate::data::io_misc::fpunch_one;
 use crate::errcode::{Errcode, BchError};
 use crate::data::inline_data::{InlineDataRef, InlineVal};
-use crate::data::ptrs::{EntrySizes, HasPtrsMut, PtrsMut};
+use crate::data::ptrs::{HasPtrsMut, PtrsMut};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
-use crate::data_structures::{genradix::SharedGenRadix, indexed::Indexed};
+use crate::data_structures::{dst_room::CopyOf, genradix::SharedGenRadix, indexed::Indexed};
 use crate::types::{Le32, Le64};
 use crate::os::kernel::{fatal_signal_pending, unlikely};
 use crate::util::refcount::TryRefcount;
@@ -786,9 +786,8 @@ pub fn make_extent_indirect<'a, 't>(
         Some(d) =>
             TransBkey::new_in(BkeyI::new(at, IndirectInlineData::new(d.data.iter().copied())), t.allocator())?,
         None => {
-            let sizes = EntrySizes::of(fs);
             let ptrs = src.arm::<PtrsMut>().expect("made indirect, a key with pointers or inline data");
-            TransBkey::new_in(BkeyI::new(at, ReflinkV::new_by(sizes, ptrs.list().iter_by(sizes))), t.allocator())?
+            TransBkey::new_in(BkeyI::new(at, ReflinkV::with_entries(CopyOf(ptrs.list()))), t.allocator())?
         }
     };
 

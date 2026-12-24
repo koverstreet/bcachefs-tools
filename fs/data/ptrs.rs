@@ -118,7 +118,7 @@ pub trait EntryState: KeyState + InPlace + WalkState<AnyExtentEntry<Self>> {}
 
 impl<S: KeyState + InPlace + WalkState<AnyExtentEntry<S>>> EntryState for S {}
 
-type EntryList<S> = List<AnyExtentEntry<S>, S>;
+pub(crate) type EntryList<S> = List<AnyExtentEntry<S>, S>;
 
 /// A key's extent entries, in its state S: its List - or a stripe's pointers,
 /// which aren't one: nr_blocks of them, or of an Unvalidated stripe those its
