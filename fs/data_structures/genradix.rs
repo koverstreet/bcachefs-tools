@@ -19,7 +19,6 @@
 //! each hold a &mut T. SharedGenRadix, for one allocated from several threads
 //! at once, has its entries shared.
 
-use core::iter::Enumerate;
 use core::marker::PhantomData;
 use core::ops::{Bound, Range, RangeBounds};
 use core::ptr::NonNull;
@@ -224,6 +223,14 @@ impl<T: Entry> Trees<T> {
         Iter::<T, _, _, REV>::new(move |d| self.roots.get(d), r)
     }
 
+    fn leaves(&self, r: Range<usize>) -> impl Iterator<Item = &[T]> + '_ {
+        let mut it = Iter::<T, _, _, false>::new(move |d| self.roots.get(d), r);
+        core::iter::from_fn(move || {
+            it.next_leaf()?;
+            it.leaf.take().map(|(_, entries)| entries.as_slice())
+        })
+    }
+
     fn range_mut<const REV: bool>(&mut self, r: Range<usize>) -> impl Iterator<Item = (usize, &mut T)> + '_ {
         Iter::<T, _, _, REV>::new(self.roots_mut(), r)
     }
@@ -280,12 +287,14 @@ fn step<I: DoubleEndedIterator, const REV: bool>(it: &mut I) -> Option<I::Item> 
 /// Every entry of each allocated leaf, written or not, with its index in
 /// @range: in index order, or in reverse if @REV. Like C's genradix_iter, it
 /// finds each leaf by walking down from the roots; it keeps only the current
-/// leaf.
+/// leaf, its entries cut to the range - so a step within it is inline, and
+/// only moving to the next leaf is a call.
 struct Iter<'a, T: Entry, A: Access<'a>, R, const REV: bool> {
     roots: R,
     /* the leaf number to look at next: None past the last one */
     next:  Option<usize>,
-    leaf:  Option<(usize, Enumerate<A::Entries>)>,
+    /* the current leaf's entries in range, and the index of the one it yields next */
+    leaf:  Option<(usize, A::Entries)>,
     range: Range<usize>,
     _t:    PhantomData<&'a T>,
 }
@@ -329,27 +338,45 @@ impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool>
 impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool> Iterator for Iter<'a, T, A, R, REV> {
     type Item = (usize, A::Entry);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some((base, entries)) = &mut self.leaf {
-                if let Some((r, e)) = step::<_, REV>(entries) {
-                    let i = *base + r;
-                    if self.range.contains(&i) {
-                        return Some((i, e));
-                    }
-                    let past = if REV { i < self.range.start } else { i >= self.range.end };
-                    if past {
-                        (self.next, self.leaf) = (None, None);
-                        return None;
-                    }
-                    continue;
-                }
-                self.leaf = None;
+            if let Some((i, entries)) = &mut self.leaf
+                && let Some(e) = step::<_, REV>(entries)
+            {
+                let at = *i;
+                *i = if REV { at.wrapping_sub(1) } else { at.wrapping_add(1) };
+                return Some((at, e));
             }
-            let (q, entries) = self.seek(self.next?)?;
-            self.next = if REV { q.checked_sub(1) } else { q.checked_add(1) };
-            self.leaf = Some((q * per_leaf::<T>(), entries.enumerate()));
+            self.next_leaf()?;
         }
+    }
+}
+
+impl<'a, T: Entry, A: Access<'a>, R: FnMut(usize) -> Option<A>, const REV: bool> Iter<'a, T, A, R, REV> {
+    /// The next allocated leaf with entries in range, cut to them: None past
+    /// the last.
+    #[inline(never)]
+    fn next_leaf(&mut self) -> Option<()> {
+        self.leaf = None;
+        let (q, mut entries) = self.seek(self.next?)?;
+        self.next = if REV { q.checked_sub(1) } else { q.checked_add(1) };
+
+        let base = q * per_leaf::<T>();
+        let end = base.saturating_add(per_leaf::<T>());
+        let (lo, hi) = (self.range.start.max(base), self.range.end.min(end));
+        if lo >= hi {
+            self.next = None;
+            return None;
+        }
+        if lo > base {
+            entries.nth(lo - base - 1);
+        }
+        if hi < end {
+            entries.nth_back(end - hi - 1);
+        }
+        self.leaf = Some((if REV { hi - 1 } else { lo }, entries));
+        Some(())
     }
 }
 
@@ -392,6 +419,12 @@ impl<T: Entry> GenRadix<T> {
     /// each allocated node, written or not: as genradix_for_each_from().
     pub fn range(&self, r: impl RangeBounds<usize>) -> impl Iterator<Item = (usize, &T)> {
         self.0.range::<false>(index_range(r))
+    }
+
+    /// range()'s entries a leaf at a time, each cut to @r: for a walk with
+    /// nothing to do per entry but look at it.
+    pub fn leaves(&self, r: impl RangeBounds<usize>) -> impl Iterator<Item = &[T]> {
+        self.0.leaves(index_range(r))
     }
 
     /// range(), last first: as genradix_for_each_reverse().
@@ -513,6 +546,7 @@ mod tests {
                 let mut rev: Vec<usize> = g.range_rev(r.clone()).filter(|(_, v)| **v != 0).map(|(i, _)| i).collect();
                 rev.reverse();
                 assert_eq!(rev, expect, "range_rev({r:?})");
+                assert!(g.leaves(r.clone()).flatten().eq(g.range(r.clone()).map(|(_, v)| v)), "leaves({r:?})");
             }
         }
 
