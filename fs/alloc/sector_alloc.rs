@@ -379,11 +379,11 @@ impl<'f> LockedWritePoint<'f> {
         let g = self.g.as_mut().expect("locked till it's dropped");
         assert!(sectors <= g.sectors_free, "{sectors} sectors from a write point with {} free", g.sectors_free);
         g.sectors_free -= sectors;
-        g.sectors_allocated += u64::from(sectors);
+        g.sectors_allocated = g.sectors_allocated.wrapping_add(u64::from(sectors));
 
         for ob in g.ptrs.iter().map(|i| i.get(fs)) {
             let ca = ob.ca();
-            let mut ptr = ob.ptr().with_cached(cached || (user && ca.mi.durability() == 0));
+            let mut ptr = ob.ptr_on(ca).with_cached(cached || (user && ca.mi.durability() == 0));
             if ob.flags.get(OpenBucketFlag::SEQ) {
                 assert!(self.extent != 0 && u64::from(self.extent) < ca.bucket_to_sector(1),
                         "an append's pointer with no extent number, or one that could be an offset");

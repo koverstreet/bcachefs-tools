@@ -500,14 +500,18 @@ impl OpenBucketRef {
 
     /// Where its free space starts.
     pub fn ptr(&self) -> ExtentPtr {
+        self.ptr_on(self.ca())
+    }
+
+    #[inline]
+    pub fn ptr_on(&self, ca: &Dev) -> ExtentPtr {
         let id = self.id();
-        let ca = self.ca();
 
         ExtentPtr::new()
             .with_generation(id.generation())
             .with_dev(id.dev())
-            .with_offset(ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()) -
-                         u64::from(self.sectors_free.get()))
+            .with_offset((ca.bucket_to_sector(id.bucket()) + u64::from(ca.mi.bucket_size()))
+                         .wrapping_sub(u64::from(self.sectors_free.get())))
     }
 }
 
