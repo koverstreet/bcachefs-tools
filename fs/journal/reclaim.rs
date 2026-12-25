@@ -65,10 +65,6 @@ pub struct ReclaimPublished {
 
 type ReclaimGuard<'a> = ExclusiveGuard<'a, Mutex, (), ReclaimPublished>;
 
-fn round_down(x: u32, m: u32) -> u32 {
-    x / m * m
-}
-
 impl Journal {
     /// The lowest watermark it takes reservations at, read without the
     /// journal's lock, which it's written under.
@@ -155,7 +151,7 @@ impl Journal {
     fn dev_space_available(&self, g: &JournalGuard<'_>, ca: &Dev, from: SpaceFrom, last_seq: u64) -> JournalSpace {
         let fs = self.fs();
         let ja = &ca.journal;
-        let bucket_size_aligned = round_down(ca.mi.bucket_size().into(), fs.block_sectors());
+        let bucket_size_aligned = fs.block_align().round_down(u32::from(ca.mi.bucket_size()));
 
         /*
          * Both .total values are capped by the in-memory dirty budget: we
@@ -201,7 +197,7 @@ impl Journal {
         }
 
         let mut buckets = ca.journal_ring(g).available(from, last_seq);
-        let mut sectors = round_down(ja.sectors_free.get(), fs.block_sectors());
+        let mut sectors = fs.block_align().round_down(ja.sectors_free.get());
 
         /*
          * We that we don't allocate the space for a journal entry
@@ -288,7 +284,7 @@ impl Journal {
          * It's possible for bucket size to be misaligned w.r.t. the filesystem
          * block size:
          */
-        let min_bucket_size = round_down(min_bucket_size, fs.block_sectors());
+        let min_bucket_size = fs.block_align().round_down(min_bucket_size);
 
         /*
          * We sorted largest to smallest, and we want the smallest out of the

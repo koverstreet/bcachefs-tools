@@ -197,7 +197,7 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, st: &mut WriteState<'_>,
          * point — fall back to COW which allocates new blocks.
          */
         if k.k.p.offset < st.pos.offset + sectors &&
-           (k.k.p.offset - st.pos.offset) & (u64::from(fs.block_sectors()) - 1) != 0 {
+           (k.k.p.offset - st.pos.offset) % fs.block_align() != 0 {
             return Ok(NocowEnd::Fallback);
         }
 
