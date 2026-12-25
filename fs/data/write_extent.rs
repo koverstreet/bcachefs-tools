@@ -369,6 +369,24 @@ pub(crate) struct Extent<'a> {
     pub reserved: bool,
 }
 
+#[inline(never)]
+fn write_encoded_as_is<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, data: &mut BioRange<'d>,
+                                   wp: &mut LockedWritePoint<'_>, kept: &'s BatchKept) -> Extent<'s> {
+    let mut short = AllocShort::default();
+    let all = *data;
+    data.advance(all.len());
+    let range = match wp.ec_buf() {
+        Some(buf) => {
+            let stripe = write_buf_alloc(st.fs, wp, all.len(), &mut short, Some(buf), kept).range();
+            stripe.copy_from_range(all);
+            stripe
+        }
+        None => all,
+    };
+    init_append_extent(st, keys, wp, st.op.version, st.crc);
+    Extent { range, end: Some(Ok(())), reserved: short.pool }
+}
+
 /// The next of @op's data - @data, a position in its bvecs, advanced past it,
 /// and @st with it - written out at @wp: its extents' keys appended to @keys, and the
 /// range to submit - of a buffer of its own, kept on @kept, or of @data - or an
@@ -393,19 +411,7 @@ pub(crate) fn write_extent<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut Batch
 
     if unlikely(op.has(w::data_encoded)) {
         match write_prep_encoded_data(st, data, wp) {
-            Err(e) if e.matches(Errcode::write_encoded_as_is) => {
-                let all = *data;
-                data.advance(all.len());
-                let range = if ec_buf.is_some() {
-                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf, kept).range();
-                    stripe.copy_from_range(all);
-                    stripe
-                } else {
-                    all
-                };
-                init_append_extent(st, keys, wp, op.version, st.crc);
-                return Ok(Extent { range, end: Some(Ok(())), reserved: short.pool });
-            }
+            Err(e) if e.matches(Errcode::write_encoded_as_is) => return Ok(write_encoded_as_is(st, keys, data, wp, kept)),
             Err(e) => return Err(e),
             Ok(()) => {}
         }

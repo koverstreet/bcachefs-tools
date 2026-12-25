@@ -735,10 +735,10 @@
 //! lock. The number is how many buckets the batch holds, the extent's own
 //! included: unique in the batch, and never 0.
 
-use crate::alloc::foreground::{AllocWait, Blocked, OpenBuckets, Watermark};
+use crate::alloc::foreground::{AllocRequest, AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyI, BkeyS, BkeySC};
-use crate::btree::iter::{BtreeIter, BtreeIterFlags};
+use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::capacity::DiskReservation;
@@ -1294,8 +1294,25 @@ fn extent_failed(st: &WriteState<'_>, e: BchError) -> BatchEnd {
     BatchEnd::Last(Err(e))
 }
 
+#[cold]
+#[inline(never)]
+fn alloc_blocked<'f>(st: &WriteState<'f>, t: &TransAttempt<'f>, req: &mut AllocRequest<'_, 'f>, e: BchError,
+                     blocked: &mut Option<(Blocked, u32)>) -> Result<LockedWritePoint<'f>, BchError> {
+    if st.in_caller {
+        t.wait_on_allocator(req, e)?;
+        return Err(t.restart(Errcode::transaction_restart_nested));
+    }
+    if let AllocWait::Async(b) = &req.wait {
+        *blocked = *b;
+    }
+    if st.allocator_stuck {
+        st.fs.allocator_stuck(req, e);
+    }
+    Err(e)
+}
+
 fn alloc_extent<'f>(st: &WriteState<'f>, io_in_flight: bool) -> Result<LockedWritePoint<'f>, BatchEnd> {
-    let WriteState { fs, op, in_caller, allocator_stuck, .. } = *st;
+    let WriteState { fs, op, in_caller, .. } = *st;
     let trans = btree_trans!(fs);
     let mut blocked = None;
 
@@ -1321,19 +1338,7 @@ fn alloc_extent<'f>(st: &WriteState<'f>, io_in_flight: bool) -> Result<LockedWri
         req.ec_max_data_blocks = fs.opts().ec_max_data_blocks.get() as _;
 
         match t.alloc_sectors(&mut req, op.write_point) {
-            Err(e) if e.matches(Errcode::operation_blocked) && in_caller => {
-                t.wait_on_allocator(&mut req, e)?;
-                Err(t.restart(Errcode::transaction_restart_nested))
-            }
-            Err(e) if e.matches(Errcode::operation_blocked) => {
-                if let AllocWait::Async(b) = &req.wait {
-                    blocked = *b;
-                }
-                if allocator_stuck {
-                    fs.allocator_stuck(&req, e);
-                }
-                Err(e)
-            }
+            Err(e) if e.matches(Errcode::operation_blocked) => alloc_blocked(st, t, &mut req, e, &mut blocked),
             r => r,
         }
     });
