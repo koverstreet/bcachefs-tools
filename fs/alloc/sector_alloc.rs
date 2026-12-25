@@ -272,19 +272,19 @@ impl<'f> TransAttempt<'f> {
 
         // aligned to the block size - misaligned bucket sizes, from old
         // tools, or writes mixing logical and physical alignment
-        let block_sectors = (fs.block_bytes() >> 9) as u32;
+        let block = fs.block_align();
         wp.sectors_free = wp.ptrs.iter().map(|i| i.get(fs)).map(|ob| {
             let ca = ob.ca();
             let free = if ob.flags.get(OpenBucketFlag::FAILED) { 0 } else { ob.sectors_free.get() };
             let offset = ca.bucket_to_sector(ob.id().bucket()) + u64::from(ca.mi.bucket_size()) - u64::from(free);
-            let align = (offset.next_multiple_of(block_sectors.into()) - offset) as u32;
+            let align = (block.round_up(offset) - offset) as u32;
 
             let free = free.saturating_sub(align);
             ob.sectors_free.set(free);
             free
         }).min().unwrap_or(u32::MAX);
         wp.prev_sectors_free = wp.sectors_free;
-        wp.sectors_free -= wp.sectors_free % block_sectors;
+        wp.sectors_free = block.round_down(wp.sectors_free);
 
         if unlikely(wp.sectors_free == 0) {
             return Ok(false);
