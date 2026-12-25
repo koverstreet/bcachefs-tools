@@ -177,6 +177,10 @@ fn opt_hook_post_set(fs: &Fs, state: Option<&StateLockWrite<'_>>, ca: Option<&De
     match id {
         opt::reconcile_enabled::INDEX | opt::read_only::INDEX => fs.reconcile_wakeup(),
         opt::copygc_enabled::INDEX => fs.copygc_wakeup(),
+        opt::gc_reserve_percent::INDEX | opt::gc_reserve_bytes::INDEX => match state {
+            Some(state) => state.recalc_capacity(),
+            None        => fs.state_lock_read().recalc_capacity(),
+        },
         opt::discard::INDEX => {
             if ca.is_none() {
                 let mut sb = fs.sb_lock();
