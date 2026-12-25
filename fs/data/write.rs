@@ -1514,7 +1514,7 @@ async fn cow_write(st: &mut WriteState<'_>, res: &mut DiskReservation<WriteRef>,
         };
 
         st.allocator_stuck = match blocked {
-            Some((on, seen)) => match on.wait_async(st.fs, seen, at).await {
+            Some((on, seen)) => match on.wait_async(st.fs, seen, at).outlined().await {
                 Ok(stuck) => stuck,
                 Err(e) => {
                     written.ret = Err(e);
@@ -1626,7 +1626,7 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
     } else {
         let mut in_place = false;
         if unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) && let WriteData::Vecs(range) = &mut data {
-            in_place = nocow_write(&mut st, res, &mut written, range, of, Some(&mut flush)).await;
+            in_place = nocow_write(&mut st, res, &mut written, range, of, Some(&mut flush)).outlined().await;
         }
         if !in_place {
             cow_write(&mut st, res, &mut written, &mut data, &mut flush, at).await;
