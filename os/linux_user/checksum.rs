@@ -46,7 +46,7 @@ impl Checksum for Xxh64 {
         core::hash::Hasher::write(&mut self.0, data)
     }
 
-    fn finalize(self) -> u64 {
+    fn finalize(&self) -> u64 {
         core::hash::Hasher::finish(&self.0)
     }
 }

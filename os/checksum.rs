@@ -14,7 +14,7 @@ pub trait Checksum: Sized {
         self
     }
 
-    fn finalize(self) -> Self::Output;
+    fn finalize(&self) -> Self::Output;
 }
 
 pub struct Crc32c(u32);
@@ -31,7 +31,7 @@ impl Checksum for Crc32c {
         self.0 = super::crc32c(self.0, data);
     }
 
-    fn finalize(self) -> u32 {
+    fn finalize(&self) -> u32 {
         self.0
     }
 }
@@ -50,7 +50,7 @@ impl Checksum for Crc64 {
         self.0 = super::crc64_be(self.0, data);
     }
 
-    fn finalize(self) -> u64 {
+    fn finalize(&self) -> u64 {
         self.0
     }
 }

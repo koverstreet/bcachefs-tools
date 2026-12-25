@@ -34,7 +34,7 @@ impl Checksum for Xxh64 {
         unsafe { c::xxh64_update(&mut self.0, data.as_ptr().cast(), data.len()) };
     }
 
-    fn finalize(self) -> u64 {
+    fn finalize(&self) -> u64 {
         unsafe { c::xxh64_digest(&self.0) }
     }
 }

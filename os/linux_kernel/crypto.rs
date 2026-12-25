@@ -82,12 +82,8 @@ impl Poly1305 {
         unsafe { c::poly1305_update(&mut self.0, blocks.as_ptr().cast(), size_of_val(blocks) as _) }
     }
 
-    pub fn compute_unpadded(mut self, data: &[u8]) -> [u8; 16] {
+    pub fn finish_unpadded(&mut self, data: &[u8]) -> [u8; 16] {
         unsafe { c::poly1305_update(&mut self.0, data.as_ptr(), data.len() as _) };
-        self.finalize()
-    }
-
-    pub fn finalize(mut self) -> [u8; 16] {
         let mut tag = [0u8; 16];
         unsafe { c::poly1305_final(&mut self.0, tag.as_mut_ptr()) };
         tag

@@ -155,16 +155,16 @@ impl CsumState {
         }
     }
 
-    fn finish(self) -> Csum {
+    fn finish(&mut self) -> Csum {
         let lo = match self {
-            CsumState::None(seed) => seed,
-            CsumState::Crc32c { crc, xor } => u64::from(crc.finalize() ^ xor),
-            CsumState::Crc64 { crc, xor } => crc.finalize() ^ xor,
+            CsumState::None(seed) => *seed,
+            CsumState::Crc32c { crc, xor } => u64::from(crc.finalize() ^ *xor),
+            CsumState::Crc64 { crc, xor } => crc.finalize() ^ *xor,
             CsumState::Xxhash(h) => h.finalize(),
             CsumState::Poly1305 { mac, buf, buffered, bytes } => {
-                let tag = mac.compute_unpadded(&buf[..buffered]);
+                let tag = mac.finish_unpadded(&buf[..*buffered]);
                 let mut ret = Csum::default();
-                crate::util::vstructs::plain_bytes_mut(&mut ret)[..bytes].copy_from_slice(&tag[..bytes]);
+                crate::util::vstructs::plain_bytes_mut(&mut ret)[..*bytes].copy_from_slice(&tag[..*bytes]);
                 return ret;
             }
         };
