@@ -15,10 +15,9 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
-use crate::data_structures::dst_room::{sizes_whole, DstInit, NoRoom, Slot, Storage, VecStorage};
-use crate::util::vstructs::Unsized;
+use crate::data_structures::dst_room::{sizes_whole, DstInit, NoRoom, Slot, Storage};
 use crate::util::alloc::{init_at, AllocError};
-use crate::util::vstructs::Unit;
+use crate::util::vstructs::{Unit, Unsized, VecStorage};
 use pin_init::{Init, Zeroable};
 
 /// Where a vector's elements are, and how it grows: users name the vector,

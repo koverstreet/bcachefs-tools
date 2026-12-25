@@ -72,7 +72,7 @@ use crate::alloc::{disk_groups_format::{TargetEncoded, LABEL_SIZE}, replicas_for
 use crate::data::{compress::CompressionOptValue, extents_format::ExtentPtr, reconcile::format::ReconcileWorkId};
 use crate::init::passes_format::RecoveryPassStables;
 use crate::types::{Le8, Le16, Le32, Le64};
-use crate::util::vstructs::dst_room::{collect, entries_by, Collect, CopyOf, DstInit, DstRoomIn};
+use crate::util::vstructs::{dst_room::{collect, Collect, CopyOf, DstInit, DstRoomIn}, entries_by};
 use crate::util::vstructs::{cast_plain_mut, from_bytes_mut, plain_bytes_mut, Align8, ArmOf, Entries,
                             EntriesMut, Head, List, ListWriter, SelfLen, State, Unsized, Unvalidated, VStructError,
                             Validated};

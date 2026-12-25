@@ -10,10 +10,9 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
 use crate::data_structures::array_vec::LenUint;
-use crate::data_structures::dst_room::ReserveIn;
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{stateless, Alloc, AllocError, AllocFor, AllocTag, Box, Global};
-use crate::util::vstructs::Unit;
+use crate::util::vstructs::{ReserveIn, Unit};
 use pin_init::Zeroable;
 
 pub type Vec<T, A = Global, L = usize> = Vector<HeapBuf<T, A, L>>;

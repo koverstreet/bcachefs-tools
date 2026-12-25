@@ -50,214 +50,14 @@
 //! realloc_into() moves the storage, not the T: a T read in parts, a
 //! superblock's header before the rest, may say it's longer than its room,
 //! which is why the room is being grown.
-//!
-//! EntryCursor edits the List at the end of a T in place - find an entry,
-//! then insert, remove, splice or resize there - the T's length following.
-//! Its positions are byte offsets into the List; list_start is the List's
-//! offset in the T. Entries are measured by M, as the List's walk measures
-//! them.
-//!
-//! VecStorage and ReserveIn are what a ListBuf keeps its entries in: storage
-//! as long as what's in it, grown by its own allocator or one the caller
-//! passes, with flags of its own.
 
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ops::{Deref, DerefMut};
-use core::alloc::AllocError;
-use crate::{cast_plain_mut, plain_bytes, unit_bytes, unit_bytes_mut, DstDefault, Unit,
-    DstHead, EntryWalk, InState, List, ListEnd, Measure, Plain, SelfSized, SetLen, Unsized,
-    Validated};
+use crate::{cast_plain_mut, plain_bytes, plain_bytes_mut, DstDefault, Unit, DstHead,
+    EntryCursor, InState, List, Plain, SelfSized, SetLen, Unsized, Validated};
 use pin_init::{init, init_zeroed, zeroed, Init, Zeroable, ZeroableOption};
-
-#[repr(transparent)]
-#[rustc_has_incoherent_inherent_impls]
-pub struct DstRoom<T: ?Sized>(T);
-
-#[repr(transparent)]
-#[rustc_has_incoherent_inherent_impls]
-pub struct DstRoomIn<T: ?Sized, B: ?Sized> {
-    _t:  PhantomData<fn() -> *const T>,
-    buf: B,
-}
-
-pub trait Storage {
-    type Elem: Unit;
-    type Err: From<NoRoom> + core::fmt::Debug = NoRoom;
-
-    fn elems(&self) -> &[Self::Elem];
-    fn elems_mut(&mut self) -> &mut [Self::Elem];
-
-    fn grow(&mut self, _n: usize) -> &mut [Self::Elem] {
-        self.elems_mut()
-    }
-}
-
-impl<E: Unit> Storage for [E] {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
-}
-
-impl<E: Unit, const N: usize> Storage for [E; N] {
-    type Elem = E;
-
-    fn elems(&self) -> &[E] {
-        self
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        self
-    }
-}
-
-impl<S: ?Sized + Storage> Storage for &mut S {
-    type Elem = S::Elem;
-    type Err = S::Err;
-
-    fn elems(&self) -> &[S::Elem] {
-        (**self).elems()
-    }
-
-    fn elems_mut(&mut self) -> &mut [S::Elem] {
-        (**self).elems_mut()
-    }
-
-    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
-        (**self).grow(n)
-    }
-}
-
-pub trait VecStorage: Storage {
-    fn capacity(&self) -> usize;
-
-    fn extend_init<T: ?Sized + Unsized>(&mut self, init: impl DstInit<T>)
-        -> Result<&mut T, NoRoom>;
-
-    fn truncate(&mut self, len: usize);
-
-    fn remove_range(&mut self, r: core::ops::Range<usize>);
-}
-
-pub trait ReserveIn<B>: VecStorage {
-    fn reserve_in(&mut self, additional: usize, alloc: B) -> Result<(), AllocError>;
-}
-
-impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
-    pub fn init_storage(buf: B) -> Self {
-        Self::new_with(buf, collect(T::Head::default(), core::iter::empty::<T::Elem>()))
-            .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()))
-    }
-}
-
-impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
-    pub fn new_with(buf: B, init: impl DstInit<T>) -> Result<Self, B::Err> {
-        let mut r = DstRoomIn { _t: PhantomData, buf };
-        write(&mut r, init, 0)?;
-        Ok(r)
-    }
-
-    pub fn init(init: impl DstInit<T>) -> Result<Self, B::Err>
-    where
-        B: Zeroable,
-    {
-        Self::new_with(zeroed(), init)
-    }
-}
-
-impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> Default for DstRoomIn<T, B> {
-    fn default() -> Self {
-        Self::init_storage(zeroed())
-    }
-}
-
-impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
-    pub fn with_head(head: T::Head) -> Self {
-        let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
-        unit_bytes_mut(r.buf.elems_mut())[..size_of::<T::Head>()].copy_from_slice(plain_bytes(&head));
-        if let Err(e) = T::len_in(unit_bytes(r.buf.elems())) {
-            panic!("{e}, in its room");
-        }
-        r
-    }
-}
-
-impl<T: ?Sized + SelfSized + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
-    pub fn init_in_place(init: impl DstInit<T>) -> impl Init<Self> {
-        init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(move |r: &mut Self| {
-            write(r, init, 0).unwrap_or_else(|e| panic!("{e:?}: a {}, in its room", core::any::type_name::<T>()));
-            Ok(())
-        })
-    }
-}
-
-impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoomIn<T, B> {
-    pub fn realloc_into(&mut self, mut new: B) {
-        let keep = self.buf.elems().len().min(new.elems().len());
-        new.elems_mut()[..keep].copy_from_slice(&self.buf.elems()[..keep]);
-        self.buf = new;
-    }
-}
-
-impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
-    pub fn capacity(&self) -> usize {
-        size_of_val(self.buf.elems())
-    }
-
-    pub fn elems(&self) -> &[B::Elem] {
-        self.buf.elems()
-    }
-
-    /// XXX: known soundness issue w.r.t. value type: any elements written
-    /// under a T in T's state - Validated, if T is.
-    pub fn elems_mut(&mut self) -> &mut [B::Elem] {
-        self.buf.elems_mut()
-    }
-
-    pub fn storage(&self) -> &B {
-        &self.buf
-    }
-}
-
-impl<T: ?Sized + SelfSized, B: Storage + ?Sized> DstRoomIn<T, B> {
-    const ALIGNED: () = assert!(T::ALIGN <= align_of::<B::Elem>(),
-                                "a DstRoomIn's storage, less aligned than what it holds");
-}
-
-impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DstRoomIn<T, B> {
-    pub fn room(&self) -> &DstRoom<T> {
-        let () = Self::ALIGNED;
-        let b = unit_bytes(self.buf.elems());
-        unsafe { &*(T::from_raw(b.as_ptr(), b.len()) as *const DstRoom<T>) }
-    }
-
-    pub fn room_mut(&mut self) -> &mut DstRoom<T> {
-        let () = Self::ALIGNED;
-        let b = unit_bytes_mut(self.buf.elems_mut());
-        unsafe { DstRoom::from_raw_mut(b.as_mut_ptr(), b.len()) }
-    }
-}
-
-impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> Deref for DstRoomIn<T, B> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        self.room()
-    }
-}
-
-impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DerefMut for DstRoomIn<T, B> {
-    fn deref_mut(&mut self) -> &mut T {
-        self.room_mut()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoRoom {
@@ -287,6 +87,39 @@ pub fn fits_in(need: usize, have: usize) -> Result<usize, NoRoom> {
     Ok(need)
 }
 
+/// # Safety
+/// Once reserve(@end) has returned, the @end bytes from base() are the room's
+/// alone to write, as aligned as what's made at each offset of them needs.
+pub unsafe trait Room {
+    type Err: From<NoRoom>;
+
+    /// @at is within what it's reserved already: where what's made so far
+    /// ends.
+    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), Self::Err>;
+
+    fn base(&mut self) -> *mut u8;
+
+    #[inline(always)]
+    fn slot<A: ?Sized>(&mut self, at: usize, bytes: usize) -> Result<Slot<'_, A>, Self::Err> {
+        self.reserve(at, bytes)?;
+        Ok(unsafe { Slot::new(self.base().wrapping_add(at), bytes) })
+    }
+}
+
+/// # Safety
+/// init() makes a T at @at in @room - every byte of as many as it returns,
+/// reserved first, and nothing uninitialized; size_at(@at) is where it ends,
+/// for what has to know before it's made.
+pub unsafe trait DstInit<T: ?Sized> {
+    fn size_at(&self, at: usize) -> usize;
+
+    fn size(&self) -> usize {
+        self.size_at(0)
+    }
+
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err>;
+}
+
 pub struct Slot<'a, T: ?Sized> {
     p:    *mut u8,
     room: usize,
@@ -303,13 +136,18 @@ impl<'a, T: ?Sized> Slot<'a, T> {
     pub fn room(&self) -> usize {
         self.room
     }
+}
+
+impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
+    /// # Safety
+    /// Its first @bytes are a T.
+    pub unsafe fn assume_made(self, bytes: usize) -> &'a mut T {
+        unsafe { &mut *T::from_raw_mut(self.p, bytes) }
+    }
 
     /// # Safety
     /// @v's bytes are a T.
-    pub unsafe fn copy_of<V: ?Sized>(self, v: &V) -> &'a mut T
-    where
-        T: Unsized,
-    {
+    pub unsafe fn copy_of<V: ?Sized>(self, v: &V) -> &'a mut T {
         let n = size_of_val(v);
         debug_assert!(n <= self.room, "{n} bytes, copied into a slot of {}", self.room);
         unsafe {
@@ -318,17 +156,6 @@ impl<'a, T: ?Sized> Slot<'a, T> {
         }
     }
 
-    /// # Safety
-    /// Its first @bytes are a T.
-    pub unsafe fn assume_made(self, bytes: usize) -> &'a mut T
-    where
-        T: Unsized,
-    {
-        unsafe { &mut *T::from_raw_mut(self.p, bytes) }
-    }
-}
-
-impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
     pub fn of<U: Unit>(s: &'a mut [U]) -> Self {
         const { assert!(T::ALIGN <= align_of::<U>(), "a slot in storage less aligned than what's made in it") };
         unsafe { Slot::new(s.as_mut_ptr().cast(), size_of_val(s)) }
@@ -413,31 +240,8 @@ impl<'a, E> Slot<'a, [E]> {
     }
 }
 
-/// # Safety
-/// Once reserve(@end) has returned, the @end bytes from base() are the room's
-/// alone to write, as aligned as what's made at each offset of them needs.
-pub unsafe trait Room {
-    type Err: From<NoRoom>;
-    type Reborrow<'b>: Room<Err = Self::Err> where Self: 'b;
-
-    /// @at is within what it's reserved already: where what's made so far
-    /// ends.
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), Self::Err>;
-
-    fn base(&mut self) -> *mut u8;
-
-    fn reborrow(&mut self) -> Self::Reborrow<'_>;
-
-    #[inline(always)]
-    fn slot<A: ?Sized>(&mut self, at: usize, bytes: usize) -> Result<Slot<'_, A>, Self::Err> {
-        self.reserve(at, bytes)?;
-        Ok(unsafe { Slot::new(self.base().wrapping_add(at), bytes) })
-    }
-}
-
 unsafe impl<T: ?Sized> Room for Slot<'_, T> {
     type Err = NoRoom;
-    type Reborrow<'b> = Slot<'b, T> where Self: 'b;
 
     #[inline(always)]
     fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), NoRoom> {
@@ -448,10 +252,6 @@ unsafe impl<T: ?Sized> Room for Slot<'_, T> {
 
     fn base(&mut self) -> *mut u8 {
         self.p
-    }
-
-    fn reborrow(&mut self) -> Slot<'_, T> {
-        Slot { p: self.p, room: self.room, _t: PhantomData }
     }
 }
 
@@ -471,7 +271,6 @@ impl Exact<'_> {
 
 unsafe impl Room for Exact<'_> {
     type Err = NoRoom;
-    type Reborrow<'b> = Exact<'b> where Self: 'b;
 
     #[inline(always)]
     fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), NoRoom> {
@@ -483,54 +282,6 @@ unsafe impl Room for Exact<'_> {
     fn base(&mut self) -> *mut u8 {
         self.p
     }
-
-    fn reborrow(&mut self) -> Exact<'_> {
-        Exact { p: self.p, room: self.room, _b: PhantomData }
-    }
-}
-
-pub struct Grow<'c, C: ?Sized, T: ?Sized>(pub &'c mut C, PhantomData<fn() -> *const T>);
-
-unsafe impl<C, T> Room for Grow<'_, C, T>
-where
-    C: ?Sized + Cursor<T>,
-    T: ?Sized + SelfSized + Unsized,
-{
-    type Err = C::Err;
-    type Reborrow<'b> = Grow<'b, C, T> where Self: 'b;
-
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), C::Err> {
-        let Some(end) = at.checked_add(bytes) else { crate::bug!() };
-        self.0.reserve(end)
-    }
-
-    fn base(&mut self) -> *mut u8 {
-        (self.0.room_mut() as *mut DstRoom<T>).cast()
-    }
-
-    fn reborrow(&mut self) -> Grow<'_, C, T> {
-        Grow(&mut *self.0, PhantomData)
-    }
-}
-
-/// # Safety
-/// @room's @n bytes from @at are what was just made there.
-pub(crate) unsafe fn made_bytes<R: Room>(room: &mut R, at: usize, n: usize) -> &[u8] {
-    unsafe { core::slice::from_raw_parts(room.base().wrapping_add(at), n) }
-}
-
-/// # Safety
-/// init() makes a T at @at in @room - every byte of as many as it returns,
-/// reserved first, and nothing uninitialized; size_at(@at) is where it ends,
-/// for what has to know before it's made.
-pub unsafe trait DstInit<T: ?Sized> {
-    fn size_at(&self, at: usize) -> usize;
-
-    fn size(&self) -> usize {
-        self.size_at(0)
-    }
-
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err>;
 }
 
 pub struct CopyOf<'a, T: ?Sized>(pub &'a T);
@@ -629,53 +380,9 @@ unsafe impl<I: Iterator<Item: Plain> + Clone> DstInit<[I::Item]> for I {
     }
 }
 
-pub fn entries_by<E, M, J>(m: M, entries: J) -> EntriesBy<E, M, J::IntoIter>
-where
-    E: ?Sized + Unsized,
-    M: Measure<E>,
-    J: IntoIterator<Item: DstInit<E>, IntoIter: Clone>,
-{
-    EntriesBy(m, entries.into_iter(), PhantomData)
-}
-
-pub struct EntriesBy<E: ?Sized, M, J>(M, J, PhantomData<fn() -> *const E>);
-
-unsafe impl<E, M, J> DstInit<List<E, Validated>> for EntriesBy<E, M, J>
-where
-    E: ?Sized + Unsized,
-    M: Measure<E>,
-    J: Iterator<Item: DstInit<E>> + Clone,
-{
-    #[inline]
-    fn size_at(&self, at: usize) -> usize {
-        let n = self.1.clone().fold(0, |end, e| e.size_at(end));
-        let Some(end) = at.checked_add(n) else { crate::bug!() };
-        end
-    }
-
-    #[inline]
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        let m = self.0;
-        let mut err = None;
-        let (_, end) = self.1.fold((room.reborrow(), Some(at)), #[inline(always)] |(mut r, end), e| {
-            let end = end.and_then(|at| match e.init(&mut r, at) {
-                Ok(made) => {
-                    m.debug_assert_len(unsafe { made_bytes(&mut r, at, made) });
-                    Some(at.wrapping_add(made))
-                }
-                Err(e) => {
-                    err = Some(e);
-                    None
-                }
-            });
-            (r, end)
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
-        Ok(end.map_or(0, |end| end.wrapping_sub(at)))
-    }
-}
+#[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
+pub struct DstRoom<T: ?Sized>(T);
 
 impl<T: ?Sized + SelfSized + Unsized> DstRoom<T> {
     pub fn of_mut(t: &mut T) -> &mut Self {
@@ -714,6 +421,220 @@ impl<T: ?Sized + SelfSized> DerefMut for DstRoom<T> {
         unsafe { &mut *T::from_thin((&raw mut self.0).cast()).cast_mut() }
     }
 }
+
+pub trait Storage {
+    type Elem: Unit;
+    type Err: From<NoRoom> + core::fmt::Debug = NoRoom;
+
+    fn elems(&self) -> &[Self::Elem];
+    fn elems_mut(&mut self) -> &mut [Self::Elem];
+
+    fn grow(&mut self, _n: usize) -> &mut [Self::Elem] {
+        self.elems_mut()
+    }
+}
+
+impl<E: Unit> Storage for [E] {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+impl<E: Unit, const N: usize> Storage for [E; N] {
+    type Elem = E;
+
+    fn elems(&self) -> &[E] {
+        self
+    }
+
+    fn elems_mut(&mut self) -> &mut [E] {
+        self
+    }
+}
+
+impl<S: ?Sized + Storage> Storage for &mut S {
+    type Elem = S::Elem;
+    type Err = S::Err;
+
+    fn elems(&self) -> &[S::Elem] {
+        (**self).elems()
+    }
+
+    fn elems_mut(&mut self) -> &mut [S::Elem] {
+        (**self).elems_mut()
+    }
+
+    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
+        (**self).grow(n)
+    }
+}
+
+#[repr(transparent)]
+#[rustc_has_incoherent_inherent_impls]
+pub struct DstRoomIn<T: ?Sized, B: ?Sized> {
+    _t:  PhantomData<fn() -> *const T>,
+    buf: B,
+}
+
+impl<T: ?Sized + DstDefault + Unsized, B: Storage> DstRoomIn<T, B> {
+    pub fn init_storage(buf: B) -> Self {
+        Self::new_with(buf, collect(T::Head::default(), core::iter::empty::<T::Elem>()))
+            .unwrap_or_else(|e| panic!("{e:?}: {}'s default, in its room", core::any::type_name::<T>()))
+    }
+}
+
+impl<T: ?Sized + SelfSized + Unsized, B: Storage> DstRoomIn<T, B> {
+    pub fn new_with(buf: B, init: impl DstInit<T>) -> Result<Self, B::Err> {
+        let mut r = DstRoomIn { _t: PhantomData, buf };
+        write(&mut r, init, 0)?;
+        Ok(r)
+    }
+
+    pub fn init(init: impl DstInit<T>) -> Result<Self, B::Err>
+    where
+        B: Zeroable,
+    {
+        Self::new_with(zeroed(), init)
+    }
+}
+
+impl<T: ?Sized + DstDefault + Unsized, B: Storage + Zeroable> Default for DstRoomIn<T, B> {
+    fn default() -> Self {
+        Self::init_storage(zeroed())
+    }
+}
+
+impl<T: ?Sized + SelfSized + Plain + DstHead<Head: Plain>, B: Storage + Zeroable> DstRoomIn<T, B> {
+    pub fn with_head(head: T::Head) -> Self {
+        let mut r: Self = DstRoomIn { _t: PhantomData, buf: zeroed() };
+        plain_bytes_mut(r.buf.elems_mut())[..size_of::<T::Head>()].copy_from_slice(plain_bytes(&head));
+        if let Err(e) = T::len_in(plain_bytes(r.buf.elems())) {
+            panic!("{e}, in its room");
+        }
+        r
+    }
+}
+
+impl<T: ?Sized + SelfSized + Unsized, B: Storage + Zeroable> DstRoomIn<T, B> {
+    pub fn init_in_place(init: impl DstInit<T>) -> impl Init<Self> {
+        init!(Self { _t: PhantomData, buf <- init_zeroed() }).chain(move |r: &mut Self| {
+            write(r, init, 0).unwrap_or_else(|e| panic!("{e:?}: a {}, in its room", core::any::type_name::<T>()));
+            Ok(())
+        })
+    }
+}
+
+impl<T: ?Sized + Plain, B: Storage> DstRoomIn<T, B> {
+    pub fn from_storage(buf: B) -> Self {
+        DstRoomIn { _t: PhantomData, buf }
+    }
+
+    pub fn storage_mut(&mut self) -> &mut B {
+        &mut self.buf
+    }
+}
+
+impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
+    /// # Safety
+    /// @buf holds a T, in T's state.
+    pub unsafe fn from_storage_unchecked(buf: B) -> Self {
+        DstRoomIn { _t: PhantomData, buf }
+    }
+}
+
+impl<T: ?Sized + InState, B: Storage> DstRoomIn<T, B> {
+    pub fn validate<E>(mut self, validate: impl FnOnce(&mut [B::Elem]) -> Result<&mut T::In<Validated>, E>)
+        -> Result<DstRoomIn<T::In<Validated>, B>, E>
+    {
+        let elems = self.buf.elems_mut();
+        let front = elems.as_ptr();
+        let v = validate(elems)?;
+        assert!(core::ptr::addr_eq(v, front), "a room validated as a value that isn't at its front");
+        Ok(DstRoomIn { _t: PhantomData, buf: self.buf })
+    }
+}
+
+impl<T: ?Sized, B: Storage<Elem: Copy>> DstRoomIn<T, B> {
+    pub fn realloc_into(&mut self, mut new: B) {
+        let keep = self.buf.elems().len().min(new.elems().len());
+        new.elems_mut()[..keep].copy_from_slice(&self.buf.elems()[..keep]);
+        self.buf = new;
+    }
+}
+
+impl<T: ?Sized, B: Storage + ?Sized> DstRoomIn<T, B> {
+    pub fn capacity(&self) -> usize {
+        size_of_val(self.buf.elems())
+    }
+
+    pub fn elems(&self) -> &[B::Elem] {
+        self.buf.elems()
+    }
+
+    /// XXX: known soundness issue w.r.t. value type: any elements written
+    /// under a T in T's state - Validated, if T is.
+    pub fn elems_mut(&mut self) -> &mut [B::Elem] {
+        self.buf.elems_mut()
+    }
+
+    pub fn storage(&self) -> &B {
+        &self.buf
+    }
+}
+
+impl<T: ?Sized + SelfSized, B: Storage + ?Sized> DstRoomIn<T, B> {
+    const ALIGNED: () = assert!(T::ALIGN <= align_of::<B::Elem>(),
+                                "a DstRoomIn's storage, less aligned than what it holds");
+}
+
+impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DstRoomIn<T, B> {
+    pub fn room(&self) -> &DstRoom<T> {
+        let () = Self::ALIGNED;
+        let b = plain_bytes(self.buf.elems());
+        unsafe { &*(T::from_raw(b.as_ptr(), b.len()) as *const DstRoom<T>) }
+    }
+
+    pub fn room_mut(&mut self) -> &mut DstRoom<T> {
+        let () = Self::ALIGNED;
+        let b = plain_bytes_mut(self.buf.elems_mut());
+        unsafe { DstRoom::from_raw_mut(b.as_mut_ptr(), b.len()) }
+    }
+}
+
+impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> Deref for DstRoomIn<T, B> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.room()
+    }
+}
+
+impl<T: ?Sized + SelfSized + Unsized, B: Storage + ?Sized> DerefMut for DstRoomIn<T, B> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.room_mut()
+    }
+}
+
+impl<T: ?Sized, B: Storage + Copy> Clone for DstRoomIn<T, B> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: ?Sized, B: Storage + Copy> Copy for DstRoomIn<T, B> {}
+
+// #[repr(transparent)] over B: zeroed, it's zeroed storage, which holds a T
+// if zeroes are one
+unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoomIn<T, B> {}
+
+// #[repr(transparent)] over B: None is its None
+unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
 
 pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
     type Err: From<NoRoom> + core::fmt::Debug;
@@ -757,13 +678,7 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         E: ?Sized,
         L: Fn(&mut T) -> &mut List<E, Validated, End>,
     {
-        let t: &mut T = self.room_mut();
-        let t_len = size_of_val(t);
-        let t_end = (&raw const *t).cast::<u8>().wrapping_add(t_len);
-        let l = list(t);
-        assert!(core::ptr::eq(l.as_bytes().as_ptr_range().end, t_end), "an entry cursor in a List not at its T's end");
-        let list_start = t_len - l.as_bytes().len();
-        EntryCursor { c: self, list, m, list_start, at: 0, _t: PhantomData }
+        EntryCursor::new(self, list, m)
     }
 
     fn reborrow(&mut self) -> Self::Reborrow<'_>;
@@ -779,92 +694,6 @@ where
         unsafe { c.room_bytes(old) }?[made..].fill(0);
     }
     Ok(())
-}
-
-pub struct EntryCursor<'c, C: ?Sized, T: ?Sized, E: ?Sized, End, M, L> {
-    c:          &'c mut C,
-    list:       L,
-    m:          M,
-    list_start: usize,
-    at:         usize,
-    _t:         PhantomData<fn(&mut T) -> (&mut E, End)>,
-}
-
-impl<C, T, E, End, M, L> EntryCursor<'_, C, T, E, End, M, L>
-where
-    C: ?Sized + Cursor<T>,
-    T: ?Sized + SelfSized + Unsized + SetLen<Head: Plain>,
-    E: ?Sized + Unsized,
-    End: ListEnd<E>,
-    M: Measure<E>,
-    L: Fn(&mut T) -> &mut List<E, Validated, End>,
-{
-    pub fn find(&mut self, mut f: impl FnMut(usize, &E) -> bool) -> bool {
-        let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, self.at);
-        let (at, found) = loop {
-            let o = w.offset();
-            match w.next() {
-                Some(e) if f(o, e) => break (o, true),
-                Some(_)            => {}
-                None               => break (o, false),
-            }
-        };
-        self.at = at;
-        found
-    }
-
-    pub fn offset(&self) -> usize {
-        self.at
-    }
-
-    fn span(&mut self, n: usize) -> (usize, usize) {
-        let at = self.at;
-        let mut w = (self.list)(self.c.room_mut()).iter_by_from(&self.m, at);
-        let old = (0..n).map(|_| w.next().map_or_else(|| panic!("{n} entries from byte {at}, past its List's end"), size_of_val))
-            .sum();
-        (old, w.bytes_left())
-    }
-
-    fn rewrite(&mut self, (old, tail): (usize, usize), new: usize, f: impl FnOnce(&M, &mut [u8])) -> Result<(), C::Err> {
-        let at = self.list_start + self.at;
-        let (t_old, t_new) = (at + old + tail, T::fits(at + new + tail));
-        let b = unsafe { self.c.room_bytes(t_new.max(t_old)) }?;
-        b.copy_within(at + old..t_old, at + new);
-        b[t_new..].fill(0);
-        f(&self.m, &mut b[at..at + new]);
-        T::set_len(cast_plain_mut(b).expect("a T's head, at its start"), t_new);
-        Ok(())
-    }
-
-    pub fn splice(&mut self, n: usize, init: impl DstInit<E>) -> Result<(), C::Err> {
-        let (span, need) = (self.span(n), init.size());
-        self.rewrite(span, need, |m, b| {
-            let Ok(_) = init.init(&mut unsafe { Exact::new(b.as_mut_ptr(), need) }, 0) else { crate::bug!() };
-            m.debug_assert_len(b);
-        })
-    }
-
-    pub fn insert(&mut self, init: impl DstInit<E>) -> Result<(), C::Err> {
-        self.splice(0, init)
-    }
-
-    pub fn remove_current(&mut self) {
-        let span = self.span(1);
-        self.rewrite(span, 0, |_, _| {}).expect("a T shrunk, in its room");
-    }
-
-    pub fn resize_current(&mut self, bytes: usize) -> Result<(), C::Err>
-    where
-        E: SetLen<Head: Plain>,
-    {
-        let span @ (old, _) = self.span(1);
-        E::fits(bytes);
-        self.rewrite(span, bytes, |m, b| {
-            b[old.min(bytes)..].fill(0);
-            E::set_len(cast_plain_mut(b).expect("an entry's head, at its start"), bytes);
-            m.debug_assert_len(b);
-        })
-    }
 }
 
 impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> {
@@ -933,47 +762,21 @@ impl<T: ?Sized + SelfSized + Unsized, C: ?Sized + Cursor<T>> Cursor<T> for &mut 
     }
 }
 
-impl<T: ?Sized, B: Storage + Copy> Clone for DstRoomIn<T, B> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
+struct Grow<'c, C: ?Sized, T: ?Sized>(&'c mut C, PhantomData<fn() -> *const T>);
 
-impl<T: ?Sized, B: Storage + Copy> Copy for DstRoomIn<T, B> {}
+unsafe impl<C, T> Room for Grow<'_, C, T>
+where
+    C: ?Sized + Cursor<T>,
+    T: ?Sized + SelfSized + Unsized,
+{
+    type Err = C::Err;
 
-// #[repr(transparent)] over B: zeroed, it's zeroed storage, which holds a T
-// if zeroes are one
-unsafe impl<T: ?Sized + Zeroable, B: Zeroable> Zeroable for DstRoomIn<T, B> {}
-
-// #[repr(transparent)] over B: None is its None
-unsafe impl<T: ?Sized, B: ZeroableOption> ZeroableOption for DstRoomIn<T, B> {}
-
-impl<T: ?Sized + Plain, B: Storage> DstRoomIn<T, B> {
-    pub fn from_storage(buf: B) -> Self {
-        DstRoomIn { _t: PhantomData, buf }
+    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), C::Err> {
+        let Some(end) = at.checked_add(bytes) else { crate::bug!() };
+        self.0.reserve(end)
     }
 
-    pub fn storage_mut(&mut self) -> &mut B {
-        &mut self.buf
-    }
-}
-
-impl<T: ?Sized, B: Storage> DstRoomIn<T, B> {
-    /// # Safety
-    /// @buf holds a T, in T's state.
-    pub unsafe fn from_storage_unchecked(buf: B) -> Self {
-        DstRoomIn { _t: PhantomData, buf }
-    }
-}
-
-impl<T: ?Sized + InState, B: Storage> DstRoomIn<T, B> {
-    pub fn validate<E>(mut self, validate: impl FnOnce(&mut [B::Elem]) -> Result<&mut T::In<Validated>, E>)
-        -> Result<DstRoomIn<T::In<Validated>, B>, E>
-    {
-        let elems = self.buf.elems_mut();
-        let front = elems.as_ptr();
-        let v = validate(elems)?;
-        assert!(core::ptr::addr_eq(v, front), "a room validated as a value that isn't at its front");
-        Ok(DstRoomIn { _t: PhantomData, buf: self.buf })
+    fn base(&mut self) -> *mut u8 {
+        (self.0.room_mut() as *mut DstRoom<T>).cast()
     }
 }

@@ -235,9 +235,9 @@ use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes_mut,
-    read_past, unit_bytes, unit_bytes_mut, Align8, ArmOf, ArmRef, Head, InPlace, InState, SelfLen, State, Unsized,
-    Unvalidated, VStructError, Validated};
+use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes,
+    plain_bytes_mut, read_past, Align8, ArmOf, ArmRef, Head, InPlace, InState, SelfLen, State, Unsized, Unvalidated,
+    VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, percpu_field, prt};
 use cstruct_macros::{stable_enum, MaybeZeroable, Publish, TypeInfo};
@@ -950,7 +950,7 @@ impl DiskSb {
     }
 
     fn buffer(&self) -> &[u8] {
-        self.data.as_ref().map_or(&[], |r| unit_bytes(r.elems()))
+        self.data.as_ref().map_or(&[], |r| plain_bytes(r.elems()))
     }
 
     pub fn field<F: SbSection + ?Sized>(&self) -> Option<&F::Arm> {
@@ -1026,7 +1026,7 @@ impl SbIo {
         let size = bytes.max(logical_block_size(bdev) as usize).next_power_of_two();
         let buf = SbStorage::try_new_zeroed_slice_gfp(size / size_of::<u64>(), Flags::empty())
             .map_err(|_| BchError::from(Errcode::ENOMEM_sb_buf_realloc))?;
-        bio_fit(&mut self.bio, unit_bytes(&buf[..]))?;
+        bio_fit(&mut self.bio, plain_bytes(&buf[..]))?;
         Ok(buf)
     }
 }
@@ -1141,9 +1141,9 @@ impl<S: State> Sb<S> {
 fn read_one_super(io: &mut SbIo, storage: &mut SbStorage, offset: u64,
                   err: &mut Printbuf) -> Result<(), BchError> {
     loop {
-        io.read(offset, unit_bytes_mut(&mut storage[..])).inspect_err(|e| prt!(err, "IO error: {}", -e.raw()))?;
+        io.read(offset, plain_bytes_mut(&mut storage[..])).inspect_err(|e| prt!(err, "IO error: {}", -e.raw()))?;
 
-        let buf = unit_bytes(&storage[..]);
+        let buf = plain_bytes(&storage[..]);
         let h = head_of(buf);
 
         sb_err_on!(err, h.magic.b != BCACHE_MAGIC && h.magic.b != BCHFS_MAGIC, invalid_sb_magic,
@@ -1185,7 +1185,7 @@ fn read_one_super(io: &mut SbIo, storage: &mut SbStorage, offset: u64,
 /// Read through @storage, aligned for IO as one on the stack isn't.
 fn read_layout_sector(io: &mut SbIo, storage: &mut SbStorage,
                       err: &mut Printbuf) -> Result<SbLayout, BchError> {
-    let buf = unit_bytes_mut(&mut storage[..]);
+    let buf = plain_bytes_mut(&mut storage[..]);
     io.read(SbLayout::SECTOR.into(), &mut buf[..size_of::<SbLayout>()])?;
     let layout = read_past::<SbLayout>(buf, 0);
     validate_layout(&layout, err)?;
@@ -1337,7 +1337,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
         match read_one_super(io, &mut storage, Sb::SECTOR.into(), &mut primary_err) {
             Ok(()) => {
                 let primary_seq = io.seq;
-                let layout = head_of(unit_bytes(&storage[..])).layout;
+                let layout = head_of(plain_bytes(&storage[..])).layout;
                 validate_layout(&layout, err)?;
                 let offset = read_backup_supers(io, &mut storage, &layout, true, err)?;
                 (offset, primary_seq < io.seq)
@@ -1352,7 +1352,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
         }
     };
 
-    let h = head_of(unit_bytes(&storage[..]));
+    let h = head_of(plain_bytes(&storage[..]));
     let block_bytes = u32::from(h.block_size.get()) << 9;
     let dev_block = logical_block_size(io.bdev().expect("the device it was read from"));
     if block_bytes < dev_block && opts.direct_io_or_default() {
@@ -1364,7 +1364,7 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
     }
 
     io.buf.data = Some(DstRoomIn::<Sb<Unvalidated>, _>::from_storage(storage)
-        .validate(|b| validate_bytes(unit_bytes_mut(b), opts, sb_offset, ValidateFlags::empty(), err))?);
+        .validate(|b| validate_bytes(plain_bytes_mut(b), opts, sb_offset, ValidateFlags::empty(), err))?);
 
     if primary_bad && sb.io().mode & c::BLK_OPEN_WRITE != 0 {
         match rewrite_primary_super(&mut sb) {
@@ -2503,16 +2503,16 @@ impl SbBuf<Unvalidated> {
     pub fn from_bytes(src: &[u8]) -> Result<Self, VStructError> {
         let n = src.len().div_ceil(size_of::<Align8>());
         let mut units = Vec::<Align8>::with_capacity(n).expect("a superblock's copy");
-        unit_bytes_mut(units.extend_zeroed_within_capacity(n).expect("as allocated"))[..src.len()]
+        plain_bytes_mut(units.extend_zeroed_within_capacity(n).expect("as allocated"))[..src.len()]
             .copy_from_slice(src);
-        let len = Sb::<Unvalidated>::from_bytes(unit_bytes(&units[..]))?.as_bytes().len();
+        let len = Sb::<Unvalidated>::from_bytes(plain_bytes(&units[..]))?.as_bytes().len();
         units.truncate(len.div_ceil(size_of::<Align8>()));
         Ok(SbBuf(DstRoomIn::from_storage(units)))
     }
 
     pub fn validate(self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
                     out: &mut Printbuf) -> Result<SbBuf<Validated>, BchError> {
-        Ok(SbBuf(self.0.validate(|b| validate_bytes(unit_bytes_mut(b), opts, read_offset, flags, out))?))
+        Ok(SbBuf(self.0.validate(|b| validate_bytes(plain_bytes_mut(b), opts, read_offset, flags, out))?))
     }
 }
 

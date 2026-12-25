@@ -73,7 +73,7 @@ use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::FlushKey;
 use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
-use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom, EntryCursor};
+use crate::data_structures::dst_room::{Cursor, DstInit, DstRoom};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BKEY_U64s, BTREE_MAX_DEPTH, Bkey, BkeyType, Bpos, Btree, Val};
 use crate::fs::Fs;
@@ -81,7 +81,7 @@ use crate::locking::MemallocFlags;
 use crate::os::kernel::unlikely;
 use crate::util::alloc::{flags, Box};
 use crate::util::futex::EventCount;
-use crate::util::vstructs::{ArmRef, List, State, Unsized, Validated};
+use crate::util::vstructs::{ArmRef, EntryCursor, List, State, Unsized, Validated};
 use crate::util::{Printbuf, ToText};
 use cstruct_macros::MaybeZeroable;
 

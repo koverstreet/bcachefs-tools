@@ -32,12 +32,12 @@ use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::data_structures::dst_room::{ReserveIn, Storage};
+use crate::data_structures::dst_room::Storage;
 use crate::data_structures::vector::{Buf, Vector};
 use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
-use crate::util::vstructs::Unit;
+use crate::util::vstructs::{ReserveIn, Unit};
 use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
 

@@ -16,7 +16,7 @@ use crate::util::alloc::{flags, kv_layout, AllocError, AllocGfp, AllocTag, Alloc
     IoAligned, KVmalloc, Vmalloc, WithFlags};
 use crate::util::maybe_rcu_alloc::{ByAddr, RcuFreeing};
 use crate::util::mempool::Mempool;
-use crate::util::vstructs::{cast_plain_slice_mut, unit_bytes, unit_bytes_mut, Align8};
+use crate::util::vstructs::{cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Align8};
 
 /// The bounce pool's elements, kvmalloc()'d as a bounce buffer is: accounted
 /// and reclaimable.
@@ -63,15 +63,15 @@ impl<'f> Bounce<'f> {
     }
 
     pub fn u64s(&mut self) -> &mut [u64] {
-        cast_plain_slice_mut(unit_bytes_mut(&mut self.buf.0)).expect("a bounce buffer, whole u64s")
+        cast_plain_slice_mut(plain_bytes_mut(&mut self.buf.0)).expect("a bounce buffer, whole u64s")
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        unit_bytes(&self.buf.0)
+        plain_bytes(&self.buf.0)
     }
 
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        unit_bytes_mut(&mut self.buf.0)
+        plain_bytes_mut(&mut self.buf.0)
     }
 
     /// The node's buffer this, and this the node's old one.

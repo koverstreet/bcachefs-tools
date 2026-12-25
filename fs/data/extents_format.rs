@@ -2,7 +2,7 @@
 
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
-use crate::util::vstructs::InPlace;
+use crate::util::vstructs::{dst_room::{DstInit, Room}, InPlace};
 use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{DiskBpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
@@ -133,7 +133,7 @@ use crate::format::{DiskBpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionTyp
 tagged_union! {
     in crate::data::extents_format;
     #[storage(crate::data::extents_format::AnyExtentEntry)]
-    #[tag(by crate::data::extents_format::extent_entry_type, crate::data::extents_format::set_extent_entry_type: u32)]
+    #[tag(by crate::data::extents_format::extent_entry_type: u32)]
     #[tag_enum(ExtentEntryType: u32, nr)]
     #[size(table)]
     pub enum ExtentEntry {
@@ -169,6 +169,45 @@ pub(crate) fn extent_entry_type<S: InPlace>(e: &AnyExtentEntry<S>) -> u32 {
 pub(crate) fn set_extent_entry_type<S: InPlace>(e: &mut AnyExtentEntry<S>, ty: u32) {
     if let Some(w) = e._data.first_mut() {
         *w = (*w & !2u64.wrapping_shl(ty).wrapping_sub(1)) | 1u64.wrapping_shl(ty);
+    }
+}
+
+unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for ExtentEntry<'_> {
+    #[inline]
+    fn size_at(&self, at: usize) -> usize {
+        at + self.bytes().len()
+    }
+
+    #[inline(always)]
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        let (ty, bytes) = (self.ty(), self.bytes());
+        // an arm's bytes are its entry's, its tag written
+        set_extent_entry_type(unsafe { room.slot::<AnyExtentEntry<S>>(at, bytes.len())?.copy_of(bytes) }, ty);
+        Ok(bytes.len())
+    }
+}
+
+unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for &ExtentPtr {
+    #[inline]
+    fn size_at(&self, at: usize) -> usize {
+        at + size_of::<ExtentPtr>()
+    }
+
+    #[inline]
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        DstInit::<AnyExtentEntry<S>>::init(ExtentEntry::ptr(self), room, at)
+    }
+}
+
+unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for ExtentPtr {
+    #[inline]
+    fn size_at(&self, at: usize) -> usize {
+        at + size_of::<ExtentPtr>()
+    }
+
+    #[inline]
+    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+        DstInit::<AnyExtentEntry<S>>::init(ExtentEntry::ptr(&self), room, at)
     }
 }
 

@@ -13,7 +13,8 @@ use crate::data::reflink_format::{ReflinkP, ReflinkV};
 use crate::data::inline_data::{Inline, InlineDataMut, InlineDataRef};
 use crate::data::ptrs::{crc_unpack, BkeyVPtrs, BkeyVPtrsEdit, EntryList, EntrySizes, ExtentEntry, ExtentEntryMut,
                         Ptrs};
-use crate::data_structures::dst_room::{collect, entries_by, DstInit};
+use crate::data_structures::dst_room::{collect, DstInit};
+use crate::util::vstructs::entries_by;
 use crate::errcode::BchError;
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
