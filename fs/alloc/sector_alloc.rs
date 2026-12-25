@@ -64,6 +64,12 @@ impl AllocRequest<'_, '_> {
         self.target != TargetEncoded::NONE && !self.flags.contains(WriteFlags::only_specified_devs)
     }
 
+    #[inline(never)]
+    fn drop_zoned_devs(&mut self, fs: &Fs) {
+        fs.rw_devs_rcu(&read_lock()).filter(|ca| ca.is_zoned())
+            .for_each(|ca| self.devs_may_alloc.set(ca.dev_idx.into(), false));
+    }
+
     /// Erasure coding off, and the retries spent re-armed.
     fn retry_without_ec(&mut self) {
         self.bits.set_ec(false);
@@ -103,6 +109,72 @@ impl Fs {
 }
 
 impl<'f> TransAttempt<'f> {
+    /// Whether @req, its buckets failed with @e, goes again on more devices.
+    #[cold]
+    #[inline(never)]
+    fn retry_wider(&self, req: &mut AllocRequest<'_, 'f>, e: BchError) -> Result<bool, BchError> {
+        // before the retries below - and the first drops the target: a
+        // targeted write would spill outside it instead of replicating within
+        // it
+        if e.matches(Errcode::ec_alloc_failed) {
+            if req.flags.contains(WriteFlags::must_ec) {
+                return Err(e);
+            }
+            req.retry_without_ec();
+            return Ok(true);
+        }
+
+        if !e.matches(Errcode::freelist_empty) && !e.matches(Errcode::insufficient_devices) {
+            return Err(e);
+        }
+
+        if req.bits.will_retry_all_devices() {
+            // stripes only on the target asked for
+            req.bits.set_ec(false);
+            req.target = TargetEncoded::NONE;
+            req.bits.set_will_retry_all_devices(false);
+            return Ok(true);
+        }
+
+        if req.bits.will_retry_target_devices() {
+            // across a target's devices, an allocation doesn't block till
+            // each has been tried once
+            req.bits.set_will_retry_target_devices(false);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// @req's buckets failed with @e, and it has no retries left: Ok(false) if
+    /// it goes ahead with the copies it has, Ok(true) to go again and wait.
+    #[cold]
+    #[inline(never)]
+    fn settle_failure(&self, req: &mut AllocRequest<'_, 'f>, e: BchError) -> Result<bool, BchError> {
+        if (e.matches(Errcode::insufficient_devices) ||
+            e.matches(Errcode::bucket_alloc_no_progress)) && req.nr_effective != 0 {
+            // fewer copies than asked for, succeeding: counted, as nothing
+            // else counts it. insufficient_devices is what a reservation
+            // should have refused; no_progress is space copygc hasn't
+            // compacted yet
+            if req.nr_effective < u32::from(req.nr_replicas) &&
+               !req.flags.contains(WriteFlags::replicas_best_effort) {
+                self.fs().sb_error_count(match e.matches(Errcode::insufficient_devices) {
+                    true  => SbErrorId::write_degraded_insufficient_devices,
+                    false => SbErrorId::write_degraded_no_progress,
+                });
+            }
+            return Ok(false);
+        }
+
+        // an allocation blocks only with no retry left: one that didn't - its
+        // last try succeeding - and is short of copies goes again, to wait
+        if e.matches(Errcode::freelist_empty) && !e.matches(Errcode::bucket_alloc_no_progress) &&
+           req.may_wait() && !req.flags.contains(WriteFlags::alloc_nowait) {
+            return Ok(true);
+        }
+        Err(e)
+    }
+
     /// @req's buckets, its write point @wp locked: Ok(false) if alignment
     /// left it no space, and it's to be retried. @orig_target is the target
     /// its caller asked for, which a widened attempt clears from @req.
@@ -110,7 +182,6 @@ impl<'f> TransAttempt<'f> {
         -> Result<bool, BchError>
     {
         let fs = self.fs();
-        let matches = |e: Option<BchError>, class| e.is_some_and(|e| e.matches(class));
 
         self.relock()?;
 
@@ -123,8 +194,7 @@ impl<'f> TransAttempt<'f> {
                 req.devs_may_alloc |= cached;
             }
             if req.flags.contains(WriteFlags::no_zoned_devs) {
-                fs.rw_devs_rcu(&read_lock()).filter(|ca| ca.is_zoned())
-                    .for_each(|ca| req.devs_may_alloc.set(ca.dev_idx.into(), false));
+                req.drop_zoned_devs(fs);
             }
 
             // not the devices it has copies on, and away from their failure
@@ -134,36 +204,9 @@ impl<'f> TransAttempt<'f> {
             req.devs_chosen = used;
             req.devs_required = fs.dev_alloc_required(req);
 
-            let mut err = self.write_point_buckets(req, wp).err();
+            let err = self.write_point_buckets(req, wp).err();
 
-            // before the retries below, which are gated on an error - and the
-            // first drops the target: a targeted write would spill outside it
-            // instead of replicating within it
-            if matches(err, Errcode::ec_alloc_failed) {
-                if req.flags.contains(WriteFlags::must_ec) {
-                    return Err(err.expect("an error"));
-                }
-                req.retry_without_ec();
-                continue;
-            }
-
-            if let Some(e) = err.filter(|&e| !e.matches(Errcode::freelist_empty) &&
-                                             !e.matches(Errcode::insufficient_devices)) {
-                return Err(e);
-            }
-
-            if err.is_some() && req.bits.will_retry_all_devices() {
-                // stripes only on the target asked for
-                req.bits.set_ec(false);
-                req.target = TargetEncoded::NONE;
-                req.bits.set_will_retry_all_devices(false);
-                continue;
-            }
-
-            if err.is_some() && req.bits.will_retry_target_devices() {
-                // across a target's devices, an allocation doesn't block till
-                // each has been tried once
-                req.bits.set_will_retry_target_devices(false);
+            if let Some(e) = err && self.retry_wider(req, e)? {
                 continue;
             }
 
@@ -175,33 +218,8 @@ impl<'f> TransAttempt<'f> {
                 continue;
             }
 
-            if (matches(err, Errcode::insufficient_devices) ||
-                matches(err, Errcode::bucket_alloc_no_progress)) && req.nr_effective != 0 {
-                // fewer copies than asked for, succeeding: counted, as nothing
-                // else counts it. insufficient_devices is what a reservation
-                // should have refused; no_progress is space copygc hasn't
-                // compacted yet
-                if req.nr_effective < u32::from(req.nr_replicas) &&
-                   !req.flags.contains(WriteFlags::replicas_best_effort) {
-                    fs.sb_error_count(match matches(err, Errcode::insufficient_devices) {
-                        true  => SbErrorId::write_degraded_insufficient_devices,
-                        false => SbErrorId::write_degraded_no_progress,
-                    });
-                }
-                err = None;
-            }
-
-            // an allocation blocks only with no retry left: one that didn't -
-            // its last try succeeding - and is short of copies goes again, to
-            // wait
-            if matches(err, Errcode::freelist_empty) &&
-               !matches(err, Errcode::bucket_alloc_no_progress) &&
-               req.may_wait() && !req.flags.contains(WriteFlags::alloc_nowait) {
+            if let Some(e) = err && self.settle_failure(req, e)? {
                 continue;
-            }
-
-            if let Some(e) = err {
-                return Err(e);
             }
             assert!(req.nr_effective != 0 || req.flags.contains(WriteFlags::cached),
                     "a write allocated nothing");
