@@ -32,10 +32,10 @@ use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, W
     WritePointSpecifier};
 use crate::btree::{bkey::{prelude::*, BkeyI, BkeyS}, iter::TransAttempt};
 use crate::data::{extents::bkey_append_ptr, ptrs::PtrsMut, write::WriteFlags, write_replicas::{Dest, Replica}};
-use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
+use crate::data_structures::dst_room::DstRoomIn;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{Bkey, BkeyType, Bpos, DataType, BKEY_PTRS_MAX};
+use crate::format::{Bkey, BkeyType, Bpos, DataType};
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::locking::MemallocFlags;
@@ -422,14 +422,14 @@ impl<'f> LockedWritePoint<'f> {
             .map(|ob| ob.ca().zone_append()).reduce(AppendLimit::min)
     }
 
-    pub fn dests(&self) -> ArrayVec<Replica, { BKEY_PTRS_MAX as usize }> {
+    pub fn dests(&self) -> impl Iterator<Item = Replica> + '_ {
         self.guard().ptrs.iter().map(|i| i.get(self.fs)).map(|ob| Replica {
             dev:  ob.id().dev(),
             dest: match ob.flags.get(OpenBucketFlag::SEQ) {
                 true  => Dest::Append { zone: ob.ca().bucket_to_sector(ob.id().bucket()), extent: self.extent },
                 false => Dest::At(ob.ptr().offset()),
             },
-        }).collect()
+        })
     }
 
     /// Where its writes go in its stripe's buffer, if one of its buckets is a

@@ -758,8 +758,8 @@ use crate::data::keylist::Keylist;
 use crate::data::ptrs::{EntrySizes, Ptrs, PtrsMut};
 use crate::data::write_extent::{write_extent, Extent};
 use crate::data::write_nocow::nocow_write;
-use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, ReplicaDone, ReplicaErrs};
-use crate::data_structures::dst_room::DstRoomIn;
+use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, Replica, ReplicaDone, ReplicaErrs};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
     BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
@@ -1362,7 +1362,8 @@ fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>
 
     l.open_buckets_get(buckets);
     l.set_extent(buckets.len() as u16);
-    let dests = l.dests();
+    let mut dests = ArrayVec::<Replica, { BKEY_PTRS_MAX as usize }>::new();
+    dests.extend(l.dests());
     let ret = write_extent(st, keys, data, &mut l, kept);
 
     // The extent wouldn't decompress, so it has to go out as it came
