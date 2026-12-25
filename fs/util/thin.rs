@@ -20,7 +20,7 @@ use core::ptr::{self, NonNull, Pointee};
 use crate::util::alloc::{with_alloc_layout, Alloc, AllocError, AllocTag, Box, Global};
 use crate::util::maybe_rcu_alloc::{ByThin, RcuFreeing};
 use crate::util::rcu::FreeAnytime;
-use crate::util::vstructs::{dst_room::{DstInit, Exact, NoRoom}, SelfSized, Unsized};
+use crate::util::vstructs::{dst_room::{DstInit, NoRoom, Slot}, SelfSized, Unsized};
 use pin_init::{pin_init_from_closure, PinInit};
 
 /// A &'a T, thin.
@@ -171,7 +171,10 @@ impl<T: ?Sized + SelfSized + Unsized + Pointee<Metadata = usize>> ThinBox<T> {
         let need = init.size();
         let nr = ptr::metadata(<T as Unsized>::from_raw(ptr::null(), need));
         let init = unsafe {
-            pin_init_from_closure(move |slot: *mut T| init.init(&mut Exact::new(slot.cast(), need), 0).map(drop).map_err(|_| AllocError))
+            pin_init_from_closure(move |slot: *mut T| {
+                init.init(Slot::new(slot.cast(), need));
+                Ok::<(), AllocError>(())
+            })
         };
         Self::pin_init(nr, init).map_err(|AllocError| NoRoom { need, have: 0 })
     }

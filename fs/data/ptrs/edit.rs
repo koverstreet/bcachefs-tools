@@ -7,7 +7,7 @@
 use super::*;
 use crate::btree::{bkey::{BkeyI, BkeyS, KeyCursor}, iter::TransBkey};
 use crate::data::extents::{ExtentCrcUnpacked, ExtentPtrDecoded};
-use crate::data_structures::dst_room::{DstInit, Room};
+use crate::data_structures::dst_room::{DstInit, Slot};
 use crate::data::extents_format::{ExtentCrc32, ExtentFlagsEntry, ExtentEntryType, ExtentCrc128, ExtentCrc64,
     ExtentFlags};
 
@@ -294,13 +294,13 @@ impl<'a> CrcPack<'a> {
 
 unsafe impl<S: InPlace> DstInit<AnyExtentEntry<S>> for CrcPack<'_> {
     #[inline]
-    fn size_at(&self, at: usize) -> usize {
+    fn size(&self) -> usize {
         let Some(bytes) = ExtentEntry::arm_bytes(self.width.0) else { crate::bug!() };
-        at + bytes
+        bytes
     }
 
     #[inline(never)]
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        DstInit::<AnyExtentEntry<S>>::init(CrcEntry::pack_as(self.crc, self.width).entry(), room, at)
+    fn init(self, slot: Slot<'_, AnyExtentEntry<S>>) -> usize {
+        DstInit::<AnyExtentEntry<S>>::init(CrcEntry::pack_as(self.crc, self.width).entry(), slot)
     }
 }

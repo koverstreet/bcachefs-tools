@@ -168,6 +168,7 @@ pub mod typeinfo;
 pub use list::*;
 pub use state::*;
 
+use bcachefs_data_structures::invariant;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::fmt::Debug;

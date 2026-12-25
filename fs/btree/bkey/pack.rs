@@ -16,8 +16,8 @@ use crate::format::{Bkey, BkeyFormat, BkeyFormatBits, Bpos,
     KEY_FORMAT_CURRENT, KEY_FORMAT_LOCAL_BTREE, KEY_PACKED_BITS_START};
 use crate::os::kernel::unlikely;
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, Room, Storage}, plain_bytes, plain_bytes_mut, Align8,
-    State, Unvalidated};
+use crate::util::vstructs::{dst_room::{DstInit, DstRoomIn, Slot, Storage}, plain_bytes, plain_bytes_mut, Align8,
+    Plain, State, Unvalidated};
 use crate::util::{Printbuf, ToText};
 
 /*
@@ -53,10 +53,12 @@ impl Storage for PaddedKeyWords {
 pub struct PackedPos(DstRoomIn<BkeyP<Unvalidated>, PaddedKeyWords>);
 
 impl PackedPos {
-    /// @k, with the word the fast paths read before it.
-    fn from_key(k: &BkeyP<Unvalidated>) -> Self {
-        let (mut w, k) = (PaddedKeyWords([0; 1 + BKEY_U64S]), k.as_slice());
-        w.elems_mut()[..k.len()].copy_from_slice(k);
+    /// The key in @room - a Bkey's worth of words, zeroes past the key - with
+    /// the word the fast paths read before it.
+    fn from_key<W: Plain>(room: &W) -> Self {
+        const { assert!(size_of::<W>() == BKEY_U64S * size_of::<u64>(), "a packed key's room: a Bkey's worth") };
+        let mut w = PaddedKeyWords([0; 1 + BKEY_U64S]);
+        plain_bytes_mut(&mut w.0[1..]).copy_from_slice(plain_bytes(room));
         PackedPos(DstRoomIn::from_storage(w))
     }
 
@@ -603,15 +605,14 @@ pub struct Packed<'a> {
 }
 
 unsafe impl DstInit<BkeyP<Unvalidated>> for Packed<'_> {
-    fn size_at(&self, at: usize) -> usize {
-        at + self.key.bytes() + size_of_val(self.val)
+    fn size(&self) -> usize {
+        self.key.bytes() + size_of_val(self.val)
     }
 
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+    fn init(self, slot: Slot<'_, BkeyP<Unvalidated>>) -> usize {
         let n = self.key.bytes() + size_of_val(self.val);
-        let slot = room.slot::<BkeyP<Unvalidated>>(at, n)?;
         unsafe { copy_key_u64s(slot, self.key.as_slice(), self.val) }.set_u64s(n / size_of::<u64>());
-        Ok(n)
+        n
     }
 }
 
@@ -869,8 +870,7 @@ impl NodeMeta {
     pub fn pack_pos_or_unpacked(&self, pos: Bpos) -> PackedPos {
         self.pack_pos(pos).unwrap_or_else(|| {
             let u = Bkey { p: pos.into(), ..Bkey::new() };
-            let w = bkey_words(&u);
-            PackedPos::from_key(BkeyP::from_slice(&w).expect("an unpacked key, a packed one in the current format"))
+            PackedPos::from_key(&bkey_words(&u))
         })
     }
 
@@ -879,10 +879,10 @@ impl NodeMeta {
     #[inline(always)]
     fn pack_pos_fields(&self, v: [u64; 3]) -> PackedPos {
         if unlikely(!self.byte_aligned_fields) {
-            return PackedPos::from_key(&self.format.pack_pos_key(v));
+            return PackedPos::from_key(self.format.pack_pos_key(v).storage());
         }
 
-        let mut k = PackedPos::from_key(&DstRoomIn::deleted_in(&self.format));
+        let mut k = PackedPos::from_key(DstRoomIn::deleted_in(&self.format).storage());
         let (buf, at) = k.buf_mut();
         let (bytes, kb) = (plain_bytes_mut(buf), at as u32 * 8);
         for (f, v) in POS_FIELDS.into_iter().zip(v) {

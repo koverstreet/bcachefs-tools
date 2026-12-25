@@ -15,7 +15,7 @@ use core::mem::{self, MaybeUninit};
 use core::ops::{Bound, Deref, DerefMut, RangeBounds};
 use core::ptr;
 use core::slice;
-use crate::data_structures::dst_room::{sizes_whole, DstInit, NoRoom, Slot, Storage};
+use crate::data_structures::dst_room::{fits_in, sizes_whole, DstInit, NoRoom, Slot, Storage};
 use crate::util::alloc::{init_at, AllocError};
 use crate::util::vstructs::{Unit, Unsized, VecStorage};
 use pin_init::{Init, Zeroable};
@@ -24,9 +24,10 @@ use pin_init::{Init, Zeroable};
 /// never this.
 ///
 /// # Safety
-/// as_ptr() and as_mut_ptr() point to capacity() slots, the first len() of
-/// them initialized; set_len(n) makes the first n the initialized ones;
-/// reserve(n) Ok means there are n slots past len().
+/// as_ptr() and as_mut_ptr() point to capacity() slots - memory, at most
+/// isize::MAX bytes - the first len() of them initialized; set_len(n) makes
+/// the first n the initialized ones; reserve(n) Ok means there are n slots
+/// past len().
 pub unsafe trait Buf {
     type Elem;
     /// What growing fails with: AllocError, or CapacityError for one that
@@ -84,6 +85,13 @@ impl<B: Buf> Vector<B> {
     /// Return the capacity of the vector.
     #[inline(always)]
     pub fn capacity(&self) -> usize { self.0.capacity() }
+
+    #[inline(always)]
+    fn parts(&mut self) -> (*mut B::Elem, usize, usize) {
+        let (p, len, cap) = self.0.parts();
+        invariant!(len <= cap, cap <= isize::MAX as usize / size_of::<B::Elem>().max(1));
+        (p, len, cap)
+    }
 
     /// Return true if the vector is completely filled to its capacity, false otherwise.
     pub fn is_full(&self) -> bool { self.len() == self.capacity() }
@@ -147,8 +155,7 @@ impl<B: Buf> Vector<B> {
     where
         B::Elem: Zeroable,
     {
-        let (p, len, cap) = self.0.parts();
-        invariant!(len <= cap);
+        let (p, len, cap) = self.parts();
         if n > cap - len {
             return None;
         }
@@ -162,25 +169,25 @@ impl<B: Buf> Vector<B> {
 
     /// The T @init makes, in elements added for it, if there's room for them:
     /// NoRoom, never a reallocation, if there isn't.
+    #[inline]
     pub fn extend_init_within_capacity<T>(&mut self, init: impl DstInit<T>) -> Result<&mut T, NoRoom>
     where
         T: ?Sized + Unsized,
         B::Elem: Unit,
     {
-        const { assert!(<T as Unsized>::ALIGN <= align_of::<B::Elem>(), "a T in elements less aligned than it") };
-        let (p, len, cap) = self.0.parts();
-        invariant!(len <= cap);
+        const {
+            assert!(<T as Unsized>::ALIGN <= align_of::<B::Elem>(), "a T in elements less aligned than it");
+            assert!(sizes_whole::<T>(0, size_of::<B::Elem>()), "a T not whole elements long");
+        }
+        let len = self.len();
+        let spare = self.spare_capacity_mut();
+        let (p, free, room) = (spare.as_mut_ptr().cast::<u8>(), spare.len(), size_of_val(spare));
         let elem = size_of::<B::Elem>();
         unsafe {
-            let p = p.add(len).cast::<u8>();
-            let bytes = init.init(&mut Slot::<T>::new(p, (cap - len).wrapping_mul(elem)), 0)?;
-            let n = if sizes_whole::<T>(0, elem) {
-                bytes / elem
-            } else {
-                let n = bytes.div_ceil(elem);
-                p.add(bytes).write_bytes(0, n * elem - bytes);
-                n
-            };
+            let need = fits_in(init.size(), room)?;
+            let bytes = init.init(Slot::new(p, room));
+            let n = bytes / elem;
+            invariant!(bytes == need, n <= free);
             self.set_len(len + n);
             Ok(&mut *T::from_raw_mut(p, bytes))
         }
@@ -381,8 +388,8 @@ impl<B: Buf> Vector<B> {
     ///
     /// [`set_len`]: Vector::set_len
     pub fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<B::Elem>] {
-        let (len, cap) = (self.len(), self.capacity());
-        unsafe { slice::from_raw_parts_mut(self.as_mut_ptr().add(len).cast(), cap - len) }
+        let (p, len, cap) = self.parts();
+        unsafe { slice::from_raw_parts_mut(p.add(len).cast(), cap - len) }
     }
 
     /// Set the vector’s length without dropping or moving out elements
@@ -544,6 +551,7 @@ impl<B: Buf> VecStorage for Vector<B> where B::Elem: Unit {
         Vector::capacity(self)
     }
 
+    #[inline]
     fn extend_init<T: ?Sized + Unsized>(&mut self, init: impl DstInit<T>) -> Result<&mut T, NoRoom> {
         self.extend_init_within_capacity(init)
     }

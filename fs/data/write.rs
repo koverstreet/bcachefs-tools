@@ -1032,6 +1032,7 @@ impl BatchKeys<'_> {
         self.0.get().reserve(u64s)
     }
 
+    #[inline]
     pub(crate) fn push(&mut self, init: impl DstInit<BkeyI>) {
         self.0.get().push(init)
     }

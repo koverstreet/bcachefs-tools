@@ -19,6 +19,13 @@
 /// checked, so it compares values the code computes anyway. The conditions
 /// are the message, with the caller's location: a message's arguments would
 /// cost the fastpaths they're on.
+///
+/// Where one is says what it is as a dependent type would carry it, and so
+/// what proves it: in a field's accessor, the field's refinement - proved by
+/// each constructor and each assignment; first in a function, its
+/// precondition - proved by each caller, an unsafe fn's contract; after a
+/// call, the callee's postcondition - proved by its body, an unsafe trait's
+/// impls.
 #[macro_export]
 macro_rules! invariant {
     ($($cond:expr),+ $(,)?) => {

@@ -325,16 +325,17 @@ macro_rules! vstruct_family {
     (@whole_init $by_value:ty) => {
         unsafe impl $crate::dst_room::DstInit<<$by_value as $crate::InState>::In<$crate::Validated>> for $by_value {
             #[inline]
-            fn size_at(&self, at: usize) -> usize {
-                at + ::core::mem::size_of::<Self>()
+            fn size(&self) -> usize {
+                ::core::mem::size_of::<Self>()
             }
 
             #[inline]
-            fn init<R: $crate::dst_room::Room>(self, room: &mut R, at: usize) -> ::core::result::Result<usize, R::Err> {
-                let slot = room.slot::<<$by_value as $crate::InState>::In<$crate::Validated>>(at, ::core::mem::size_of::<Self>())?;
+            fn init(self, slot: $crate::dst_room::Slot<'_, <$by_value as $crate::InState>::In<$crate::Validated>>)
+                -> usize
+            {
                 // the same bytes, in place
                 unsafe { slot.copy_of(&self) };
-                Ok(::core::mem::size_of::<Self>())
+                ::core::mem::size_of::<Self>()
             }
         }
     };

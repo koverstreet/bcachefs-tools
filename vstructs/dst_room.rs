@@ -4,26 +4,25 @@
 //!
 //! A DST here - a key, a journal entry, a superblock section - is never built
 //! by writing bytes and fixing up its length afterwards. It's described by a
-//! constructor, DstInit. init() makes it in a Room at an offset, in one pass,
-//! as Vec::extend() collects: each part of a known size - an entry, a copy, a
-//! value - reserves its bytes and is written into the exact Slot that gives,
-//! and what's made of parts whose number isn't known till they're made - a
-//! List of entries, a head and its tail - is them one after another, its head
-//! written last, once its length is. It says how long it made, every byte of
-//! it written, so what a room is in needn't be zeroed first: the trait's
-//! contract, so it's unsafe. A Room's reserve() grows it - a cursor's, Grow -
-//! or says NoRoom - a Slot, fixed - or, for a room its caller sized from
-//! size_at(), checks nothing - Exact. size_at(at) is where it ends, made at
-//! @at, for what has to know first: a bset's gap, an allocation. A size past
-//! usize, or past what T's length can say (SetLen::MAX_BYTES), is a bug, not
-//! an error: what's sized from input is bounded by its caller first. A Slot's
-//! own methods make a T or a part of one; what says what's made is a T -
-//! assemble(), copy_parts(), copy_of(), assume_init() - is unsafe, and the
-//! constructors here are what use it. Constructors compose: collect() is a
-//! head and a tail made by another constructor, its length set through
-//! SetLen; entries_by() is a List of entries, each, in debug builds, checked
+//! constructor, DstInit: size() is how long it is, and init() makes it in a
+//! Slot that long, in one pass, as Vec::extend() collects - every byte
+//! written, so the slot needn't be zeroed first. That's the trait's contract,
+//! so it's unsafe. What makes one sizes it first, and checks or grows its room
+//! once, for all of it.
+//!
+//! A size is a length: what's made is made where it's aligned, so its padding
+//! is the same wherever it starts. A size past usize, or past what T's length
+//! can say (SetLen::MAX_BYTES), is a bug, not an error: what's sized from
+//! input is bounded by its caller first.
+//!
+//! Constructors compose: collect() is a head and a tail made by another
+//! constructor, the head written last, once its length is known; entries_by()
+//! is a List of entries one after another, each checked in debug builds
 //! against how the List's walk will measure it; CopyOf is a copy of an
-//! existing value; an iterator of plain values makes a slice.
+//! existing value; an iterator of plain values makes a slice. What's made of
+//! parts makes each in its part of the slot. Saying that bytes are a T -
+//! assemble(), copy_of(), assume_init() - or that a T has a part at an offset
+//! - part() - is unsafe, and the constructors here are what do it.
 //!
 //! A constructor is written into a room. DstRoom<T> is a T and the space
 //! after it that it may grow into - a DST whose metadata is the room's
@@ -50,6 +49,15 @@
 //! realloc_into() moves the storage, not the T: a T read in parts, a
 //! superblock's header before the rest, may say it's longer than its room,
 //! which is why the room is being grown.
+//!
+//! What's assumed, invariant!(), and what proves it, as a dependent type would
+//! carry it. A Slot's room is memory - at most isize::MAX bytes: new()'s
+//! contract, which Slot::of() has from its slice. A part() is within its slot:
+//! part()'s contract, that the T has one there. A slot init() is given holds
+//! what it makes, sized from size(); init() makes that much and says so -
+//! DstInit's contract, which its callers assume after. So offsets and lengths
+//! in a room don't overflow, and the arithmetic on them is plain; and what
+//! size() checked - a length its head can say - init() assumes.
 
 use core::convert::Infallible;
 use core::marker::PhantomData;
@@ -88,36 +96,12 @@ pub fn fits_in(need: usize, have: usize) -> Result<usize, NoRoom> {
 }
 
 /// # Safety
-/// Once reserve(@end) has returned, the @end bytes from base() are the room's
-/// alone to write, as aligned as what's made at each offset of them needs.
-pub unsafe trait Room {
-    type Err: From<NoRoom>;
-
-    /// @at is within what it's reserved already: where what's made so far
-    /// ends.
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), Self::Err>;
-
-    fn base(&mut self) -> *mut u8;
-
-    #[inline(always)]
-    fn slot<A: ?Sized>(&mut self, at: usize, bytes: usize) -> Result<Slot<'_, A>, Self::Err> {
-        self.reserve(at, bytes)?;
-        Ok(unsafe { Slot::new(self.base().wrapping_add(at), bytes) })
-    }
-}
-
-/// # Safety
-/// init() makes a T at @at in @room - every byte of as many as it returns,
-/// reserved first, and nothing uninitialized; size_at(@at) is where it ends,
-/// for what has to know before it's made.
+/// init() makes a T in @slot - every byte of as many as it returns, size(),
+/// and nothing uninitialized.
 pub unsafe trait DstInit<T: ?Sized> {
-    fn size_at(&self, at: usize) -> usize;
+    fn size(&self) -> usize;
 
-    fn size(&self) -> usize {
-        self.size_at(0)
-    }
-
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err>;
+    fn init(self, slot: Slot<'_, T>) -> usize;
 }
 
 pub struct Slot<'a, T: ?Sized> {
@@ -134,11 +118,35 @@ impl<'a, T: ?Sized> Slot<'a, T> {
     }
 
     pub fn room(&self) -> usize {
+        crate::invariant!(self.room <= isize::MAX as usize);
         self.room
+    }
+
+    pub fn base(&mut self) -> *mut u8 {
+        self.p
     }
 }
 
 impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
+    pub fn of<U: Unit>(s: &'a mut [U]) -> Self {
+        const { assert!(T::ALIGN <= align_of::<U>(), "a slot in storage less aligned than what's made in it") };
+        unsafe { Slot::new(s.as_mut_ptr().cast(), size_of_val(s)) }
+    }
+
+    pub fn make(self, init: impl DstInit<T>) -> Result<&'a mut T, NoRoom> {
+        let need = fits_in(init.size(), self.room())?;
+        let n = init.init(unsafe { Slot::new(self.p, need) });
+        crate::invariant!(n == need);
+        Ok(unsafe { self.assume_made(n) })
+    }
+
+    /// # Safety
+    /// A T has an A at @at.
+    pub unsafe fn part<A: ?Sized>(&mut self, at: usize) -> Slot<'_, A> {
+        crate::invariant!(at <= self.room());
+        Slot { p: self.p.wrapping_add(at), room: self.room - at, _t: PhantomData }
+    }
+
     /// # Safety
     /// Its first @bytes are a T.
     pub unsafe fn assume_made(self, bytes: usize) -> &'a mut T {
@@ -149,57 +157,17 @@ impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
     /// @v's bytes are a T.
     pub unsafe fn copy_of<V: ?Sized>(self, v: &V) -> &'a mut T {
         let n = size_of_val(v);
-        debug_assert!(n <= self.room, "{n} bytes, copied into a slot of {}", self.room);
+        crate::invariant!(n <= self.room());
         unsafe {
             core::ptr::copy_nonoverlapping((v as *const V).cast::<u8>(), self.p, n);
             self.assume_made(n)
         }
     }
 
-    pub fn of<U: Unit>(s: &'a mut [U]) -> Self {
-        const { assert!(T::ALIGN <= align_of::<U>(), "a slot in storage less aligned than what's made in it") };
-        unsafe { Slot::new(s.as_mut_ptr().cast(), size_of_val(s)) }
-    }
-
-    pub fn make(mut self, init: impl DstInit<T>) -> Result<&'a mut T, NoRoom> {
-        let n = init.init(&mut self, 0)?;
-        Ok(unsafe { self.assume_made(n) })
-    }
-
-    pub fn copy(self, src: &T) -> &'a mut T {
-        unsafe { self.copy_of(src) }
-    }
-
-    /// # Safety
-    /// A T has an A at @at.
-    pub unsafe fn part<A: ?Sized>(&mut self, at: usize) -> Slot<'_, A> {
-        debug_assert!(at <= self.room, "a part at {at}, past its slot's {}", self.room);
-        Slot { p: self.p.wrapping_add(at), room: self.room.wrapping_sub(at), _t: PhantomData }
-    }
-
     /// # Safety
     /// As assume_made()'s, once the caller has written its first @bytes.
     pub unsafe fn as_ptr(&mut self, bytes: usize) -> *mut T {
         T::from_raw_mut(self.p, bytes)
-    }
-
-    /// # Safety
-    /// @head says a T is as long as its head and @tail.
-    pub unsafe fn copy_parts(self, head: &T::Head, tail: &[T::Elem]) -> &'a mut T
-    where
-        T: DstHead,
-        T::Elem: Copy,
-    {
-        let n = T::TAIL + size_of_val(tail);
-        debug_assert!(n <= self.room, "{n} bytes, copied into a slot of {}", self.room);
-        unsafe {
-            self.write_head(head);
-            let elems = core::slice::from_raw_parts_mut(self.p.add(T::TAIL).cast::<MaybeUninit<T::Elem>>(), tail.len());
-            for (d, s) in elems.iter_mut().zip(tail) {
-                d.write(*s);
-            }
-            self.assume_made(n)
-        }
     }
 
     /// # Safety
@@ -240,60 +208,16 @@ impl<'a, E> Slot<'a, [E]> {
     }
 }
 
-unsafe impl<T: ?Sized> Room for Slot<'_, T> {
-    type Err = NoRoom;
-
-    #[inline(always)]
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), NoRoom> {
-        debug_assert!(at <= self.room, "a part at {at}, past its slot's {}", self.room);
-        fits_in(bytes, self.room.wrapping_sub(at))?;
-        Ok(())
-    }
-
-    fn base(&mut self) -> *mut u8 {
-        self.p
-    }
-}
-
-pub struct Exact<'a> {
-    p:    *mut u8,
-    room: usize,
-    _b:   PhantomData<&'a mut [u8]>,
-}
-
-impl Exact<'_> {
-    /// # Safety
-    /// As Slot::new()'s, and what's made in it fits: its maker sized it.
-    pub unsafe fn new(p: *mut u8, room: usize) -> Self {
-        Exact { p, room, _b: PhantomData }
-    }
-}
-
-unsafe impl Room for Exact<'_> {
-    type Err = NoRoom;
-
-    #[inline(always)]
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), NoRoom> {
-        debug_assert!(at <= self.room && bytes <= self.room - at,
-                      "{bytes} bytes at {at}, made in a room sized {}", self.room);
-        Ok(())
-    }
-
-    fn base(&mut self) -> *mut u8 {
-        self.p
-    }
-}
-
 pub struct CopyOf<'a, T: ?Sized>(pub &'a T);
 
 unsafe impl<T: ?Sized + Unsized> DstInit<T> for CopyOf<'_, T> {
-    fn size_at(&self, at: usize) -> usize {
-        at + size_of_val(self.0)
+    fn size(&self) -> usize {
+        size_of_val(self.0)
     }
 
     #[inline]
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        Ok(size_of_val(room.slot::<T>(at, size_of_val(self.0))?.copy(self.0)))
+    fn init(self, slot: Slot<'_, T>) -> usize {
+        size_of_val(unsafe { slot.copy_of(self.0) })
     }
 }
 
@@ -328,55 +252,53 @@ pub struct Collect<T: ?Sized + DstHead, A: ?Sized, I> {
     _t:   PhantomData<fn() -> (*const T, *const A)>,
 }
 
-unsafe impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T> for Collect<T, A, I> {
-    #[inline]
-    fn size_at(&self, at: usize) -> usize {
-        let end = round_end::<A>(self.tail.size_at(at + T::TAIL).max(at + T::MIN_BYTES),
-                                 T::TAIL | T::MIN_BYTES, T::ALIGN);
-        T::fits(end - at);
-        end
-    }
-
-    #[inline]
-    fn init<R: Room>(mut self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        room.reserve(at, T::TAIL)?;
-        let made = T::TAIL + self.tail.init(room, at.wrapping_add(T::TAIL))?;
-        let end = if T::MIN_BYTES <= T::TAIL && sizes_whole::<A>(T::TAIL, T::ALIGN) {
+impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I> Collect<T, A, I> {
+    #[inline(always)]
+    fn len_of(made: usize) -> usize {
+        if T::MIN_BYTES <= T::TAIL && sizes_whole::<A>(T::TAIL, T::ALIGN) {
             made
         } else {
             round_end::<A>(made.max(T::MIN_BYTES), T::TAIL | T::MIN_BYTES, T::ALIGN)
-        };
-        T::fits(end);
-        T::set_len(&mut self.head, end);
-        unsafe { room.slot::<T>(at, end)?.assemble(&self.head, made, end) };
-        Ok(end)
+        }
     }
 }
 
-fn elems_of<I: Iterator + Clone>(i: &I) -> usize {
-    match i.size_hint() {
-        (lo, Some(hi)) if lo == hi => lo,
-        _                          => i.clone().count(),
+unsafe impl<T: ?Sized + Unsized + SetLen, A: ?Sized + Unsized, I: DstInit<A>> DstInit<T> for Collect<T, A, I> {
+    #[inline]
+    fn size(&self) -> usize {
+        T::fits(Self::len_of(T::TAIL + self.tail.size()))
+    }
+
+    #[inline]
+    fn init(mut self, mut slot: Slot<'_, T>) -> usize {
+        let made = T::TAIL.wrapping_add(self.tail.init(unsafe { slot.part::<A>(T::TAIL) }));
+        let end = Self::len_of(made);
+        crate::invariant!(end <= T::MAX_BYTES);
+        T::set_len(&mut self.head, end);
+        unsafe { slot.assemble(&self.head, made, end) };
+        end
     }
 }
 
 unsafe impl<I: Iterator<Item: Plain> + Clone> DstInit<[I::Item]> for I {
     #[inline]
-    fn size_at(&self, at: usize) -> usize {
-        let Some(end) = elems_of(self).checked_mul(size_of::<I::Item>()).and_then(|b| b.checked_add(at)) else { crate::bug!() };
-        end
+    fn size(&self) -> usize {
+        let elems = match self.size_hint() {
+            (lo, Some(hi)) if lo == hi => lo,
+            _                          => self.clone().count(),
+        };
+        let Some(bytes) = elems.checked_mul(size_of::<I::Item>()) else { crate::bug!() };
+        bytes
     }
 
     #[inline]
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-        let Some(bytes) = elems_of(&self).checked_mul(size_of::<I::Item>()) else { crate::bug!() };
-        let mut slot = room.slot::<[I::Item]>(at, bytes)?;
+    fn init(self, mut slot: Slot<'_, [I::Item]>) -> usize {
         let mut written = 0;
-        for (at, e) in slot.elems().iter_mut().zip(self) {
-            at.write(e);
+        for (d, e) in slot.elems().iter_mut().zip(self) {
+            d.write(e);
             written += 1;
         }
-        Ok(size_of_val(unsafe { slot.assume_init(written) }))
+        size_of_val(unsafe { slot.assume_init(written) })
     }
 }
 
@@ -689,10 +611,11 @@ where
     T: ?Sized + SelfSized + Unsized,
     C: ?Sized + Cursor<T>,
 {
-    let made = init.init(&mut Grow(&mut *c, PhantomData), 0)?;
-    if made < old {
-        unsafe { c.room_bytes(old) }?[made..].fill(0);
-    }
+    let need = init.size();
+    let b = unsafe { c.room_bytes(need.max(old)) }?;
+    let made = init.init(unsafe { Slot::new(b.as_mut_ptr(), need) });
+    crate::invariant!(made == need);
+    b[made..].fill(0);
     Ok(())
 }
 
@@ -759,24 +682,5 @@ impl<T: ?Sized + SelfSized + Unsized, C: ?Sized + Cursor<T>> Cursor<T> for &mut 
 
     fn reborrow(&mut self) -> C::Reborrow<'_> {
         (**self).reborrow()
-    }
-}
-
-struct Grow<'c, C: ?Sized, T: ?Sized>(&'c mut C, PhantomData<fn() -> *const T>);
-
-unsafe impl<C, T> Room for Grow<'_, C, T>
-where
-    C: ?Sized + Cursor<T>,
-    T: ?Sized + SelfSized + Unsized,
-{
-    type Err = C::Err;
-
-    fn reserve(&mut self, at: usize, bytes: usize) -> Result<(), C::Err> {
-        let Some(end) = at.checked_add(bytes) else { crate::bug!() };
-        self.0.reserve(end)
-    }
-
-    fn base(&mut self) -> *mut u8 {
-        (self.0.room_mut() as *mut DstRoom<T>).cast()
     }
 }

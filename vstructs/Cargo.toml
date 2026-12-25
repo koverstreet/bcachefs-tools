@@ -20,3 +20,5 @@ zerocopy = "0.8"
 [dependencies]
 # A bit-array of words is Plain, as our bitmaps are bitvec's.
 bitvec = { workspace = true }
+# invariant!()
+bcachefs-data-structures = { path = "../data_structures" }

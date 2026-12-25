@@ -5,17 +5,19 @@
 //! entries in a Vec or an InlineVec of u64s, as many as they take - and
 //! derefs to a Validated List, each entry having been put there whole by its
 //! own methods. ListWriter writes entries front to back into a container's
-//! tail, or room for one. Editing a List in place - shrinking an entry,
-//! retaining some, removing one - moves the entries after it down, and what
-//! holds the List sets its length after. Compact is that edit as a walk,
-//! Vec::retain()'s: the List is the kept entries, then a hole, then the
-//! entries not yet walked, of a Validated List. Each entry is kept - moved
-//! down over the hole, its slack joining it - or dropped into the hole;
-//! finish() moves what wasn't walked down, and zeroes the hole, now at the
-//! end. The hole's bound, and an edited entry's fitting the room it had, are
-//! checks validation made, as the walk's steps are. Offsets into a List are
-//! bytes from its start; at_mut() and the like trust one to be an entry's,
-//! which is their callers' word.
+//! tail, or room for one, checking each fits what's left: where it's writing,
+//! at(), is within its room - true at the start, and kept by each push.
+//!
+//! Editing a List in place - shrinking an entry, retaining some, removing one
+//! - moves the entries after it down, and what holds the List sets its length
+//! after. Compact is that edit as a walk, Vec::retain()'s: the List is the
+//! kept entries, then a hole, then the entries not yet walked, of a Validated
+//! List. Each entry is kept - moved down over the hole, its slack joining it -
+//! or dropped into the hole; finish() moves what wasn't walked down, and
+//! zeroes the hole, now at the end. The hole's bound, and an edited entry's
+//! fitting the room it had, are checks validation made, as the walk's steps
+//! are. Offsets into a List are bytes from its start; at_mut() and the like
+//! trust one to be an entry's, which is their callers' word.
 //!
 //! A List's walk measures each entry with a Measure: SelfLen, the entry's own
 //! head, or a table - the filesystem's extent entry sizes, which know types
@@ -38,7 +40,7 @@ use core::alloc::AllocError;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::ops::Deref;
-use crate::dst_room::{self, CopyOf, Cursor, DstInit, DstRoom, NoRoom, Room, Slot, Storage};
+use crate::dst_room::{fits_in, CopyOf, Cursor, DstInit, DstRoom, NoRoom, Slot, Storage};
 use crate::{cast, cast_mut, cast_plain_mut, fits, from_bytes, from_bytes_mut, overrun, plain_bytes,
     plain_bytes_mut, Plain, SelfSized, SetLen, State, Unit, Unsized, Unvalidated, Validated, VStructError};
 
@@ -481,15 +483,15 @@ impl<W: UnvalidatedWalk> EntryWalk for Checked<W> {
 }
 
 #[inline(always)]
-fn make_entry<E, M, R>(m: &M, room: &mut R, at: usize, e: impl DstInit<E>) -> Result<usize, R::Err>
+fn make_entry<E, M>(m: &M, mut slot: Slot<'_, E>, e: impl DstInit<E>) -> usize
 where
     E: ?Sized,
     M: Measure<E>,
-    R: Room,
 {
-    let n = e.init(room, at)?;
-    m.debug_assert_len(unsafe { core::slice::from_raw_parts(room.base().wrapping_add(at), n) });
-    Ok(n)
+    let p = slot.base();
+    let n = e.init(slot);
+    m.debug_assert_len(unsafe { core::slice::from_raw_parts(p, n) });
+    n
 }
 
 pub fn entries_by<E, M, J>(m: M, entries: J) -> EntriesBy<E, M, J::IntoIter>
@@ -510,30 +512,17 @@ where
     J: Iterator<Item: DstInit<E>> + Clone,
 {
     #[inline]
-    fn size_at(&self, at: usize) -> usize {
-        let n = self.1.clone().fold(0, |end, e| e.size_at(end));
-        let Some(end) = at.checked_add(n) else { crate::bug!() };
-        end
+    fn size(&self) -> usize {
+        self.1.clone().fold(0, #[inline(always)] |n, e| n + e.size())
     }
 
     #[inline]
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+    fn init(self, mut slot: Slot<'_, List<E, Validated>>) -> usize {
         let m = self.0;
-        let mut err = None;
-        let (_, end) = self.1.fold((room, Some(at)), #[inline(always)] |(r, end), e| {
-            let end = end.and_then(|at| match make_entry(&m, r, at, e) {
-                Ok(made) => Some(at.wrapping_add(made)),
-                Err(e) => {
-                    err = Some(e);
-                    None
-                }
-            });
-            (r, end)
-        });
-        if let Some(e) = err {
-            return Err(e);
-        }
-        Ok(end.map_or(0, |end| end.wrapping_sub(at)))
+        self.1.fold(0, #[inline(always)] |at, e| {
+            let part = unsafe { slot.part(at) };
+            at.wrapping_add(make_entry(&m, part, e))
+        })
     }
 }
 
@@ -551,17 +540,29 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
         ListWriter { slot: Slot::of(room), at: 0 }
     }
 
+    fn at(&self) -> usize {
+        crate::invariant!(self.at <= self.slot.room());
+        self.at
+    }
+
     pub fn u64s(&self) -> usize {
-        self.at.div_ceil(size_of::<u64>())
+        self.at().div_ceil(size_of::<u64>())
     }
 
     pub fn room(&self) -> usize {
-        (self.slot.room() - self.at) / size_of::<u64>()
+        (self.slot.room() - self.at()) / size_of::<u64>()
+    }
+
+    #[inline(always)]
+    fn room_for<A: ?Sized>(&mut self, need: usize) -> Result<(usize, Slot<'_, A>), VStructError> {
+        let at = self.at();
+        fits_in(need, self.slot.room() - at).map_err(no_room::<E>)?;
+        Ok((at, unsafe { self.slot.part(at) }))
     }
 
     pub fn push_list(&mut self, l: &List<E, Validated>) -> Result<(), VStructError> {
-        self.at += self.slot.slot::<List<E, Validated>>(self.at, size_of_val(l)).map_err(no_room::<E>)?
-            .copy(l).as_bytes().len();
+        let (at, slot) = self.room_for(size_of_val(l))?;
+        self.at = at + CopyOf(l).init(slot);
         Ok(())
     }
 
@@ -571,8 +572,11 @@ impl<'a, E: ?Sized> ListWriter<'a, E> {
         E: Unsized,
         SelfLen: Measure<E>,
     {
-        let n = make_entry(&SelfLen, &mut self.slot, self.at, init).map_err(no_room::<E>)?;
-        self.at = self.at.wrapping_add(n);
+        let need = init.size();
+        let (at, slot) = self.room_for(need)?;
+        let n = make_entry(&SelfLen, slot, init);
+        crate::invariant!(n == need);
+        self.at = at + n;
         Ok(())
     }
 }
@@ -747,7 +751,7 @@ where
     pub fn splice(&mut self, n: usize, init: impl DstInit<E>) -> Result<(), C::Err> {
         let (span, need) = (self.span(n), init.size());
         self.rewrite(span, need, |m, b| {
-            let Ok(_) = init.init(&mut unsafe { dst_room::Exact::new(b.as_mut_ptr(), need) }, 0) else { crate::bug!() };
+            init.init(unsafe { Slot::new(b.as_mut_ptr(), need) });
             m.debug_assert_len(b);
         })
     }
@@ -838,6 +842,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
         self.buf.truncate(0)
     }
 
+    #[inline]
     pub fn push(&mut self, init: impl DstInit<E>) {
         self.extend(init);
     }

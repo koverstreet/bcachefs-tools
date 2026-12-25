@@ -60,8 +60,8 @@
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use crate::btree::{bkey::BkeySCToText, iter::{BtreeIter, TransBkey}};
-use crate::data_structures::dst_room::{collect, Collect, Cursor, DstInit, DstRoomIn, Room, Slot, Storage};
+use crate::btree::{bkey::{BkeyP, BkeySCToText}, iter::{BtreeIter, TransBkey}};
+use crate::data_structures::dst_room::{collect, Collect, Cursor, DstInit, DstRoomIn, Slot, Storage};
 use crate::format::{Bkey, BkeyType, BkeyType_arms, Bpos, Val, BKEY_U64s_MAX};
 use crate::fs::Fs;
 use crate::btree::bkey::pack::bkey_words;
@@ -447,14 +447,28 @@ where
     V: ?Sized + BkeyVal<State: Implies<S>>,
     S: KeyState,
 {
-    fn size_at(&self, at: usize) -> usize {
-        at + self.k.bytes()
+    fn size(&self) -> usize {
+        self.k.bytes()
     }
 
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+    fn init(self, slot: Slot<'_, AnyKey<S>>) -> usize {
         let n = self.k.bytes();
-        unsafe { copy_key_u64s(room.slot::<AnyKey<S>>(at, n)?, &bkey_words(self.k), self.val_u64s()) };
-        Ok(n)
+        unsafe { copy_key_u64s(slot, &bkey_words(self.k), self.val_u64s()) };
+        n
+    }
+}
+
+/// A key, unpacked, is a packed key in the current format: its copy is made
+/// as one.
+unsafe impl<V: ?Sized + BkeyVal<State: Implies<Unvalidated>>> DstInit<BkeyP<Unvalidated>> for BkeySC<'_, V> {
+    fn size(&self) -> usize {
+        self.k.bytes()
+    }
+
+    fn init(self, slot: Slot<'_, BkeyP<Unvalidated>>) -> usize {
+        let n = self.k.bytes();
+        unsafe { copy_key_u64s(slot, &bkey_words(self.k), self.val_u64s()) };
+        n
     }
 }
 
@@ -494,15 +508,15 @@ where
     S: KeyState,
     BkeyI<V>: SelfSized,
 {
-    fn size_at(&self, at: usize) -> usize {
-        at + self.k.bytes()
+    fn size(&self) -> usize {
+        self.k.bytes()
     }
 
-    fn init<R: Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
+    fn init(self, slot: Slot<'_, AnyKey<S>>) -> usize {
         let n = self.k.bytes();
         let words = cast_plain_slice::<u64>(self.as_bytes()).expect("a key is whole u64s");
-        unsafe { copy_key_words(room.slot::<AnyKey<S>>(at, n)?, words) };
-        Ok(n)
+        unsafe { copy_key_words(slot, words) };
+        n
     }
 }
 

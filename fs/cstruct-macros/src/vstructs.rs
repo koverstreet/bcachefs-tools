@@ -483,16 +483,14 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
         }
 
         unsafe impl<I: #vs::dst_room::DstInit<#last_ty>> #vs::dst_room::DstInit<#name> for #init_name<I> {
-            fn size_at(&self, at: usize) -> usize {
-                #vs::dst_room::round_end::<#last_ty>(self.#last_ident.size_at(at + #name::#at), #name::#at,
+            fn size(&self) -> usize {
+                #vs::dst_room::round_end::<#last_ty>(#name::#at + self.#last_ident.size(), #name::#at,
                                                      <#name as #vs::SelfSized>::ALIGN)
             }
 
-            fn init<R: #vs::dst_room::Room>(self, room: &mut R, at: usize) -> Result<usize, R::Err> {
-                room.reserve(at, #name::#at)?;
-                let made = #name::#at + self.#last_ident.init(room, at + #name::#at)?;
+            fn init(self, mut slot: #vs::dst_room::Slot<'_, #name>) -> usize {
+                let made = #name::#at + self.#last_ident.init(unsafe { slot.part::<#last_ty>(#name::#at) });
                 let end = #vs::dst_room::round_end::<#last_ty>(made, #name::#at, <#name as #vs::SelfSized>::ALIGN);
-                let mut slot = room.slot::<#name>(at, end)?;
                 unsafe {
                     let slot = slot.as_ptr(end);
                     // the padding between its sized fields too, and past its last
@@ -500,7 +498,7 @@ pub(crate) fn derive_self_sized(input: TokenStream) -> Result<TokenStream, Strin
                     slot.cast::<u8>().add(made).write_bytes(0, end - made);
                     #(#init_writes)*
                 }
-                Ok(end)
+                end
             }
         }
 
