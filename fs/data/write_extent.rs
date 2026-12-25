@@ -9,11 +9,10 @@ use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
 use crate::data::ptrs::{extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, BatchDone, BatchKeys, WRITE_BUFS, WRITE_BVECS, ExtentBuf, ExtentVecs, WriteState,
+use crate::data::write::{write_op_error, BatchKept, BatchKeys, WRITE_BUFS, WRITE_BVECS, ExtentBuf, ExtentVecs, WriteState,
     WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
-use crate::util::{gather::Gather, task::waiter};
 use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
@@ -60,7 +59,7 @@ struct AllocShort {
 /// A buffer of the extent's own for @len bytes of the op's data: pages of its
 /// own to bounce it into, or the write point's stripe buffer.
 fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut AllocShort,
-                       buf: Option<NonNull<[u8]>>, done: &'s Gather<BatchDone<'_>, waiter::Async>)
+                       buf: Option<NonNull<[u8]>>, kept: &'s BatchKept)
     -> &'s ExtentBuf
 {
     /*
@@ -107,7 +106,7 @@ fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut
             ExtentBuf::new(ExtentVecs::Bounce(vecs), covers as u32)
         }
     };
-    let b = done.keep(b, &*WRITE_BUFS).expect("an extent's buffer: its pool waits for one");
+    let b = kept.keep(b).expect("an extent's buffer: its pool waits for one");
     short.pool |= WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn();
     b
 }
@@ -363,12 +362,12 @@ pub(crate) struct Extent<'a> {
 
 /// The next of @op's data - @data, a position in its bvecs, advanced past it,
 /// and @st with it - written out at @wp: its extents' keys appended to @keys, and the
-/// range to submit - of a buffer of its own, kept by @done, or of @data - or an
+/// range to submit - of a buffer of its own, kept on @kept, or of @data - or an
 /// error, and no keys appended.
 // not inlined: next_extent() allocates, through the allocator, under its frame
 #[inline(never)]
 pub(crate) fn write_extent<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, data: &mut BioRange<'d>,
-                                       wp: &mut LockedWritePoint<'_>, done: &'s Gather<BatchDone<'_>, waiter::Async>)
+                                       wp: &mut LockedWritePoint<'_>, kept: &'s BatchKept)
     -> Result<Extent<'s>, BchError>
 {
     let WriteState { fs, op, .. } = *st;
@@ -389,7 +388,7 @@ pub(crate) fn write_extent<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut Batch
                 let all = *data;
                 data.advance(all.len());
                 let range = if ec_buf.is_some() {
-                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf, done).range();
+                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf, kept).range();
                     stripe.copy_from_range(all);
                     stripe
                 } else {
@@ -407,19 +406,19 @@ pub(crate) fn write_extent<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut Batch
        op.compression().compresses() ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
-        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, kept));
     }
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     let write_corrupt_ratio = crate::data::write::write_corrupt_ratio.get();
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     if dst.is_none() && write_corrupt_ratio != 0 {
-        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, kept));
     }
     let in_place_max = match wp.append_limit() {
         Some(l) if dst.is_none() => match l.fit(*data, fs.block_bytes() as u32) {
             0 => {
-                dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
+                dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, kept));
                 u32::MAX
             }
             n => n,

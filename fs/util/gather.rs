@@ -32,10 +32,10 @@
 //! rests on nothing forgetting it, as a Gather's wait does.
 //!
 //! What's in flight may borrow what its owner made for it - a write's bounce
-//! buffer - which keep() hands the Gather: each in an allocation of its own,
-//! linked through a head that says how to free it, and lent for as long as
-//! the Gather is borrowed. The Gather frees them as it drops: after its wait,
-//! and after every borrow of it - and so of them - is over.
+//! buffers - kept in its accumulator: a Kept, each in an allocation of its
+//! own, lent for as long as the Gather is borrowed. They're freed as the
+//! Gather drops: after its wait, and after every borrow of it - and so of
+//! them - is over.
 //!
 //! Refs held past any borrow of the Gather - a moving context's, a stripe's,
 //! a task box's home's - are for 'static, borrowing nothing: get_pinned(). A
@@ -263,32 +263,54 @@ pub struct Gather<T: Fold, Wt: Waiter, W: Width = u32> {
     done:   UnsafeCell<Done<Wt>>,
     #[pin]
     acc:    T::Acc,
-    kept:   AtomicPtr<KeptHead>,
     /// Only ever made pinned, so a &Gather is one that stays: get_pinned()
     #[pin]
     _pin:   PhantomPinned,
 }
 
-#[repr(C)]
-struct KeptHead {
-    next: *mut KeptHead,
-    free: unsafe fn(*mut KeptHead),
+pub struct Kept<K, A: Alloc + Copy> {
+    head:  AtomicPtr<KeptNode<K>>,
+    alloc: A,
+    _owns: PhantomData<K>,
 }
 
-#[repr(C)]
-struct Kept<K, A> {
-    head:  KeptHead,
-    alloc: A,
+struct KeptNode<K> {
+    next:  *mut KeptNode<K>,
     value: K,
 }
 
-pub const fn kept_size<K, A>() -> usize {
-    size_of::<Kept<K, A>>()
+pub const fn kept_size<K>() -> usize {
+    size_of::<KeptNode<K>>()
 }
 
-unsafe fn free_kept<K, A: Alloc + Copy>(h: *mut KeptHead) {
-    let p = h.cast::<Kept<K, A>>();
-    unsafe { drop(Box::from_raw_in(p, (*p).alloc)) };
+impl<K, A: Alloc + Copy> Kept<K, A> {
+    pub fn new(alloc: A) -> Self {
+        Kept { head: AtomicPtr::new(core::ptr::null_mut()), alloc, _owns: PhantomData }
+    }
+
+    pub fn keep(&self, value: K) -> Result<&K, AllocError> {
+        let node = Box::init_in(init_with(|| KeptNode { next: core::ptr::null_mut(), value }), self.alloc)?;
+        let (node, _) = Box::into_raw_with_allocator(node);
+        let mut next = self.head.load(Ordering::Relaxed);
+        loop {
+            unsafe { (*node).next = next };
+            match self.head.compare_exchange_weak(next, node, Ordering::Release, Ordering::Relaxed) {
+                Ok(_)    => break,
+                Err(cur) => next = cur,
+            }
+        }
+        Ok(unsafe { &(*node).value })
+    }
+}
+
+impl<K, A: Alloc + Copy> Drop for Kept<K, A> {
+    fn drop(&mut self) {
+        let mut node = *self.head.get_mut();
+        while !node.is_null() {
+            let b = unsafe { Box::from_raw_in(node, self.alloc) };
+            node = b.next;
+        }
+    }
 }
 
 // SAFETY: @done is written once, by the wait, before WAITED publishes it to
@@ -316,7 +338,6 @@ impl<T: Fold, Wt: Waiter, W: Width> Gather<T, Wt, W> {
             state:  W::new(1),
             done:   UnsafeCell::new(Done::completed()),
             acc     <- acc,
-            kept:   AtomicPtr::new(core::ptr::null_mut()),
             _pin:   PhantomPinned,
         })
     }
@@ -411,22 +432,6 @@ impl<T: Fold, Wt: Waiter, W: Width> Gather<T, Wt, W> {
                 Err(cur) => old = cur,
             }
         }
-    }
-
-    pub fn keep<K: Send, A: Alloc + Copy + Send>(&self, value: K, alloc: A) -> Result<&K, AllocError> {
-        let free = free_kept::<K, A>;
-        let kept = Box::init_in(init_with(|| Kept { head: KeptHead { next: core::ptr::null_mut(), free }, alloc, value }),
-                                alloc)?;
-        let (kept, _) = Box::into_raw_with_allocator(kept);
-        let mut next = self.kept.load(Ordering::Relaxed);
-        loop {
-            unsafe { (*kept).head.next = next };
-            match self.kept.compare_exchange_weak(next, kept.cast(), Ordering::Release, Ordering::Relaxed) {
-                Ok(_)    => break,
-                Err(cur) => next = cur,
-            }
-        }
-        Ok(unsafe { &(*kept).value })
     }
 
     /// Going: not waited on, its owner's ref the only one - no ref's out to
@@ -538,14 +543,6 @@ impl<T: Send, Wt: Waiter, W: Width> Gather<Vec<T>, Wt, W> {
 impl<T: Fold, Wt: Waiter, W: Width> PinnedDrop for Gather<T, Wt, W> {
     fn drop(self: Pin<&mut Self>) {
         self.assert_drained();
-        let mut kept = self.kept.load(Ordering::Acquire);
-        while !kept.is_null() {
-            unsafe {
-                let next = (*kept).next;
-                ((*kept).free)(kept);
-                kept = next;
-            }
-        }
     }
 }
 

@@ -774,7 +774,7 @@ use crate::util::mempool::Mempool;
 use crate::os::kernel::{unlikely, WRITE};
 use crate::os::time::{Instant, Local};
 use crate::util::alloc::AllocError;
-use crate::util::gather::{kept_size, Fold, Gather, NewAcc};
+use crate::util::gather::{kept_size, Fold, Gather, Kept, NewAcc};
 use crate::util::ratelimit::Ratelimit;
 use crate::util::task::{requeue, waiter, Resumable, Resume};
 use crate::os::workqueue::Queue;
@@ -1015,7 +1015,7 @@ pub(crate) static WRITE_BUFS: Late<Mempool<ExtentBuf>, ModuleInit> = ::pin_init:
 pub(crate) static WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
 
 pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    WRITE_BUFS.init(m, || Mempool::with_size(1, kept_size::<ExtentBuf, &'static Mempool<ExtentBuf>>()))?;
+    WRITE_BUFS.init(m, || Mempool::with_size(1, kept_size::<ExtentBuf>()))?;
     Ok(WRITE_BVECS.init(m, || BvecMempool::new(1))?)
 }
 
@@ -1049,11 +1049,14 @@ pub(crate) struct BatchAcc<'k> {
     #[pin]
     errs: <ReplicaErrs as Fold>::Acc,
     keys: &'k MaybeLocked<SpinLockIrq, WriteKeys>,
+    pub(crate) kept: BatchKept,
 }
+
+pub(crate) type BatchKept = Kept<ExtentBuf, &'static Mempool<ExtentBuf>>;
 
 impl<'k> BatchAcc<'k> {
     fn new(keys: &'k MaybeLocked<SpinLockIrq, WriteKeys>) -> impl PinInit<Self> {
-        pin_init!(Self { errs <- ReplicaErrs::acc(), keys })
+        pin_init!(Self { errs <- ReplicaErrs::acc(), keys, kept: Kept::new(&*WRITE_BUFS) })
     }
 }
 
@@ -1348,7 +1351,7 @@ fn alloc_extent<'f>(st: &WriteState<'f>, io_in_flight: bool) -> Result<LockedWri
 }
 
 fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>, batch: &mut Batch<'f>,
-                               done: &'s Gather<BatchDone<'_>, waiter::Async>, io: &InFlight<'s, BatchDone<'_>>,
+                               kept: &'s BatchKept, io: &InFlight<'s, BatchDone<'_>>,
                                data: &mut BioRange<'d>) -> Option<BatchEnd> {
     let Batch { buckets, wp } = batch;
     let _noio = MemallocFlags::noio();
@@ -1360,7 +1363,7 @@ fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>
     l.open_buckets_get(buckets);
     l.set_extent(buckets.len() as u16);
     let dests = l.dests();
-    let ret = write_extent(st, keys, data, &mut l, done);
+    let ret = write_extent(st, keys, data, &mut l, kept);
 
     // The extent wouldn't decompress, so it has to go out as it came
     // in - and it can't be split, so it needs a write point with room
@@ -1400,7 +1403,7 @@ fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>
 // out of line: its extents aren't in write_batch()'s poll frame
 #[inline(never)]
 fn submit_extents<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &MaybeLocked<SpinLockIrq, WriteKeys>,
-                                  batch: &mut Batch<'f>, done: &'s Gather<BatchDone<'_>, waiter::Async>,
+                                  batch: &mut Batch<'f>, kept: &'s BatchKept,
                                   io: &InFlight<'s, BatchDone<'_>>, data: &mut BioRange<'d>) -> BatchEnd
 {
     let mut keys = BatchKeys(unsafe { keys.owner() });
@@ -1411,7 +1414,7 @@ fn submit_extents<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &MaybeLocked<Sp
             break BatchEnd::More(None);
         }
 
-        if let Some(end) = next_extent(st, &mut keys, batch, done, io, data) {
+        if let Some(end) = next_extent(st, &mut keys, batch, kept, io, data) {
             break end;
         }
     }
@@ -1424,7 +1427,7 @@ async fn write_batch<'f>(st: &mut WriteState<'f>, keys: &MaybeLocked<SpinLockIrq
     let WriteState { fs, op, .. } = *st;
     stack_pin_init!(let done = Gather::<BatchDone<'_>, _>::new_with(BatchAcc::new(keys)));
     let io = InFlight::folding(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
-    let end = submit_extents(st, keys, batch, &done, &io, data);
+    let end = submit_extents(st, keys, batch, &done.acc().kept, &io, data);
 
     // no write point: nothing was submitted
     let Some(wp) = batch.wp else { return (end, ReplicaErrs::default()) };
