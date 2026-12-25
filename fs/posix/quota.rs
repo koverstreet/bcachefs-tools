@@ -535,6 +535,9 @@ mod vfs {
         w:       &mut QuotaWarnings<'_>,
     ) -> Result<(), BchError> {
         let qtypes = enabled_qtypes(fs);
+        if qtypes.is_empty() {
+            return Ok(());
+        }
 
         prealloc(fs, qid)?;
 
