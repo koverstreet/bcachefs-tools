@@ -364,7 +364,7 @@ Don't open device in exclusive mode
 Use O_DIRECT (userspace only)
 .It Fl -sb Ns = Ns Ar offset
 Sector offset of superblock
-.It Fl -reconstruct_alloc
+.It Fl -dangerously_reconstruct_alloc
 Reconstruct alloc btree
 .It Fl -version_upgrade Ns = Ns ( Cm compatible | incompatible | none )
 Set superblock to latest version, allowing any new features
@@ -498,10 +498,8 @@ Don't repair, only check for errors
 Assume "yes" to all questions
 .It Fl f
 Force checking even if filesystem is marked clean
-.It Fl r , Fl -ratelimit_errors
+.It Fl r , Fl -ratelimit-errors
 Don't display more than 10 errors of a given type
-.It Fl R , Fl -reconstruct_alloc
-Reconstruct the alloc btree
 .It Fl v
 Be verbose
 .El

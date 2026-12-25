@@ -793,7 +793,7 @@ pub struct Cli {
     /// Path to passphrase file
     ///
     /// This can be used to optionally specify a file to read the passphrase
-    /// from. An explictly specified key_location/unlock_policy overrides this
+    /// from. An explicitly specified --key-location overrides this
     /// argument.
     #[arg(long)]
     passphrase_file: Option<PathBuf>,
@@ -802,7 +802,7 @@ pub struct Cli {
     /// specified, the password will be searched for in the keyring. If not
     /// found, the password will be prompted or read from stdin, depending on
     /// whether the stdin is connected to a terminal or not.
-    #[arg(short = 'k', long = "key_location", value_enum)]
+    #[arg(short = 'k', long = "key-location", alias = "key_location", value_enum)]
     unlock_policy: Option<UnlockPolicy>,
 
     /// Device, UUID=\<UUID\>, OLD_BLKID_UUID=\<UUID\> (fstab), or LABEL=\<label\>
