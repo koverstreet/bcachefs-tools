@@ -253,7 +253,7 @@ use crate::os::percpu::{Counters, PerCpu};
 use crate::os::time::{AtomicInstant, Coarse, Instant, Local, UNIX_EPOCH};
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
 use crate::os::time::Duration;
-use crate::os::workqueue::ReffedWork;
+use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::posix::dev::dev_t;
 use crate::sb::io::{read_super, Holder, SbFieldOps, SbReadScratch, SbWriteFlags};
 use crate::sb::members::{self, member_exists, member_set_identity, sb_member, sb_member_alloc,
@@ -436,11 +436,11 @@ pub struct Dev {
 
     #[pin]
     pub(crate) invalidate_work:
-        ReffedWork<do_invalidates_work, (crate::field!(io_ref_write), crate::field!(fs->writes))>,
+        ReffedWork<do_invalidates_work, FreezeInPlace<(crate::field!(io_ref_write), crate::field!(fs->writes))>>,
 
     #[pin]
     pub(crate) discard_fast_work:
-        ReffedWork<do_discards_fast, (crate::field!(io_ref_write), crate::field!(fs->writes))>,
+        ReffedWork<do_discards_fast, FreezeInPlace<(crate::field!(io_ref_write), crate::field!(fs->writes))>>,
     /// Buckets queued for fast discard: alloc/discard.rs's alone.
     #[pin]
     #[init(new_lock!(Vec::new()))]

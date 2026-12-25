@@ -22,7 +22,7 @@ use crate::fs::Fs;
 use crate::locking::{Locked, Mutex};
 use crate::new_lock;
 use crate::util::{futex::EventCount, refcount::Budget};
-use crate::os::{bio::BioSet, workqueue::{ReffedWork, Workqueue, WqFlags}};
+use crate::os::{bio::BioSet, workqueue::{FreezeInPlace, ReffedWork, Workqueue, WqFlags}};
 use crate::data_structures::{cuckoo::{Cuckoo, IterableCuckoo}, genradix::SharedGenRadix};
 use core::sync::atomic::{AtomicI64, AtomicU64};
 use cstruct_macros::{placed, MaybeZeroable, Init, TypeInfo};
@@ -74,7 +74,7 @@ pub struct FsEc {
     pub stripe_hint: AtomicU64,
 
     #[pin]
-    pub(crate) stripe_delete_work: ReffedWork<delete_empty_stripes, crate::field!(super.writes)>,
+    pub(crate) stripe_delete_work: ReffedWork<delete_empty_stripes, FreezeInPlace<crate::field!(super.writes)>>,
 
     #[pin]
     #[init(BioSet::new(1))]

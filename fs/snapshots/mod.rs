@@ -10,7 +10,7 @@ use core::sync::atomic::AtomicBool;
 use crate::fs::Fs;
 use crate::locking::{Locked, Mutex, PercpuRwSem};
 use crate::new_lock;
-use crate::os::workqueue::ReffedWork;
+use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::snapshots::{delete::SnapshotDelete, snapshot::SnapshotTable, subvolume::delete_unlinked};
 use crate::util::alloc::Vec;
 use cstruct_macros::{placed, Init, MaybeZeroable, TypeInfo};
@@ -50,7 +50,7 @@ pub struct FsSnapshots {
     #[init(SnapshotDelete::init())]
     pub(crate) delete: SnapshotDelete,
     #[pin]
-    pub(crate) delete_work: ReffedWork<delete_unlinked, crate::field!(super.writes)>,
+    pub(crate) delete_work: ReffedWork<delete_unlinked, FreezeInPlace<crate::field!(super.writes)>>,
     /// Subvolumes unlinked and waiting for the delete work: Rust's alone.
     #[pin]
     #[init(new_lock!(Vec::new()))]

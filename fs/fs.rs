@@ -71,7 +71,8 @@ use crate::data_structures::enum_set::EnumSet;
 use crate::init::rw::read_only_work;
 use crate::new_lock;
 use crate::os::unicode::UnicodeMap;
-use crate::os::workqueue::{DelayedWork, ReffedWork, Workqueue, WqFlags};
+use crate::os::workqueue::{DelayedWork, FreezeInPlaceQueue, FreezeInPlaceWorkqueue, ReffedWork, Workqueue, WqFlags};
+use crate::util::task::Spawn;
 use crate::sb::{counters::recent_counters, members::btree_bitmap_gc_schedule};
 use crate::types::bits_to_longs;
 use crate::util::{projections::Volatile, time_stats::{TimeStatsArray, TimeStats, TimeStatsRef, TimeStat}};
@@ -394,8 +395,8 @@ pub struct Fs {
      * dependency problems with other wq tasks that can block on ref
      * draining, such as read-only transition.
      */
-    #[late(Workqueue::new(c"bcachefs_write_ref", WqFlags::FREEZABLE | WqFlags::PERCPU, 0), ENOMEM_fs_other_alloc)]
-    pub write_ref_wq: Late<Workqueue, StateLock>,
+    #[late(FreezeInPlaceWorkqueue::new(c"bcachefs_write_ref", WqFlags::PERCPU, 0), ENOMEM_fs_other_alloc)]
+    pub write_ref_wq: Late<FreezeInPlaceWorkqueue, StateLock>,
 
     #[late(Workqueue::new(c"bcachefs_promotes", WqFlags::FREEZABLE | WqFlags::PERCPU, 2), ENOMEM_fs_other_alloc)]
     pub promote_wq: Late<Workqueue, StateLock>,
@@ -1487,7 +1488,7 @@ pub type WriteRef = RefGuard<Placed<PercpuRef, crate::at!(Fs.writes)>>;
 impl WriteRef {
     /// @make's future, run on the queue @on picks, holding the write ref -
     /// going read-only waits for it - and handed it.
-    pub fn spawn<M>(self, on: impl FnOnce(&Fs) -> &crate::os::workqueue::Queue, make: M)
+    pub fn spawn<M>(self, on: impl FnOnce(&Fs) -> Spawn<'_, '_>, make: M)
         -> Result<(), crate::util::errno::Errno>
     where
         M: for<'w> AsyncFnOnce<(&'w WriteRef,), Output = ()> + 'static,
@@ -1499,7 +1500,7 @@ impl WriteRef {
 
 impl Fs {
     /// For work holding a write ref: going read-only drains it
-    pub fn write_ref_wq(&self) -> &crate::os::workqueue::Queue {
+    pub fn write_ref_wq(&self) -> &FreezeInPlaceQueue {
         &self.write_ref_wq
     }
 
@@ -1511,7 +1512,7 @@ impl Fs {
         for<'w> <M as AsyncFnOnce<(&'w WriteRef,)>>::CallOnceFuture: Send,
     {
         let w: WriteRef = self.require(RefGuard::tryget(&self.writes), Errcode::erofs_no_writes_spawn_write)?;
-        Ok(w.spawn(Fs::write_ref_wq, make)?)
+        Ok(w.spawn(|fs| Spawn::FreezeInPlace(fs.write_ref_wq()), make)?)
     }
 }
 

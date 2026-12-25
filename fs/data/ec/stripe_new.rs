@@ -110,7 +110,7 @@ use crate::util::projections::Volatile;
 use crate::util::refcount::{RefGuard, RefSlot, Refcount};
 use crate::os::time::{Instant, Local};
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, TaskBox, TaskRef, TaskSlot};
+use crate::util::task::{waiter, Spawn, TaskBox, TaskRef, TaskSlot};
 use crate::util::{HumanReadable, Printbuf};
 use crate::{new_lock, prt};
 use crate::data_structures::array_vec::ArrayVec;
@@ -337,7 +337,7 @@ impl StripeNew {
         }? BchError);
 
         let b = TaskSlot::alloc::<_, BchError>(init)?
-            .init_held::<StripeDone>(|s| (&s.fs.ec.stripe_create_wq, s.fs.tasks()),
+            .init_held::<StripeDone>(|s| (Spawn::Queue(&s.fs.ec.stripe_create_wq), s.fs.tasks()),
                                      async |s: &StripeNew| stripe_task(s.fs_ref(), s).await)?;
         {
             let mut s = b.lock();

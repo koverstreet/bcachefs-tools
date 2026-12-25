@@ -144,7 +144,7 @@ use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, Me
 use crate::os::kernel::{unlikely, WRITE};
 use crate::os::time::{Coarse, Deadline, Duration, Instant, Local, Slack};
 use crate::os::kthread::Daemon;
-use crate::os::workqueue::{DelayedWork, OnQueue, Own, ReffedWork, Workqueue, WqFlags};
+use crate::os::workqueue::{DelayedWork, FreezeInPlace, OnQueue, Own, ReffedWork, Workqueue, WqFlags};
 use crate::types::CacheAligned;
 use crate::util::alloc::{flags, Vec};
 use crate::util::backtrace::prt_current_backtrace;
@@ -595,7 +595,7 @@ nest! {
 
         /* Drops retired journal buckets reclaim is done with: buckets.rs */
         #[pin]
-        pub(crate) drop_retired_work: ReffedWork<drop_retired, FsWrites>,
+        pub(crate) drop_retired_work: ReffedWork<drop_retired, FreezeInPlace<FsWrites>>,
 
         pub replay_journal_seq: Volatile<u64>,
 

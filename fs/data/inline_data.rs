@@ -23,6 +23,7 @@ use crate::init::{damage, error::{id, BkeyValidate}};
 use crate::util::refcount::TryRefcount;
 use crate::util::vstructs::{InPlace, Unvalidated};
 use crate::os::workqueue::Queue;
+use crate::util::task::Spawn;
 use crate::util::Printbuf;
 use crate::{message, ratelimit, bkey_fsck_err_on, btree_trans, prt};
 
@@ -206,7 +207,7 @@ pub(crate) fn poison(fs: &Fs, btree: Btree, k: BkeySC<'_>, read_pos: Bpos, recor
     let Some(write) = fs.writes.tryget() else { return };
     let key = BtreeKeyBuf::new(btree, 0, k);
 
-    if let Err(e) = write.spawn(|_| Queue::system_dfl(), async move |w: &WriteRef| poison_task(w, key, read_pos, record).await) {
+    if let Err(e) = write.spawn(|_| Spawn::Queue(Queue::system_dfl()), async move |w: &WriteRef| poison_task(w, key, read_pos, record).await) {
         ratelimit!(fs.log()).err(message!(
             "poisoning inline data that failed its checksum: {}", e));
     }

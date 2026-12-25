@@ -79,7 +79,7 @@ use crate::locking::{Locked, MemallocFlags, Mutex, SeqLock};
 use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
-use crate::os::workqueue::ReffedWork;
+use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::util::alloc::Vec;
 use crate::util::atomic::try_update;
@@ -102,7 +102,7 @@ use pin_init::{pin_data, pin_init, stack_pin_init};
 #[derive(MaybeZeroable, TypeInfo, Init)]
 pub struct FsDiscards {
     #[pin]
-    pub(crate) work: ReffedWork<do_discards_work, crate::field!(super.writes)>,
+    pub(crate) work: ReffedWork<do_discards_work, FreezeInPlace<crate::field!(super.writes)>>,
     #[pin]
     #[init(BioSet::new(4))]
     pub(crate) bioset: BioSet<DiscardBio>,

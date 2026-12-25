@@ -43,7 +43,7 @@ use crate::format::{Bpos, Btree};
 use crate::fs::Fs;
 use crate::init::progress::Progress;
 use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::os::workqueue::ReffedWork;
+use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::util::alloc::{flags, AllocError, Vec};
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
 use crate::util::place::Contained;
@@ -61,7 +61,7 @@ pub struct AccountingZeroed {
     #[init(new_lock!(Vec::new()))]
     pending: Locked<Mutex, Vec<ZeroedBox>>,
     #[pin]
-    work:    ReffedWork<accounting_zeroed_work, crate::field!(super.writes)>,
+    work:    ReffedWork<accounting_zeroed_work, FreezeInPlace<crate::field!(super.writes)>>,
 }
 
 pub struct Zeroed {

@@ -169,13 +169,13 @@ where
     /// the box holds, lending it only as &H, till it's dropped after the
     /// future: so they last the task, but for its work returning, which the
     /// queue's drain waits on.
-    pub fn init_held<O: OwnerDone<H>>(self, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M)
+    pub fn init_held<O: OwnerDone<H>>(self, on: impl FnOnce(&H) -> (Spawn<'_, '_>, &TaskList), make: M)
         -> Result<TaskBox<'q, H>, Errno>
     where
         M: 'q,
     {
-        let (q, list) = on(unsafe { self.home.as_ref() });
-        self.init::<O>(Spawn::Queue(q), list, make)
+        let (at, list) = on(unsafe { self.home.as_ref() });
+        self.init::<O>(at, list, make)
     }
 }
 
@@ -647,7 +647,7 @@ impl<H> Drop for TaskBox<'_, H> {
 
 /// A task nothing joins, on the queue and task list @on finds through
 /// @held: @make's future, in a box with @held, which it borrows - init_held().
-pub fn spawn<H, M>(held: H, on: impl FnOnce(&H) -> (&Queue, &TaskList), make: M) -> Result<(), Errno>
+pub fn spawn<H, M>(held: H, on: impl FnOnce(&H) -> (Spawn<'_, '_>, &TaskList), make: M) -> Result<(), Errno>
 where
     H: Send + Sync + 'static,
     M: for<'h> AsyncFnOnce<(&'h H,), Output = ()> + 'static,
