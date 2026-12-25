@@ -556,6 +556,7 @@ impl<'q, F: Future + Send> Task<'q, F> {
 
     /// Polls the task until it finishes, parks, or moves to another target.
     /// Returns whether it finished, its output given to D.
+    #[inline(always)]
     unsafe fn run<D: TaskDone<'q, F>>(header: NonNull<Header>) -> bool {
         let task = header.cast::<Self>();
         let h = unsafe { header.as_ref() };
