@@ -350,8 +350,9 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, s: &str) -> Result<(), Bch
     let val = s.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')).as_bytes();
 
     // We don't need c->writes for correctness, but it eliminates an
-    // unsightly error message in the dmesg log when we're RO:
-    let _ref = write_ref(c)?;
+    // unsightly error message in the dmesg log when we're RO. Not held: the
+    // hooks take state_lock, and going read-only waits for write refs under it
+    drop(write_ref(c)?);
     let _noio = MemallocFlags::noio();
     let mut change = OptChange::new(c);
 

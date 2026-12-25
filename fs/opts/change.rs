@@ -173,6 +173,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Opt
     match id {
         opt::reconcile_enabled::INDEX | opt::read_only::INDEX => fs.reconcile_wakeup(),
         opt::copygc_enabled::INDEX => fs.copygc_wakeup(),
+        opt::gc_reserve_percent::INDEX | opt::gc_reserve_bytes::INDEX => fs.state_lock_read().recalc_capacity(),
         opt::discard::INDEX => {
             if ca.is_none() {
                 let mut sb = fs.sb_lock();
@@ -258,16 +259,15 @@ impl<'f> OptChange<'f> {
         let opt = v.opt();
         let mut sb = fs.sb_lock();
 
-        let changed = if opt.in_sb() {
-            let changed = v.to_sb(&mut sb, ca.map(|ca| ca.dev_idx.into()))?;
-            if changed {
-                fs.write_super(&mut sb);
-            }
-            changed
-        } else {
-            assert!(ca.is_none(), "device option {} isn't a superblock option: not supported", opt.name());
-            fs.opts().get(opt) != v
-        };
+        assert!(opt.in_sb() || ca.is_none(), "device option {} isn't a superblock option: not supported", opt.name());
+
+        // What's in use may be from mount, not the superblock
+        let mut changed = ca.is_none() && fs.opts().get(opt) != v;
+
+        if opt.in_sb() && v.to_sb(&mut sb, ca.map(|ca| ca.dev_idx.into()))? {
+            fs.write_super(&mut sb);
+            changed = true;
+        }
 
         if changed && ca.is_none() {
             fs.opts_writer(&mut sb).set_value(v);
