@@ -18,6 +18,7 @@ use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
 use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
+use pin_init::{init, Init};
 
 fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
@@ -81,9 +82,11 @@ fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut
     let b = match buf {
         Some(mut buf) => {
             let buf = unsafe { &mut buf.as_mut()[..output_available as usize] };
-            ExtentBuf::new(ExtentVecs::Stripe(MappedBuf::new_in(buf, WRITE_BVECS.alloc())
-                .unwrap_or_else(|e| panic!("a write's bvecs for its stripe: their pool waits, but {e}"))),
-                output_available)
+            kept.keep(init!(ExtentBuf {
+                vecs: ExtentVecs::Stripe(MappedBuf::new_in(buf, WRITE_BVECS.alloc())
+                    .unwrap_or_else(|e| panic!("a write's bvecs for its stripe: their pool waits, but {e}"))),
+                len:  output_available,
+            }))
         }
         None => {
             /*
@@ -97,16 +100,22 @@ fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut
              * overwritten with real data:
              */
             let required = output_available.min(fs.opts().encoded_extent_max.get());
-            let mut vecs = BioVecs::<Pages>::new_in(WRITE_BVECS.alloc());
-            let (covers, pool) = pages::fill(&mut vecs, block_size, output_available as usize, required as usize,
-                                             flags::NOIO | flags::SKIP_ZERO)
-                .unwrap_or_else(|e| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
-            short.pool  = pool;
-            short.pages = (covers as u32) < output_available;
-            ExtentBuf::new(ExtentVecs::Bounce(vecs), covers as u32)
+            kept.keep(init!(ExtentBuf {
+                vecs: ExtentVecs::Bounce(BioVecs::<Pages>::new_in(WRITE_BVECS.alloc())),
+                len:  0,
+            }).chain(|b| {
+                let ExtentVecs::Bounce(vecs) = &mut b.vecs else { unreachable!() };
+                let (covers, pool) = pages::fill(vecs, block_size, output_available as usize, required as usize,
+                                                 flags::NOIO | flags::SKIP_ZERO)
+                    .unwrap_or_else(|e| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
+                short.pool  = pool;
+                short.pages = (covers as u32) < output_available;
+                b.len = covers as u32;
+                Ok(())
+            }))
         }
     };
-    let b = kept.keep(b).expect("an extent's buffer: its pool waits for one");
+    let b = b.expect("an extent's buffer: its pool waits for one");
     short.pool |= WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn();
     b
 }

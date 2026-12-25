@@ -77,10 +77,10 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use core::task::{ready, Context, Poll};
 use crate::locking::{Locked, SpinLockIrq};
 use crate::new_lock;
-use crate::util::alloc::{init_with, Alloc, AllocError, Box, Vec};
+use crate::util::alloc::{Alloc, AllocError, Box, Vec};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, Completion, Done, Resumable, Resume, Resumed, WaitSync, Waiter};
-use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
+use pin_init::{init, pin_data, pin_init, pinned_drop, Init, PinInit};
 
 /// A Gather's result, and how what its refs put is folded into it:
 /// concurrently, from any context - an endio's - so into atomics.
@@ -288,8 +288,8 @@ impl<K, A: Alloc + Copy> Kept<K, A> {
         Kept { head: AtomicPtr::new(core::ptr::null_mut()), alloc, _owns: PhantomData }
     }
 
-    pub fn keep(&self, value: K) -> Result<&K, AllocError> {
-        let node = Box::init_in(init_with(|| KeptNode { next: core::ptr::null_mut(), value }), self.alloc)?;
+    pub fn keep(&self, value: impl Init<K>) -> Result<&K, AllocError> {
+        let node = Box::init_in(init!(KeptNode { next: core::ptr::null_mut(), value <- value }), self.alloc)?;
         let (node, _) = Box::into_raw_with_allocator(node);
         let mut next = self.head.load(Ordering::Relaxed);
         loop {

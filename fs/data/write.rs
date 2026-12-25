@@ -987,8 +987,8 @@ pub(crate) struct WriteState<'a> {
 }
 
 pub(crate) struct ExtentBuf {
-    vecs: ExtentVecs,
-    len:  u32,
+    pub(crate) vecs: ExtentVecs,
+    pub(crate) len:  u32,
 }
 
 pub(crate) enum ExtentVecs {
@@ -997,10 +997,6 @@ pub(crate) enum ExtentVecs {
 }
 
 impl ExtentBuf {
-    pub(crate) fn new(vecs: ExtentVecs, len: u32) -> Self {
-        ExtentBuf { vecs, len }
-    }
-
     pub(crate) fn range(&self) -> BioRange<'_> {
         match &self.vecs {
             ExtentVecs::Bounce(v) => BioRange::all(v).erase(),
