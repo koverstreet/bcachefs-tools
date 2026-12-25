@@ -56,6 +56,16 @@ pub fn likely(b: bool) -> bool {
 #[inline(never)]
 pub fn cold_path() {}
 
+/// From here to where its path rejoins is moved out of line, into a function
+/// of its own: the hot-cold splitter outlines what follows a cold call. It
+/// sees calls, not branch weights, so cold_path() - whose call LLVM deletes -
+/// doesn't do this; the fence, which emits nothing, is what it can't delete.
+#[cold]
+#[inline(never)]
+pub fn outline_cold() {
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst)
+}
+
 /// C's prefetch(): a hint, which can't fault, whatever @p is. Into every
 /// cache level - prefetcht0, arm64's pldl1keep: what we prefetch is used
 /// soon, and maybe again, not streamed past - where the kernel's x86-64
