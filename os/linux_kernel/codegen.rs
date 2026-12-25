@@ -75,6 +75,7 @@ const UNBLOCKLISTED: &[&str] = &[
     "linux/anon_inodes.h",
     "linux/mm.h",
     "linux/fs.h",
+    "linux/filelock.h",
     "linux/fs/super.h",			// sb_start_pagefault(), from 7.1
     "linux/mount.h",
     "linux/statfs.h",
@@ -147,7 +148,7 @@ const UNBLOCKLISTED: &[&str] = &[
 const ALLOWLIST_FUNCTION: &[&str] = &[
     "system_supports_fpsimd", "kernel_fpu_begin", "kernel_fpu_end", "kernel_neon_begin", "kernel_neon_end",
     "crc32c", "crc64_be", "sha256", "anon_inode_getfile",
-    "mnt_want_write_file", "mnt_drop_write_file",
+    "mnt_want_write_file", "mnt_drop_write_file", "generic_setlease",
     "rust_page_folio", "rust_folio_page_idx", "folio_size",
     // vfs/folio.rs: folios, mappings and readahead
     "folio_get_private", "rust_filemap_alloc_folio", "folio_pos", "folio_nr_pages",
@@ -280,6 +281,8 @@ const BLOCKLIST_TYPE: &[&str] = &["inode", "file", "dir_context", "user_namespac
                                      "workqueue_struct", "work_struct", "delayed_work",
                                      // blkdev.h's, which os/linux_kernel/blkdev.rs's zones unblocklist
                                      "blk_plug",
+                                     // filelock.h's, file_operations' ->setlease
+                                     "file_lease",
                                      // declared by numa.h's and mm.h's externs from 7.3
                                      "attribute_group",
                                      // trace_iterator's and trace_event_file's: declared in a
@@ -289,8 +292,9 @@ const BLOCKLIST_TYPE: &[&str] = &["inode", "file", "dir_context", "user_namespac
                                      "trace_array"];
 /// Structs only ever had by pointer, their fields not bound: exportfs.h's
 /// fid has a member named gen, a keyword in our edition that bindgen before
-/// 0.71 doesn't escape.
-const OPAQUE_TYPE: &[&str] = &["fid"];
+/// 0.71 doesn't escape; filelock.h's file_lock has NFS's lock info, in
+/// headers not bound.
+const OPAQUE_TYPE: &[&str] = &["fid", "file_lock.*"];
 const ALLOWLIST_VAR: &[&str] = &["nop_posix_acl_access", "nop_posix_acl_default",
                                  "ACL_USER", "ACL_GROUP", "LOOKUP_FOLLOW", "FIEMAP_EXTENT_.*", "FALLOC_FL_.*",
                                  "RUST_CONST_HELPER_.*", "key_type_user", "NUMA_NO_NODE",

@@ -173,6 +173,7 @@ impl FileOps for Dir {
 
     // As a regular file's (file.rs): no module reference by each open
     const MODULE_REF: bool = false;
+    const LEASES: bool = true;
 
     // #[vtable] sees compat_ioctl() whether or not it's built
     const HAS_COMPAT_IOCTL: bool = cfg!(CONFIG_COMPAT);

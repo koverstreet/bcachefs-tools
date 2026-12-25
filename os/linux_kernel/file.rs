@@ -433,6 +433,10 @@ crate::vfs_ops! {
                 ops.get_unmapped_area = Some(c::thp_get_unmapped_area);
             }
         }
+        #[cfg(all(kernel, CONFIG_FILE_LOCKING))]
+        if <P::Ops>::LEASES {
+            ops.setlease = Some(c::generic_setlease);
+        }
     };
     type Error: Into<Errno>;
     type Data: FileData<Ops = Self>;
@@ -444,6 +448,8 @@ crate::vfs_ops! {
     const MODULE_REF: bool = true;
     // A file in the page cache: the kernel's splice, and THP mappings
     const PAGECACHE: bool = false;
+    // F_SETLEASE: since 7.0 a NULL ->setlease is EINVAL, not the generic one
+    const LEASES: bool = false;
 
     /// For a file opened by path: its private data. The file isn't yet of
     /// Data's - that's what this makes.

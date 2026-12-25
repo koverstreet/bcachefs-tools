@@ -229,6 +229,7 @@ impl FileOps for InodeInfo {
     // The mount holds the module, and an open of a regular file is hot
     const MODULE_REF: bool = false;
     const PAGECACHE: bool = true;
+    const LEASES: bool = true;
 
     fn read_iter<'k>(req: &'k mut Kiocb<'_, InodeFile>, iter: &mut IovIter<'_>)
         -> Result<Taken<'k, usize>, BchError>
