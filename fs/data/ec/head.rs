@@ -15,7 +15,7 @@ use crate::alloc::{disk_groups::Target, disk_groups_format::TargetEncoded};
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBucket, AllocRequest, Watermark};
 use crate::btree::{bkey::BkeyV, iter::TransAttempt};
 use crate::alloc::dev_select::DevStripeState;
-use crate::init::dev::DevsMask;
+use crate::init::dev::{devs_weight, DevsMask};
 use crate::data::ec::buf::MemWait;
 use crate::data::ec::stripe_new::{self, Internal, Slot, StripeBlock, StripeNew, StripeNewBox};
 use crate::data::ec::stripe_new_blocks::stripe_alloc_or_reuse;
@@ -155,7 +155,7 @@ impl Fs {
     /// two blocks in one.
     pub fn ec_devs_sufficient(&self, devs: &DevsMask, disk_label: u32, redundancy: u32,
                               out: Option<&mut Printbuf>) -> bool {
-        let nr_devs = devs.count_ones() as u32;
+        let nr_devs = devs_weight(devs);
         let nr_domains = self.target_nr_domains(devs);
         let need = redundancy + 2;
 
@@ -224,7 +224,7 @@ impl Fs {
     }
 
     pub fn ec_rw_member_devs_nr(&self, disk_label: u8, sectors: u16) -> u32 {
-        self.disk_label_ec_rw_member_devs(disk_label.into(), sectors.into()).count_ones() as u32
+        devs_weight(&self.disk_label_ec_rw_member_devs(disk_label.into(), sectors.into()))
     }
 }
 
@@ -254,7 +254,7 @@ fn stripe_head_devs_update(fs: &Fs, h: &EcStripeHead, g: &mut HeadGuard<'_>, cha
     let leaving = g.devs.mask & !mask;
 
     g.devs.change_count = change_count;
-    g.devs.nr_active    = mask.count_ones() as u32;
+    g.devs.nr_active    = devs_weight(&mask);
     g.devs.insufficient = !fs.ec_devs_sufficient(&mask, h.key.disk_label, h.key.redundancy, None);
     g.devs.blocksize    = blocksize;
     g.devs.mask         = mask;

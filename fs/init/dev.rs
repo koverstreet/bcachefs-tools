@@ -614,6 +614,13 @@ impl SbHandle {
 /// A set of devices, by index.
 pub type DevsMask = bitvec::BitArr!(for MEMBERS_MAX as usize);
 
+/// How many devices are in @devs: one popcount, out of line - the kernel's
+/// target can't assume popcnt, so inlined it's a hundred instructions a caller.
+#[inline(never)]
+pub fn devs_weight(devs: &DevsMask) -> u32 {
+    devs.count_ones() as u32
+}
+
 /// One changed under readers - c->devs_online, the allocator's rw_devs[] -
 /// declared as such where it's a field.
 pub type AtomicDevsMask = BitArray<[AtomicUsize; bits_to_longs(MEMBERS_MAX as usize)]>;

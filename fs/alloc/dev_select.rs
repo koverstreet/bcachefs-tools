@@ -27,7 +27,7 @@ use crate::alloc::{buckets::DevUsage, disk_groups::ChosenDomains, foreground::{A
 use crate::debug::trace::events;
 use crate::format::REPLICAS_MAX;
 use crate::fs::{Dev, Fs};
-use crate::init::dev::DevsMask;
+use crate::init::dev::{devs_weight, DevsMask};
 use crate::os::kernel::likely;
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::{projections::VolatilePeek, rcu::{read_lock, ReadGuard}};
@@ -212,7 +212,7 @@ impl Fs {
         let required = &self.capacity.sectors_available_lock.placement_required[n as usize - 1];
         let may = &req.devs_may_alloc;
         (required.get().iter().any(|&d| may[d as usize]) &&
-         may.count_ones() as u32 > n.wrapping_sub(req.nr_effective)).then_some(required)
+         devs_weight(may) > n.wrapping_sub(req.nr_effective)).then_some(required)
     }
 
     /// An allocation of @req's made on @dev while placement was restricted,

@@ -28,6 +28,7 @@ use crate::data::ec::stripe::{stripe_reuse_lru, StripeBlockMask, StripeKey, STRI
 use crate::data::ec::stripe_new::{Internal, Slot};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
+use crate::init::dev::devs_weight;
 use crate::util::{alloc::{kbox_into_inner, kbox_pin_init, KBox}, vstructs::Validated};
 use core::ops::ControlFlow;
 use core::pin::Pin;
@@ -102,7 +103,7 @@ fn may_reuse_stripe(s: &Internal, old: &Stripe<Validated>, b: StripeBlocks) -> b
         devs.set(old.block_ptrs()[i].dev().into(), false);
     }
 
-    (b.live.count_ones() as u32) < new.nr_data() && devs.count_ones() > new.nr_redundant.into()
+    (b.live.count_ones() as u32) < new.nr_data() && devs_weight(&devs) > new.nr_redundant.into()
 }
 
 /// Stripe @idx opened as @s's Reuse, if @s may be packed into it. None if it's

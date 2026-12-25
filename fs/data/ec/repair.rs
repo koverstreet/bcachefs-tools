@@ -35,7 +35,7 @@ use crate::alloc::capacity::ReservationFlags;
 use crate::data::extents_format::{ExtentPtr, BKEY_EXTENT_U64s_MAX};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::data::write::WriteFlags;
-use crate::init::{dev::DevsMask, damage};
+use crate::init::{dev::{devs_weight, DevsMask}, damage};
 use crate::sb::{members_format::MEMBER_INVALID, errors::SbErrorId};
 use crate::data::ec::buf::{blocks_good, validate_msg, MemWait, StripeBuf, PRE};
 use crate::data::ec::stripe::StripeBlockMask;
@@ -271,7 +271,7 @@ fn stripe_repair_need_evacuate(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: Str
     stripe_repair_usable_devs(fs, s, b, &mut devs);
 
     // at most one block of a stripe per failure domain
-    let nr_usable = (devs.count_ones() as u32).min(fs.target_nr_domains(&devs));
+    let nr_usable = devs_weight(&devs).min(fs.target_nr_domains(&devs));
 
     ((b.live.count_ones() as u32 + redundancy).saturating_sub(nr_usable), devs)
 }

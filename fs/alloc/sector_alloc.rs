@@ -242,7 +242,7 @@ impl<'f> TransAttempt<'f> {
             let used = req.devs_used(fs);
             req.devs_may_alloc &= !used;
 
-            if req.devs_may_alloc.count_ones() != 0 {
+            if req.devs_may_alloc.any() {
                 self.bucket_alloc_cached(req, wp)?;
             }
         }
