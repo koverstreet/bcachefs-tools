@@ -48,6 +48,11 @@
 //! The work items are ReffedWorks: the worker holds a write ref, a device's
 //! fast discard and invalidate works the device's write io ref and a write
 //! ref - so going read-only, and a device going offline, wait for them.
+//!
+//! They freeze in place, on write_ref_wq - but a discard worker doesn't
+//! freeze with discards in flight: when the system's freezing it stops
+//! issuing them, waits out those in flight, marks their buckets free, and
+//! queues itself again, to carry on after the thaw.
 
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +84,7 @@ use crate::locking::{Locked, MemallocFlags, Mutex, SeqLock};
 use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
+use crate::os::kthread;
 use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::util::alloc::Vec;
@@ -696,6 +702,7 @@ fn do_discards(fs: &Fs) {
 
         // need_discard, by the journal seq each bucket was emptied at, up to
         // the rewind limit on disk - flushed, and can no longer be rewound past
+        let mut freezing = false;
         let mut iter = BtreeIter::new(&trans, Btree::need_discard, POS_MIN, BtreeIterFlags::empty());
         let mut ret = iter.for_each(&trans, |t, _, k| {
             let journal_seq = k.k.p.inode;
@@ -704,6 +711,10 @@ fn do_discards(fs: &Fs) {
             let bucket_size = dev_bucket_size(fs, bucket.inode);
 
             if journal_seq >= fs.journal.lock.rewind_seq_ondisk.get() {
+                return Ok(LoopFlow::Break(()));
+            }
+            if kthread::freezing() {
+                freezing = true;
                 return Ok(LoopFlow::Break(()));
             }
 
@@ -734,6 +745,11 @@ fn do_discards(fs: &Fs) {
         });
 
         ret = w.finish(&trans).and(ret);
+
+        if freezing {
+            fs.do_discards_async();
+            break ret;
+        }
 
         // Calculated whatever the pass's result, for to_text; acted on only
         // if it went well
@@ -827,7 +843,12 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
     let mut w = Worker::new(Scope::new(&g), &s, true);
 
     let mut ret = Ok(());
+    let mut freezing = false;
     loop {
+        if kthread::freezing() {
+            freezing = true;
+            break;
+        }
         // The lock dropped with the bucket popped - not held through the
         // loop, as a while let's would be: the alloc trigger takes it to
         // queue a bucket, in a commit holding btree locks this would wait on
@@ -845,6 +866,10 @@ pub(crate) fn do_discards_fast(ca: &Dev) {
         }
     }
     ret = w.finish(&trans).and(ret);
+
+    if freezing {
+        ca.discard_fast_work.queue(fs.write_ref_wq());
+    }
 
     fs.event_inc_trace(events::bucket_discard_fast_worker, |out| {
         prt!(out, "dev {}: ret {}\n", ca,
