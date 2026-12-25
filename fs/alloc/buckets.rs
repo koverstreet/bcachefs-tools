@@ -349,6 +349,23 @@ impl BucketData {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum SectorCount {
+    Stripe,
+    Dirty,
+    Cached,
+}
+
+impl SectorCount {
+    fn of(self, a: &mut AllocV4) -> &mut u32 {
+        match self {
+            SectorCount::Stripe => &mut a.stripe_sectors,
+            SectorCount::Dirty  => &mut a.dirty_sectors,
+            SectorCount::Cached => &mut a.cached_sectors,
+        }
+    }
+}
+
 impl TransAttempt<'_> {
     /// Gc bucket @g's state, as an alloc key, edited by @f under its lock -
     /// left as it was if @f fails - and device @ca's counters moved from the
@@ -367,24 +384,24 @@ impl TransAttempt<'_> {
         self.alloc_key_to_dev_counters(ca, &old, &new, flags)
     }
 
-    /// Add @sectors - negative for a pointer going away - to @counter of @a,
+    /// Add @sectors - negative for a pointer going away - to @count of @a,
     /// the alloc key of the bucket @ptr points into. A stale cached pointer
     /// is cached_ptr_stale; a data type mismatch let through leaves the
     /// bucket `multiple`.
     #[allow(clippy::too_many_arguments)]
     pub fn bucket_ref_update(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr, ptr_data_type: DataType, sectors: i64,
-                             a: &mut AllocV4, counter: fn(&mut AllocV4) -> &mut u32) -> Result<(), BchError> {
+                             a: &mut AllocV4, count: SectorCount) -> Result<(), BchError> {
         assert!(sectors != 0);
 
         // a negative @sectors past the count wraps, past U32_MAX
-        let new = u64::from(*counter(a)).wrapping_add(sectors as u64);
+        let new = u64::from(*count.of(a)).wrapping_add(sectors as u64);
         if a.generation != ptr.generation() ||
            a.data_type().mismatches(ptr_data_type) ||
            new > u64::from(u32::MAX) {
-            return self.bucket_ref_update_slowpath(ca, k, ptr, ptr_data_type, sectors, a, counter);
+            return self.bucket_ref_update_slowpath(ca, k, ptr, ptr_data_type, sectors, a, count);
         }
 
-        *counter(a) = new as u32;
+        *count.of(a) = new as u32;
         Ok(())
     }
 
@@ -392,7 +409,7 @@ impl TransAttempt<'_> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn bucket_ref_update_slowpath(&self, ca: &Dev, k: BkeySC<'_>, ptr: &ExtentPtr, ptr_data_type: DataType,
-                                  sectors: i64, a: &mut AllocV4, counter: fn(&mut AllocV4) -> &mut u32)
+                                  sectors: i64, a: &mut AllocV4, count: SectorCount)
         -> Result<(), BchError>
     {
         let fs = self.fs();
@@ -438,7 +455,7 @@ impl TransAttempt<'_> {
             a.data_type.set(DataType::multiple);
         }
 
-        let cur = *counter(a);
+        let cur = *count.of(a);
         let new = u64::from(cur).wrapping_add(sectors as u64);
         if new > u64::from(u32::MAX) {
             return self.bucket_ref_update_err(k, inserting, id::bucket_sector_count_overflow, message!(
@@ -446,7 +463,7 @@ impl TransAttempt<'_> {
                 type_str(a.data_type())));
         }
 
-        *counter(a) = new as u32;
+        *count.of(a) = new as u32;
         Ok(())
     }
 
@@ -484,11 +501,10 @@ impl TransAttempt<'_> {
 /// set from it.
 fn mark_pointer(t: &TransAttempt<'_>, ca: &Dev, k: BkeySC<'_>, p: &ExtentPtrDecoded, ptr_data_type: DataType,
                 sectors: i64, a: &mut AllocV4) -> Result<(), BchError> {
-    let counter: fn(&mut AllocV4) -> &mut u32 =
-        if p.ec.is_some()       { |a| &mut a.stripe_sectors }
-        else if !p.ptr.cached() { |a| &mut a.dirty_sectors }
-        else                    { |a| &mut a.cached_sectors };
-    t.bucket_ref_update(ca, k, &p.ptr, ptr_data_type, sectors, a, counter)?;
+    let count = if p.ec.is_some()       { SectorCount::Stripe }
+                else if !p.ptr.cached() { SectorCount::Dirty }
+                else                    { SectorCount::Cached };
+    t.bucket_ref_update(ca, k, &p.ptr, ptr_data_type, sectors, a, count)?;
 
     if sectors > 0 {
         a.set_data_type(ptr_data_type);

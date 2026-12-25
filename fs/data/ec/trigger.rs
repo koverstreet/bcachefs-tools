@@ -19,7 +19,7 @@ use crate::init::{passes::{RecoveryPass, RunRecoveryPassFlags}, passes};
 use crate::fs::{Dev, Fs};
 use crate::alloc::accounting::ReconcileType;
 use crate::alloc::backpointers::{bucket_backpointer_mod, extent_ptr_to_bp};
-use crate::alloc::buckets::bucket_to_u64;
+use crate::alloc::buckets::{bucket_to_u64, SectorCount};
 use crate::alloc::lru::{lru_change, LruId};
 use crate::alloc::replicas::{bkey_to_replicas, ReplicasPadded};
 use crate::btree::bkey::{pos, BkeyS, BkeySC, BkeyV, BkeyVMut};
@@ -220,7 +220,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_>, ca: &Dev, s: StripeK<'_>, i: u
     let sectors = if parity { i64::from(v.sectors.get()) } else { 0 };
     if sectors != 0 {
         let sectors = if deleting { -sectors } else { sectors };
-        t.bucket_ref_update(ca, s.into(), ptr, data_type, sectors, a, |a| &mut a.dirty_sectors)?;
+        t.bucket_ref_update(ca, s.into(), ptr, data_type, sectors, a, SectorCount::Dirty)?;
     }
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
