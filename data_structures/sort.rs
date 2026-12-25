@@ -7,6 +7,7 @@
 //! place, no recursion, O(n log n), not stable.
 
 use core::cmp::Ordering;
+use core::mem;
 use crate::heap::sift_down;
 
 /// @v sorted by @cmp, as sort_unstable_by().
@@ -24,65 +25,66 @@ pub fn heapsort_by<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
 /// heapsort_by(), bottom-up and by @is_less: for a hot sort of small elements
 /// whose compare is cheapest as a less-than.
 pub fn heapsort_by_lt<T: Copy>(v: &mut [T], mut is_less: impl FnMut(&T, &T) -> bool) {
-    let (mut n, mut a) = (v.len(), v.len() / 2);
-
-    if a == 0 {
-        return;
+    /* Building heap: sift down --a */
+    for a in (0..v.len() / 2).rev() {
+        sift_down_bottom_up(v, a, &mut is_less);
     }
 
+    /* Sorting: Extract root to --n */
+    let mut h = v;
+    while let [root, .., last] = h {
+        mem::swap(root, last);
+        let n = h.len() - 1;
+        h = &mut h[..n];
+        sift_down_bottom_up(h, 0, &mut is_less);
+    }
+}
+
+/*
+ * Sift element at "a" down into heap.  This is the
+ * "bottom-up" variant, which significantly reduces
+ * calls to cmp_func(): we find the sift-down path all
+ * the way to the leaves (one compare per level), each
+ * node on it moving up a level, then backtrack to find
+ * where to insert the target element.
+ *
+ * Because elements tend to sift down close to the leaves,
+ * this uses fewer compares than doing two per level
+ * on the way down.  (A bit more than half as many on
+ * average, 3/4 worst-case.)
+ */
+#[inline(never)]
+fn sift_down_bottom_up<T: Copy>(h: &mut [T], a: usize, is_less: &mut impl FnMut(&T, &T) -> bool) {
+    let Some(&x) = h.get(a) else { return };
+    let mut p = a;
     loop {
-        if a != 0 {
-            /* Building heap: sift down --a */
-            a -= 1;
-        } else {
-            n -= 1;
-            if n == 0 {
-                /* Sort complete */
+        let c = 2 * p + 1;
+        let (c, child) = match h.get(c..) {
+            Some([l, r, ..]) if is_less(l, r) => (c + 1, *r),
+            Some([l, ..]) => (c, *l),
+            _ => break,
+        };
+        let Some(node) = h.get_mut(p) else { break };
+        *node = child;
+        p = c;
+    }
+
+    /* Now backtrack from the leaf to the correct location for "a" */
+    let Some(mut h) = h.get_mut(..=p) else { return };
+    loop {
+        let len = h.len();
+        let (parents, path) = h.split_at_mut(len / 2);
+        match (parents.last_mut(), path.last_mut()) {
+            (Some(parent), Some(node)) if len > a + 1 && is_less(parent, &x) => {
+                *node = *parent;
+                h = parents;
+            }
+            (_, Some(node)) => {
+                *node = x;
                 break;
             }
-            /* Sorting: Extract root to --n */
-            v.swap(0, n);
+            (_, None) => break,
         }
-        let h = &mut v[..n];
-
-        /*
-         * Sift element at "a" down into heap.  This is the
-         * "bottom-up" variant, which significantly reduces
-         * calls to cmp_func(): we find the sift-down path all
-         * the way to the leaves (one compare per level), then
-         * backtrack to find where to insert the target element.
-         *
-         * Because elements tend to sift down close to the leaves,
-         * this uses fewer compares than doing two per level
-         * on the way down.  (A bit more than half as many on
-         * average, 3/4 worst-case.)
-         */
-        let mut b = a;
-        let mut c = 2 * b + 1;
-        while c + 1 < h.len() {
-            b = if is_less(&h[c], &h[c + 1]) { c + 1 } else { c };
-            c = 2 * b + 1;
-        }
-        if c + 1 == h.len() {
-            /* Special case last leaf with no sibling */
-            b = c;
-        }
-
-        /* Now backtrack from "b" to the correct location for "a" */
-        while b > a && !is_less(&h[a], &h[b]) {
-            b = (b - 1) / 2;
-        }
-
-        /* Shift it into place: each node on the path from "a" to "b" moves
-         * up a level - the one s levels above "b" is ((b + 1) >> s) - 1 */
-        let x = h[a];
-        let mut p = a;
-        for s in (0..(a + 1).leading_zeros() - (b + 1).leading_zeros()).rev() {
-            let q = (b + 1).wrapping_shr(s).wrapping_sub(1);
-            h[p] = h[q];
-            p = q;
-        }
-        h[p] = x;
     }
 }
 
