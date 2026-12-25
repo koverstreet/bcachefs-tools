@@ -22,6 +22,7 @@ pub mod par;
 pub mod place;
 #[cfg(not(kernel))]
 pub mod plymouth;
+pub mod pow2;
 mod printbuf;
 pub mod projections;
 pub mod prompt;

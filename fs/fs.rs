@@ -20,6 +20,7 @@ use crate::posix::{inode_cache::InodeCache, logged_ops::FsLoggedOps, quota::Quot
 use crate::sb::members_format::MEMBERS_MAX;
 use crate::snapshots::FsSnapshots;
 use crate::util::clock::IoClock;
+use crate::util::pow2::Pow2;
 #[cfg(kernel)]
 use crate::vfs::{fdm::FdmHash, FsVfs};
 use crate::errcode::{Errcode, BchError};
@@ -719,6 +720,11 @@ impl Fs {
 
     pub fn block_sectors(&self) -> u32 {
         u32::from(self.opts().block_size.get()) >> 9
+    }
+
+    /// block_sectors(), as a Pow2.
+    pub fn block_align(&self) -> Pow2 {
+        Pow2::from_shift(self.block_bits())
     }
 
     pub fn btree_sectors(&self) -> u32 {
