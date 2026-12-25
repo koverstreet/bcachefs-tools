@@ -709,6 +709,32 @@
  * \texttt{bcachefs data scrub}. Nocow data cannot be scrubbed (no checksums).
  */
 
+//! write() writes its data one of three ways - into its key (inline), in place
+//! (write_nocow.rs), or cow, a batch at a time - and indexes it: inserts the
+//! keys it made, or for a data update, rewrites the update's extent
+//! (update_index.rs).
+//!
+//! A batch is as many extents as its open buckets and keylist take. Each
+//! extent's sectors are allocated (next_extent()), its data encoded and its key
+//! made (write_extent.rs) and its replicas submitted; then the batch's IO is
+//! waited on, failed replicas' pointers dropped, and its keys indexed. When the
+//! write point is full or the allocator blocks, the batch ends and the write
+//! waits for the allocator before the next one.
+//!
+//! The allocator is waited on at the caller's Resume: that's the backpressure.
+//! A batch's IO and index update complete on its write point's index_updates
+//! queue, where its buckets are put, so no allocation waits on completions
+//! queued behind it.
+//!
+//! A data update's write owns its buffer (WriteData::Update) and frees it
+//! before its last batch is indexed.
+//!
+//! Zone append: an appended extent's pointer holds the extent's number as its
+//! offset until the append lands and its endio sets the real sector
+//! (write_land_ptrs()); from the batch's first append its keys are behind a
+//! lock. The number is how many buckets the batch holds, the extent's own
+//! included: unique in the batch, and never 0.
+
 use crate::alloc::foreground::{AllocWait, Blocked, OpenBuckets, Watermark};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyI, BkeyS, BkeySC};
@@ -716,11 +742,11 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::alloc::capacity::DiskReservation;
+use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::alloc::write_point::{WritePoint, WritePointSpecifier};
 use crate::data::compress::CompressionOptValue;
 use crate::data::extent_update::ExtentUpdateOpts;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::data::ptrs::IoFailures;
 use crate::data::extents_format::{ExtentCrc128, ExtentPtr, InlineDataCsum};
 use crate::data::update::DataUpdateIndex;
 use crate::init::dev::{AtomicDevsMask, DevsList};
@@ -750,7 +776,7 @@ use crate::os::time::{Instant, Local};
 use crate::util::alloc::AllocError;
 use crate::util::gather::{kept_size, Fold, Gather, NewAcc};
 use crate::util::ratelimit::Ratelimit;
-use crate::util::task::{requeue, waiter, Resumable, Resume, SingleThreadQueue};
+use crate::util::task::{requeue, waiter, Resumable, Resume};
 use crate::os::workqueue::Queue;
 use crate::util::{Printbuf, ToText};
 use crate::{btree_trans, new_lock, ratelimit, prt};
@@ -782,7 +808,6 @@ pub enum WriteFlagBit {
 }
 
 nest! {
-    /* made by init(): bch2_write_op_init() */
     #[derive(BitfieldMembers, Init)]
     #[init(by_value)]
     #[init_args(fs: &Fs, opts: IoOpts)]
@@ -796,30 +821,26 @@ nest! {
                .with_watermark(Watermark::normal))]
         #>[bitfield(u32)]
         pub bits: pub struct WriteArgsBits {
-            /*
-             * What we want the data to be. Seeded from @opts at init
-             * (bch2_write_op_init()), but allowed to diverge from it: the data
-             * update path forces an encrypted extent to stay encrypted even if the
-             * file's options no longer ask for encryption, so this is the resolved
-             * intent for *this* write, not the filesystem's policy.
-             *
-             * Read these, not @opts, when deciding what to produce.
-             */
+            // What we want the data to be. Seeded from @opts at init
+            // (bch2_write_op_init()), but allowed to diverge from it: the data
+            // update path forces an encrypted extent to stay encrypted even if the
+            // file's options no longer ask for encryption, so this is the resolved
+            // intent for *this* write, not the filesystem's policy.
+            //
+            // Read these, not @opts, when deciding what to produce.
             #[bits(8)] compression_opt: CompressionOptValue,
             #[bits(4)] csum_type: CsumType,
 
-            /*
-             * Replicas this write will place - not @res.nr_replicas, which is what
-             * we reserved space at. An overwrite reserves the delta, and
-             * bch2_sum_sector_overwrites() credits back only the old key's
-             * uncompressed replicas: a compressed replica holds fewer sectors than
-             * it covers. Overwriting a 2 replica extent that has one replica
-             * compressed thus reserves for 1 and writes 2.
-             */
+            // Replicas this write will place - not @res.nr_replicas, which is what
+            // we reserved space at. An overwrite reserves the delta, and
+            // bch2_sum_sector_overwrites() credits back only the old key's
+            // uncompressed replicas: a compressed replica holds fewer sectors than
+            // it covers. Overwriting a 2 replica extent that has one replica
+            // compressed thus reserves for 1 and writes 2.
             nr_replicas:     u4,
             #[bits(3)] watermark: Watermark,
             incompressible:  bool,
-            /* Force the inode update to avoid a read followed by a lock upgrade. */
+            // Force the inode update to avoid a read followed by a lock upgrade.
             inode_update:    bool,
             __pad:           u11,
         },
@@ -827,21 +848,18 @@ nest! {
         pub devs_have: DevsList,
         pub target: crate::alloc::disk_groups_format::TargetEncoded,
         pub nonce: u16,
-        /* what its IO is submitted with: its caller's */
         pub ioprio: u16,
         pub req_flags: u32,
 
-        /*
-         * The fs/file's configured options - policy, not intent. @csum_type and
-         * @compression_opt above are what we actually resolved to; where the two
-         * disagree, they do so deliberately.
-         *
-         * TODO: this should be the compact reconcile opts, not a full
-         * IoOpts - the write path doesn't need foreground vs background
-         * compression, its caller should be choosing that. Then the read bio
-         * can carry the effective opts per extent too, and
-         * read_extent_rbio_alloc() stops looking up a reflink_v's own.
-         */
+        // The fs/file's configured options - policy, not intent. @csum_type and
+        // @compression_opt above are what we actually resolved to; where the two
+        // disagree, they do so deliberately.
+        //
+        // TODO: this should be the compact reconcile opts, not a full
+        // IoOpts - the write path doesn't need foreground vs background
+        // compression, its caller should be choosing that. Then the read bio
+        // can carry the effective opts per extent too, and
+        // read_extent_rbio_alloc() stops looking up a reflink_v's own.
         #[init(opts)]
         pub opts: IoOpts,
 
@@ -850,17 +868,15 @@ nest! {
         pub pos: Bpos,
         pub version: Bversion,
 
-        /*
-         * For BCH_WRITE_data_encoded: what the data we're holding currently
-         * *is* - as opposed to @csum_type/@compression_opt above, which are
-         * what we want it to become. It tracks the buffer: decrypting in place
-         * zeroes crc.csum_type because the buffer really is unencrypted and
-         * unchecksummed now, and decompressing clears crc.compression_type for
-         * the same reason.
-         *
-         * So the three layers are: @opts is policy, @csum_type is intent, @crc
-         * is fact. Anything that changes the buffer must update @crc with it.
-         */
+        // For BCH_WRITE_data_encoded: what the data we're holding currently
+        // *is* - as opposed to @csum_type/@compression_opt above, which are
+        // what we want it to become. It tracks the buffer: decrypting in place
+        // zeroes crc.csum_type because the buffer really is unencrypted and
+        // unchecksummed now, and decompressing clears crc.compression_type for
+        // the same reason.
+        //
+        // So the three layers are: @opts is policy, @csum_type is intent, @crc
+        // is fact. Anything that changes the buffer must update @crc with it.
         pub crc: ExtentCrcUnpacked,
 
         pub write_point: WritePointSpecifier,
@@ -876,17 +892,12 @@ crate::module_param! {
     perm = 0o644, desc = "";
 }
 
-/// The biggest key a write builds: a crc, and a pointer per open bucket of its
-/// write point. BKEY_EXTENT_U64s_MAX is any extent's, with the pointers the
-/// btree adds to it since.
 #[allow(non_upper_case_globals)]
 pub(crate) const WRITE_EXTENT_U64s_MAX: usize =
     BKEY_U64s + (size_of::<ExtentCrc128>() + BKEY_PTRS_MAX as usize * size_of::<ExtentPtr>()) / size_of::<u64>();
 
-/// A batch of a write's keys, for its index update: room for two inline.
 pub(crate) type WriteKeys = Keylist<{ WRITE_EXTENT_U64s_MAX * 2 }>;
 
-/// A write bio's io ref on its device.
 pub(crate) type DevWriteRef = DevIoRef<DevWriteRefKind>;
 
 impl WriteArgs {
@@ -911,8 +922,43 @@ impl WriteArgs {
     }
 }
 
-/// What a write did: whether it failed, the sectors it wrote, the change to
-/// its inode's i_sectors, and whether its data went inline.
+#[derive(Clone, Copy)]
+pub enum WriteFor<'a> {
+    /// The devices written nocow since the inode's last flush
+    Inode(&'a AtomicDevsMask),
+    Update(&'a DataUpdateIndex),
+    Tools,
+}
+
+impl<'a> WriteFor<'a> {
+    pub(crate) fn update(self) -> Option<&'a DataUpdateIndex> {
+        match self {
+            Self::Update(u) => Some(u),
+            _ => None,
+        }
+    }
+}
+
+pub enum WriteData<'a> {
+    Vecs(BioRange<'a>),
+    Update(&'a mut BioVecs<Pages>, u32),
+}
+
+impl WriteData<'_> {
+    fn range(&self) -> BioRange<'_> {
+        match self {
+            WriteData::Vecs(r)          => *r,
+            WriteData::Update(buf, len) => BioRange::all(buf).take(*len).erase(),
+        }
+    }
+
+    fn free_update_buf(&mut self) {
+        if let WriteData::Update(buf, _) = self {
+            buf.clear();
+        }
+    }
+}
+
 pub struct Written {
     pub ret:             Result<(), BchError>,
     pub sectors:         u32,
@@ -920,8 +966,222 @@ pub struct Written {
     pub inline:          bool,
 }
 
-/// Not inlined: its attempt's key and iterator aren't needed in the frame a
-/// data update's index update runs under.
+pub(crate) struct WriteState<'a> {
+    pub(crate) fs:     &'a Fs,
+    pub(crate) op:     &'a WriteArgs,
+    pub(crate) update: Option<&'a DataUpdateIndex>,
+
+    pub(crate) pos:    Bpos,
+    pub(crate) crc:    ExtentCrcUnpacked,
+    pub(crate) nonce:  u16,
+
+    allocator_stuck:     bool,
+    retried_for_encoded: bool,
+
+    // Sync or no?
+    //
+    // If we're running asynchronously, we may still want to block
+    // synchronously here if we weren't able to submit all of the IO at
+    // once, as that signals backpressure to the caller.
+    pub(crate) in_caller: bool,
+}
+
+pub(crate) struct ExtentBuf {
+    vecs: ExtentVecs,
+    len:  u32,
+}
+
+pub(crate) enum ExtentVecs {
+    Bounce(BioVecs<Pages>),
+    Stripe(MappedBuf<&'static mut [u8]>),
+}
+
+impl ExtentBuf {
+    pub(crate) fn new(vecs: ExtentVecs, len: u32) -> Self {
+        ExtentBuf { vecs, len }
+    }
+
+    pub(crate) fn range(&self) -> BioRange<'_> {
+        match &self.vecs {
+            ExtentVecs::Bounce(v) => BioRange::all(v).erase(),
+            ExtentVecs::Stripe(m) => m.range(),
+        }.take(self.len)
+    }
+}
+
+// A batch that draws on either pool's reserve ends there: its IO is waited on
+// and the buffers freed before another extent is written.
+pub(crate) static WRITE_BUFS: Late<Mempool<ExtentBuf>, ModuleInit> = ::pin_init::zeroed();
+pub(crate) static WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
+
+pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
+    WRITE_BUFS.init(m, || Mempool::with_size(1, kept_size::<ExtentBuf, &'static Mempool<ExtentBuf>>()))?;
+    Ok(WRITE_BVECS.init(m, || BvecMempool::new(1))?)
+}
+
+pub fn pools_exit(q: &Quiesced<'_>) {
+    WRITE_BVECS.exit(q);
+    WRITE_BUFS.exit(q);
+}
+
+#[derive(Default)]
+struct Batch<'f> {
+    buckets: OpenBuckets,
+    wp:      Option<&'f WritePoint>,
+}
+
+pub(crate) struct BatchKeys<'a>(Owner<'a, SpinLockIrq, WriteKeys>);
+
+impl BatchKeys<'_> {
+    pub(crate) fn reserve(&mut self, u64s: usize) -> Result<(), AllocError> {
+        self.0.get().reserve(u64s)
+    }
+
+    pub(crate) fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
+        self.0.get().push_with(room, f)
+    }
+}
+
+pub(crate) struct BatchDone<'k>(ReplicaErrs, PhantomData<&'k WriteKeys>);
+
+#[pin_data]
+pub(crate) struct BatchAcc<'k> {
+    #[pin]
+    errs: <ReplicaErrs as Fold>::Acc,
+    keys: &'k MaybeLocked<SpinLockIrq, WriteKeys>,
+}
+
+impl<'k> BatchAcc<'k> {
+    fn new(keys: &'k MaybeLocked<SpinLockIrq, WriteKeys>) -> impl PinInit<Self> {
+        pin_init!(Self { errs <- ReplicaErrs::acc(), keys })
+    }
+}
+
+fn write_land_ptrs(keys: &mut WriteKeys, l: &Landed) {
+    let mut sector = l.sector;
+    let _ = keys.try_for_each_shrink(|mut k| {
+        let Some(mut p) = k.reborrow().arm::<PtrsMut>() else { return Ok(()) };
+        let sectors = p.crcs(EntrySizes::ours()).next().map_or(u64::from(p.k().size), |c| u64::from(c.compressed_size));
+        if let Some(ptr) = p.ptrs_mut(EntrySizes::ours())
+            .find(|ptr| ptr.dev() == l.dev && ptr.offset() == u64::from(l.extent)) {
+            ptr.set_offset(sector);
+            sector += sectors;
+        }
+        Ok::<(), core::convert::Infallible>(())
+    });
+}
+
+impl<'k> Fold for BatchDone<'k> {
+    type Item = ReplicaDone;
+    type Acc = BatchAcc<'k>;
+
+    fn fold(acc: &BatchAcc<'k>, v: ReplicaDone) {
+        match v {
+            ReplicaDone::Written => {}
+            ReplicaDone::Failed(dev, status) => ReplicaErrs::fold(&acc.errs, Some((dev, status))),
+            ReplicaDone::Landed(l) => write_land_ptrs(&mut acc.keys.lock(), &l),
+        }
+    }
+
+    fn result(acc: &BatchAcc<'k>) -> Self {
+        BatchDone(ReplicaErrs::result(&acc.errs), PhantomData)
+    }
+}
+
+enum BatchEnd {
+    /// What the allocator was blocked on, if it said
+    More(Option<(Blocked, u32)>),
+    Last(Result<(), BchError>),
+}
+
+fn log_write_error_start(out: &mut Printbuf, st: &WriteState<'_>, offset: u64) {
+    let WriteState { fs, op, update, .. } = *st;
+    prt!(out, "error writing data at ");
+
+    let pos = op.pos.with_offset(offset);
+
+    let trans = btree_trans!(fs);
+    let _ = trans.lockrestart_do(|t| crate::init::error::inum_offset_err_msg(t, out, op.subvol, pos));
+    out.newline();
+
+    write_op_to_text(out, fs, op, update);
+}
+
+pub(crate) fn write_op_error(st: &WriteState<'_>, offset: u64, msg: fmt::Arguments<'_>) {
+    let mut m = ratelimit!(st.fs.log()).msg();
+
+    log_write_error_start(&mut m, st, offset);
+    prt!(&mut *m, "{msg}");
+}
+
+#[cold]
+#[inline(never)]
+fn replicas_failed(st: &WriteState<'_>, buckets: &OpenBuckets, keys: &mut WriteKeys, errs: &ReplicaErrs)
+    -> Result<(), BchError>
+{
+    let fs = st.fs;
+
+    // If a bucket wasn't written, we can't erasure code it:
+    fs.open_buckets_write_errors(buckets, errs.errs());
+
+    if keys.is_empty() {
+        return Ok(());
+    }
+
+    let ret = keys.try_for_each_shrink(|mut k| {
+        if let Some(mut p) = k.reborrow().arm::<PtrsMut>() {
+            p.drop_ptrs_noerror(fs, |p| errs.contains(p.p.ptr.dev()));
+
+            if k.as_sc().durability_safe(fs).nr_ptrs == 0 {
+                return Err(fs.err(Errcode::data_write_io));
+            }
+        }
+        Ok(())
+    });
+
+    let mut msg = fs.log().msg();
+
+    // Writing degraded because a device was removed is not news:
+    // the removal was reported when it happened, and reconcile
+    // restores the replicas. Decided before bch2_ratelimit(),
+    // which spends this call site's burst budget - the noise must
+    // not crowd out a real error arriving in the same window.
+    if ret.is_ok() && errs.all_dev_removed() {
+        msg.set_suppressed(true);
+    } else {
+        // Separate ratelimit_states for hard and soft errors
+        static RATELIMIT: [Ratelimit; 2] = [const { Ratelimit::new() }; 2];
+        msg.ratelimit(&RATELIMIT[ret.is_err() as usize]);
+    }
+
+    let k = keys.front().expect("an index update with no keys");
+    log_write_error_start(&mut msg, st, k.k().start_offset());
+    errs.to_text(&mut msg, fs);
+
+    match &ret {
+        Ok(()) => {
+            prt!(&mut *msg, "wrote degraded to ");
+            let d = BkeySC::from(k).arm::<Ptrs>().map(|k| k.devs(fs)).unwrap_or_default();
+            fs.devs_list_to_text(&mut msg, &d);
+            msg.newline();
+        }
+        Err(e) => prt!(&mut *msg, "error {e}\n"),
+    }
+
+    ret
+}
+
+#[cold]
+#[inline(never)]
+fn data_write_trace(out: &mut Printbuf, st: &WriteState<'_>) {
+    write_op_to_text(out, st.fs, st.op, st.update)
+}
+
+fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
+    keys.iter().map(|k| u64::from(k.k().size)).sum()
+}
+
+// out of line: its key and iterator aren't in a data update's index update frame
 #[inline(never)]
 fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, i_sectors_delta: &mut i64,
                        mut flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
@@ -941,11 +1201,9 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
             let is_last = usize::from(k.k().u64s) == keys.u64s();
             let flush = flush.as_deref_mut().filter(|_| is_last);
 
-            /*
-             * If we did a degraded write, bch2_bkey_set_needs_reconcile() will add
-             * pointers to MEMBER_INVALID so the extent is accounted as
-             * degraded
-             */
+            // If we did a degraded write, bch2_bkey_set_needs_reconcile() will add
+            // pointers to MEMBER_INVALID so the extent is accounted as
+            // degraded
             let room = (usize::from(k.k().u64s) + 1 + REPLICAS_MAX as usize) * size_of::<u64>();
             let mut sk = t.bkey_reassemble_room(BkeySC::from(k), room)?;
 
@@ -969,7 +1227,6 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
         if bkey_ge(next, k.k().p) {
             keys.pop_front();
         } else {
-            // an inline data key's cut shrinks it
             keys.shrink_front(|k| crate::data::extents::cut_front_s(fs, next, k));
         }
 
@@ -979,278 +1236,13 @@ fn write_index_default(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &m
     }
 }
 
-pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &WriteArgs) -> &'f Queue {
-    if op.bits.watermark() == Watermark::copygc {
-        &fs.copygc.wq
-    } else {
-        &fs.btree_update_wq
-    }
-}
-
-impl WritePoint {
-    pub(crate) fn index_updates(&self) -> Pin<&SingleThreadQueue> {
-        self.index_updates.as_pin()
-    }
-}
-
-/// An extent's data, which its replicas are clones of.
-pub(crate) enum ExtentData<'a> {
-    /// A range of the op's, written in place
-    InPlace(BioRange<'a>),
-    Own(ExtentBuf),
-}
-
-/// An extent's data of its own: the first @len bytes of its bvecs. Kept by its
-/// batch's Gather, which its replicas borrow it for.
-pub(crate) struct ExtentBuf {
-    vecs: ExtentVecs,
-    len:  u32,
-}
-
-pub(crate) enum ExtentVecs {
-    /// Pages of its own, the extent's data bounced into them: to compress,
-    /// checksum or encrypt
-    Bounce(BioVecs<Pages>),
-    /// The write point's EC stripe buffer, mapped
-    Stripe(MappedBuf<&'static mut [u8]>),
-}
-
-impl ExtentBuf {
-    pub(crate) fn new(vecs: ExtentVecs, len: u32) -> Self {
-        ExtentBuf { vecs, len }
+fn index_keys(st: &WriteState<'_>, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, written: &mut Written,
+              flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
+    if keys.is_empty() {
+        return Ok(());
     }
 
-    pub(crate) fn range(&self) -> BioRange<'_> {
-        match &self.vecs {
-            ExtentVecs::Bounce(v) => BioRange::all(v).erase(),
-            ExtentVecs::Stripe(m) => m.range(),
-        }.take(self.len)
-    }
-
-    pub(crate) fn shrink(&mut self, len: u32) {
-        assert!(len <= self.len, "shrinking an extent's buffer of {} bytes to {len}", self.len);
-        self.len = len;
-    }
-}
-
-/// The allocations a batch's Gather keeps its extents' buffers in, and their
-/// bvecs past the inline few: each pool's reserve is drawn on only by the
-/// batch that, having drawn it, ends there - its IO waited on, the buffers
-/// freed - before another extent is written.
-static WRITE_BUFS: Late<Mempool<ExtentBuf>, ModuleInit> = ::pin_init::zeroed();
-pub(crate) static WRITE_BVECS: Late<BvecMempool, ModuleInit> = ::pin_init::zeroed();
-
-pub fn pools_init(m: &ThisModule) -> Result<(), BchError> {
-    WRITE_BUFS.init(m, || Mempool::with_size(1, kept_size::<ExtentBuf, &'static Mempool<ExtentBuf>>()))?;
-    Ok(WRITE_BVECS.init(m, || BvecMempool::new(1))?)
-}
-
-pub fn pools_exit(q: &Quiesced<'_>) {
-    WRITE_BVECS.exit(q);
-    WRITE_BUFS.exit(q);
-}
-
-fn keylist_sectors<const N: usize>(keys: &Keylist<N>) -> u64 {
-    keys.iter().map(|k| u64::from(k.k().size)).sum()
-}
-
-/* Writes */
-
-fn log_write_error_start(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>, offset: u64) {
-    prt!(out, "error writing data at ");
-
-    let pos = op.pos.with_offset(offset);
-
-    let trans = btree_trans!(fs);
-    let _ = trans.lockrestart_do(|t| crate::init::error::inum_offset_err_msg(t, out, op.subvol, pos));
-    out.newline();
-
-    write_op_to_text(out, fs, op, update);
-}
-
-pub(crate) fn write_op_error(fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>, offset: u64,
-                             msg: fmt::Arguments<'_>) {
-    let mut m = ratelimit!(fs.log()).msg();
-
-    log_write_error_start(&mut m, fs, op, update, offset);
-    prt!(&mut *m, "{msg}");
-}
-
-fn __write_done(fs: &Fs, res: &DiskReservation<WriteRef>, start_time: Instant<Local>, written: &mut Written) {
-    if written.ret.is_ok() {
-        written.ret = fs.journal.error();
-    }
-
-    fs.time(TimeStat::data_write).update(start_time);
-    res.put();
-}
-
-/// The journal flush its last index update asked for done - in process
-/// context, if it had to wait - and then the op, @res put. One no commit
-/// attached - the commit had nothing to commit, or the update failed first -
-/// is done already.
-#[args_stored_once]
-async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: Instant<Local>,
-                    written: &mut Written, flush: Option<Pin<&mut FlushWait>>) {
-    if let Some(f) = flush {
-        f.completion().resume_on(Resume::queue(index_update_wq(fs, op))).await;
-    }
-    __write_done(fs, res, start_time, written);
-}
-
-#[inline(never)]
-fn write_drop_io_error_ptrs(fs: &Fs, keys: &mut WriteKeys, failed: &IoFailures) -> Result<(), BchError> {
-    keys.try_for_each_shrink(|mut k| {
-        if k.is::<PtrsMut>() {
-            if let Some(mut p) = k.reborrow().arm::<PtrsMut>() {
-                p.drop_ptrs_noerror(fs, |p| failed.dev(p.p.ptr.dev().into()).is_some());
-            }
-
-            if k.as_sc().durability_safe(fs).nr_ptrs == 0 {
-                return Err(fs.err(Errcode::data_write_io));
-            }
-        }
-        Ok(())
-    })
-}
-
-/// The failed devices' pointers dropped from the keys of a write that got IO
-/// errors - an error if a key's left with none - and logged.
-fn write_io_error_keys(fs: &Fs, op: &WriteArgs, keys: &mut WriteKeys, failed: &IoFailures,
-                       update: Option<&DataUpdateIndex>) -> Result<(), BchError>
-{
-    let ret = write_drop_io_error_ptrs(fs, keys, failed);
-
-    let mut msg = fs.log().msg();
-
-    /*
-     * Writing degraded because a device was removed is not news:
-     * the removal was reported when it happened, and reconcile
-     * restores the replicas. Decided before bch2_ratelimit(),
-     * which spends this call site's burst budget - the noise must
-     * not crowd out a real error arriving in the same window.
-     */
-    if ret.is_ok() && failed.all_dev_removed() {
-        msg.set_suppressed(true);
-    } else {
-        /* Separate ratelimit_states for hard and soft errors */
-        static RATELIMIT: [Ratelimit; 2] = [const { Ratelimit::new() }; 2];
-        msg.ratelimit(&RATELIMIT[ret.is_err() as usize]);
-    }
-
-    let k = keys.front().expect("an index update with no keys");
-    log_write_error_start(&mut msg, fs, op, update, k.k().start_offset());
-    failed.to_text(&mut msg, fs);
-
-    match &ret {
-        Ok(()) => {
-            prt!(&mut *msg, "wrote degraded to ");
-            let d = BkeySC::from(k).arm::<Ptrs>().map(|k| k.devs(fs)).unwrap_or_default();
-            fs.devs_list_to_text(&mut msg, &d);
-            msg.newline();
-        }
-        Err(e) => prt!(&mut *msg, "error {e}\n"),
-    }
-
-    ret
-}
-
-/// What a write keeps track of as it goes. pos, crc and nonce start as copies
-/// of its op's: pos is where the next extent starts. For an encoded write, crc
-/// describes the data in the buffer right now, and nonce is the next encrypted
-/// extent's.
-pub(crate) struct WriteState {
-    pub(crate) pos:   Bpos,
-    pub(crate) crc:   ExtentCrcUnpacked,
-    pub(crate) nonce: u16,
-
-    /*
-     * Sync or no?
-     *
-     * If we're running asynchronously, wne may still want to block
-     * synchronously here if we weren't able to submit all of the IO at
-     * once, as that signals backpressure to the caller.
-     */
-    /* in its caller's context, where it may block, till it first waits for IO */
-    pub(crate) in_caller:         bool,
-    /* its last wait on the allocator ran out allocator_stuck_timeout: blocked again, it's reported */
-    stuck:                        bool,
-    /* fresh buckets for an extent that wouldn't decompress: once only */
-    retried_for_encoded:          bool,
-    /* nocow: from here on, its extents' keys are converted from unwritten */
-    pub(crate) convert_unwritten: bool,
-}
-
-/// A batch of a write: its extents' keys, for its index update, the open
-/// buckets they're in, and the write point it last allocated from.
-struct Batch<'f> {
-    keys:    WriteKeys,
-    buckets: OpenBuckets,
-    wp:      Option<&'f WritePoint>,
-    extents: u16,
-}
-
-impl Batch<'_> {
-    fn new() -> Self {
-        Batch { keys: WriteKeys::new(), buckets: OpenBuckets::default(), wp: None, extents: 0 }
-    }
-}
-
-/// A batch's keys, as its writer has them: unlocked till it submits an
-/// append, whose landing its Gather sets in them - locked from then on, where
-/// growing them can't reclaim: the lock's NORECLAIM scope.
-pub(crate) struct BatchKeys<'a, 'k>(Owner<'a, SpinLockIrq, &'k mut WriteKeys>);
-
-impl BatchKeys<'_, '_> {
-    pub(crate) fn reserve(&mut self, u64s: usize) -> Result<(), AllocError> {
-        self.0.get().reserve(u64s)
-    }
-
-    pub(crate) fn push_with<R>(&mut self, room: usize, f: impl FnOnce(&mut DstRoomIn<BkeyI, &mut [u64]>) -> R) -> R {
-        self.0.get().push_with(room, f)
-    }
-}
-
-/// What a batch's replicas came to: the devices that failed - and as each
-/// append lands, where, set in the batch's keys.
-pub(crate) struct BatchDone<'k>(ReplicaErrs, PhantomData<&'k mut WriteKeys>);
-
-#[pin_data]
-pub(crate) struct BatchAcc<'k> {
-    #[pin]
-    errs: <ReplicaErrs as Fold>::Acc,
-    #[pin]
-    keys: MaybeLocked<SpinLockIrq, &'k mut WriteKeys>,
-}
-
-impl<'k> BatchAcc<'k> {
-    fn new(keys: &'k mut WriteKeys) -> impl PinInit<Self> {
-        pin_init!(Self { errs <- ReplicaErrs::acc(), keys <- MaybeLocked::new(new_lock!(keys)) })
-    }
-}
-
-impl<'k> Fold for BatchDone<'k> {
-    type Item = ReplicaDone;
-    type Acc = BatchAcc<'k>;
-
-    fn fold(acc: &BatchAcc<'k>, v: ReplicaDone) {
-        match v {
-            ReplicaDone::Written => {}
-            ReplicaDone::Failed(dev, status) => ReplicaErrs::fold(&acc.errs, Some((dev, status))),
-            ReplicaDone::Landed(l) => write_land_ptrs(&mut acc.keys.lock(), &l),
-        }
-    }
-
-    fn result(acc: &BatchAcc<'k>) -> Self {
-        BatchDone(ReplicaErrs::result(&acc.errs), PhantomData)
-    }
-}
-
-/// @keys indexed, to point to their new data - with @flush, asking for the
-/// write's journal flush: the sectors that took added to @written.
-fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteKeys, written: &mut Written,
-              update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError> {
-    let fs: &Fs = &res.c;
+    let WriteState { fs, op, update, .. } = *st;
     let sectors_start = keylist_sectors(keys);
 
     let ret = match update {
@@ -1269,97 +1261,44 @@ fn index_keys(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &mut WriteK
         if !e.matches(Errno::EROFS) &&
            !subvolume::revoked_io(fs, SubvolInum { subvol: op.subvol, inum: op.pos.inode }, e) {
             let insert = keys.front().expect("keys left by an index update's error");
-            write_op_error(fs, op, update, insert.k().start_offset(), format_args!("btree update error: {e}"));
+            write_op_error(st, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }
     }
     ret
 }
 
-/// A batch's keys indexed - with @flush, the write's last batch, asking for
-/// its journal flush - its replicas' failures, @errs, dropped from them; and
-/// its open buckets put.
-fn index_batch(op: &WriteArgs, res: &DiskReservation<WriteRef>, batch: &mut Batch<'_>, errs: &ReplicaErrs,
-               written: &mut Written, update: Option<&DataUpdateIndex>, flush: Option<&mut Option<Flush<'_>>>)
-    -> Result<(), BchError>
+fn index_batch(st: &WriteState<'_>, res: &DiskReservation<WriteRef>,
+               keys: Pin<&mut MaybeLocked<SpinLockIrq, WriteKeys>>, batch: &mut Batch<'_>, errs: &ReplicaErrs,
+               written: &mut Written, flush: Option<&mut Option<Flush<'_>>>) -> Result<(), BchError>
 {
-    let fs: &Fs = &res.c;
-
-    /*
-     * the btree code sets PF_MEMALLOC_NOIO when it has btree locks held,
-     * but will drop locks and do GFP_KERNEL allocations
-     *
-     * But here, our btree updates really are required for memory reclaim:
-     */
+    // the btree code sets PF_MEMALLOC_NOIO when it has btree locks held,
+    // but will drop locks and do GFP_KERNEL allocations
+    //
+    // But here, our btree updates really are required for memory reclaim:
     let _noio = MemallocFlags::noio();
 
-    let ret = (|| {
-        if unlikely(!errs.is_empty()) {
-            replicas_failed(fs, op, batch, errs, update)?;
-        }
-        match batch.keys.is_empty() {
-            true  => Ok(()),
-            false => index_keys(op, res, &mut batch.keys, written, update, flush),
-        }
-    })();
+    let keys = MaybeLocked::get_mut(keys);
+    let ret = match unlikely(!errs.is_empty()) {
+        true  => replicas_failed(st, &batch.buckets, keys, errs),
+        false => Ok(()),
+    }.and_then(|()| index_keys(st, res, keys, written, flush));
 
-    batch.buckets.drain(..).for_each(|i| i.put(fs));
+    batch.buckets.drain(..).for_each(|i| i.put(st.fs));
     ret
 }
 
-/// A batch's replicas that failed: its buckets on their devices left out of
-/// erasure coding, and its keys' pointers to them dropped.
-#[cold]
-#[inline(never)]
-fn replicas_failed(fs: &Fs, op: &WriteArgs, batch: &mut Batch<'_>, errs: &ReplicaErrs, update: Option<&DataUpdateIndex>)
-    -> Result<(), BchError>
-{
-    let failed = errs.failures(fs);
-
-    /* If some a bucket wasn't written, we can't erasure code it: */
-    fs.open_buckets_write_errors(&batch.buckets, &failed);
-
-    match batch.keys.is_empty() {
-        true  => Ok(()),
-        false => write_io_error_keys(fs, op, &mut batch.keys, &failed, update),
+fn extent_failed(st: &WriteState<'_>, e: BchError) -> BatchEnd {
+    // Extra info on errors from the allocator:
+    if st.update.is_none() {
+        write_op_error(st, st.pos.offset, format_args!("write next_extent(): {e}"));
     }
+    BatchEnd::Last(Err(e))
 }
 
-/// How a batch ended: with more to write, back once the allocator's
-/// unblocked - if it said what it blocked on - or the write's last, its data
-/// all written or failed.
-enum BatchEnd {
-    More(Option<(Blocked, u32)>),
-    Last(Result<(), BchError>),
-}
-
-enum Next<'a> {
-    Extent(Extent<'a>),
-    /// Fresh buckets for an extent that wouldn't decompress: go again
-    Again,
-    /// No more this batch: IO in flight already, the allocator blocked, or
-    /// the write failed
-    End(BatchEnd),
-}
-
-/// The batch's next extent, its sectors allocated - its key on @keys, its open
-/// buckets on @buckets - and its data written out of @data. Out of line and not async:
-/// its transaction and memalloc scope go before its replicas are waited on.
-#[allow(clippy::too_many_arguments)]
-fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut BatchKeys<'_, '_>,
-                       buckets: &mut OpenBuckets, wp: &mut Option<&'f WritePoint>, extents: &mut u16,
-                       data: &mut BioRange<'s>, update: Option<&DataUpdateIndex>) -> Next<'s> {
-    let (in_caller, stuck) = (st.in_caller, st.stuck);
-    let _noio = MemallocFlags::noio();
+fn alloc_extent<'f>(st: &WriteState<'f>, io_in_flight: bool) -> Result<LockedWritePoint<'f>, BatchEnd> {
+    let WriteState { fs, op, in_caller, allocator_stuck, .. } = *st;
     let trans = btree_trans!(fs);
-    let io_in_flight = !buckets.is_empty();
     let mut blocked = None;
-    let failed = |st: &WriteState, e: BchError| {
-        /* Extra info on errors from the allocator: */
-        if update.is_none() {
-            write_op_error(fs, op, None, st.pos.offset, format_args!("write next_extent(): {e}"));
-        }
-        Next::End(BatchEnd::Last(Err(e)))
-    };
 
     let mut flags = op.flags;
     if op.has(w::only_specified_devs) {
@@ -1382,13 +1321,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, keys: &m
                                       wait)?;
         req.ec_max_data_blocks = fs.opts().ec_max_data_blocks.get() as _;
 
-        let ret = t.alloc_sectors(&mut req, op.write_point);
-        // the write point last found, whatever came of allocating from it -
-        // kept if this attempt found none, as an extent before it may be
-        // in flight
-        *wp = req.wp.or(*wp);
-
-        match ret {
+        match t.alloc_sectors(&mut req, op.write_point) {
             Err(e) if e.matches(Errcode::operation_blocked) && in_caller => {
                 t.wait_on_allocator(&mut req, e)?;
                 Err(t.restart(Errcode::transaction_restart_nested))
@@ -1397,7 +1330,7 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, keys: &m
                 if let AllocWait::Async(b) = &req.wait {
                     blocked = *b;
                 }
-                if stuck {
+                if allocator_stuck {
                     fs.allocator_stuck(&req, e);
                 }
                 Err(e)
@@ -1407,124 +1340,118 @@ fn next_extent<'s, 'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, keys: &m
     });
     trans.unlock_long();
 
-    let mut l = match ret {
-        Ok(l) => l,
-        Err(_) if io_in_flight => return Next::End(BatchEnd::More(None)),
-        Err(e) if e.matches(Errcode::operation_blocked) => return Next::End(BatchEnd::More(blocked)),
-        Err(e) => return failed(st, e),
+    ret.map_err(|e| match e {
+        _ if io_in_flight => BatchEnd::More(None),
+        e if e.matches(Errcode::operation_blocked) => BatchEnd::More(blocked),
+        e => extent_failed(st, e),
+    })
+}
+
+fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>, batch: &mut Batch<'f>,
+                               done: &'s Gather<BatchDone<'_>, waiter::Async>, io: &InFlight<'s, BatchDone<'_>>,
+                               data: &mut BioRange<'d>) -> Option<BatchEnd> {
+    let Batch { buckets, wp } = batch;
+    let _noio = MemallocFlags::noio();
+    let mut l = match alloc_extent(st, !buckets.is_empty()) {
+        Ok(l)    => l,
+        Err(end) => return Some(end),
     };
 
     l.open_buckets_get(buckets);
-    *extents += 1;
-    l.set_extent(*extents);
-    let ret = write_extent(fs, op, st, keys, data, update, &mut l);
+    l.set_extent(buckets.len() as u16);
+    let dests = l.dests();
+    let ret = write_extent(st, keys, data, &mut l, done);
 
-    /*
-     * The extent wouldn't decompress, so it has to go out as it came
-     * in - and it can't be split, so it needs a write point with room
-     * for the whole compressed extent. Retire the buckets that came up
-     * short and allocate fresh, the way __bch2_btree_node_alloc() does
-     * for a btree node.
-     *
-     * Once only: nothing constrains encoded_extent_max against bucket
-     * size, so fresh buckets aren't guaranteed to be big enough either
-     * and retrying on that would never end. Giving up means the write
-     * fails, which is what happened before any of this.
-     */
+    // The extent wouldn't decompress, so it has to go out as it came
+    // in - and it can't be split, so it needs a write point with room
+    // for the whole compressed extent. Retire the buckets that came up
+    // short and allocate fresh, the way __bch2_btree_node_alloc() does
+    // for a btree node.
+    //
+    // Once only: nothing constrains encoded_extent_max against bucket
+    // size, so fresh buckets aren't guaranteed to be big enough either
+    // and retrying on that would never end. Giving up means the write
+    // fails, which is what happened before any of this.
     if unlikely(ret.as_ref().is_err_and(|e| e.matches(Errcode::data_write_need_fresh_buckets))) &&
        !st.retried_for_encoded {
         st.retried_for_encoded = true;
         l.retire_short(st.crc.compressed_size);
-        return Next::Again;
+        return None;
     }
 
     *wp = Some(l.done());
-    match ret {
-        Ok(e)  => Next::Extent(e),
-        Err(e) => failed(st, e),
+    let Extent { range, end, reserved } = match ret {
+        Ok(e)  => e,
+        Err(e) => return Some(extent_failed(st, e)),
+    };
+
+    if dests.iter().any(|r| matches!(r.dest, Dest::Append { .. })) {
+        keys.0.set_locked();
+    }
+    io.submit_replicas::<DevWriteRefKind>(range, &dests, Refs::Get);
+
+    match end {
+        Some(ret)        => Some(BatchEnd::Last(ret)),
+        None if reserved => Some(BatchEnd::More(None)),
+        None             => None,
     }
 }
 
-/// @batch's extents - as many as its open buckets and keylist take -
-/// allocated and written out from @data, advanced past them as @st is, and
-/// their IO waited on, its failures returned.
-#[args_stored_once]
-async fn write_batch<'f>(fs: &'f Fs, op: &WriteArgs, st: &mut WriteState, batch: &mut Batch<'f>,
-                         data: &mut BioRange<'_>, update: Option<&DataUpdateIndex>) -> (BatchEnd, ReplicaErrs)
+// out of line: its extents aren't in write_batch()'s poll frame
+#[inline(never)]
+fn submit_extents<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &MaybeLocked<SpinLockIrq, WriteKeys>,
+                                  batch: &mut Batch<'f>, done: &'s Gather<BatchDone<'_>, waiter::Async>,
+                                  io: &InFlight<'s, BatchDone<'_>>, data: &mut BioRange<'d>) -> BatchEnd
 {
-    let Batch { keys, buckets, wp, extents } = batch;
-    stack_pin_init!(let done = Gather::<BatchDone<'_>, _>::new_with(BatchAcc::new(keys)));
-    let io = InFlight::folding(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
-    let mut keys = BatchKeys(unsafe { done.acc().keys.owner() });
-
-    let end = loop {
-        /* +1 for possible cache device: */
-        if usize::from(op.bits.nr_replicas()) + 1 > buckets.remaining_capacity() ||
+    let mut keys = BatchKeys(unsafe { keys.owner() });
+    loop {
+        // +1 for possible cache device:
+        if usize::from(st.op.bits.nr_replicas()) + 1 > batch.buckets.remaining_capacity() ||
            keys.reserve(WRITE_EXTENT_U64s_MAX).is_err() {
             break BatchEnd::More(None);
         }
 
-        let next = next_extent(fs, op, st, &mut keys, buckets, wp, extents, data, update);
-        let Extent { data: written, dests, end, reserved } = match next {
-            Next::Extent(e) => e,
-            Next::Again => continue,
-            Next::End(end) => break end,
-        };
-
-        let (range, reserved) = match written {
-            ExtentData::InPlace(r) => (r, reserved),
-            ExtentData::Own(b)     => {
-                let _noio = MemallocFlags::noio();
-                let b = done.keep(b, &*WRITE_BUFS).expect("an extent's buffer: its pool waits for one");
-                (b.range(), reserved || WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn())
-            }
-        };
-        if dests.iter().any(|r| matches!(r.dest, Dest::Append { .. })) {
-            keys.0.set_locked();
+        if let Some(end) = next_extent(st, &mut keys, batch, done, io, data) {
+            break end;
         }
-        io.submit_replicas::<DevWriteRefKind>(range, &dests, Refs::Get);
-
-        if let Some(ret) = end {
-            break BatchEnd::Last(ret);
-        }
-        /* a reserve's memory is the next extent's only once this one's done */
-        if reserved {
-            break BatchEnd::More(None);
-        }
-    };
-
-    drop(keys);
-
-    /* failed before finding a write point: nothing submitted, nothing to wait for */
-    let Some(wp) = *wp else { return (end, ReplicaErrs::default()) };
-    st.in_caller = false;
-    (end, io.wait(Resume::single_thread_queue(wp.index_updates())).await.0)
+    }
 }
 
-fn write_land_ptrs(keys: &mut WriteKeys, l: &Landed) {
-    let mut sector = l.sector;
-    let _ = keys.try_for_each_shrink(|mut k| {
-        let Some(mut p) = k.reborrow().arm::<PtrsMut>() else { return Ok(()) };
-        let sectors = p.crcs(EntrySizes::ours()).next().map_or(u64::from(p.k().size), |c| u64::from(c.compressed_size));
-        if let Some(ptr) = p.ptrs_mut(EntrySizes::ours())
-            .find(|ptr| ptr.dev() == l.dev && ptr.offset() == u64::from(l.extent)) {
-            ptr.set_offset(sector);
-            sector += sectors;
-        }
-        Ok::<(), core::convert::Infallible>(())
-    });
-}
-
-/// @data_len of @data written into a key, inline, on @keys, at @st's position
-/// and advancing it: its caller's to index.
-fn write_data_inline(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut WriteKeys, data: BioRange<'_>,
-                     data_len: u32) -> Result<(), BchError>
+#[args_stored_once]
+async fn write_batch<'f>(st: &mut WriteState<'f>, keys: &MaybeLocked<SpinLockIrq, WriteKeys>, batch: &mut Batch<'f>,
+                         data: &mut BioRange<'_>) -> (BatchEnd, ReplicaErrs)
 {
+    let WriteState { fs, op, .. } = *st;
+    stack_pin_init!(let done = Gather::<BatchDone<'_>, _>::new_with(BatchAcc::new(keys)));
+    let io = InFlight::folding(fs, &done, DataType::user, c::req_op_REQ_OP_WRITE | op.req_flags, op.ioprio);
+    let end = submit_extents(st, keys, batch, &done, &io, data);
+
+    // no write point: nothing was submitted
+    let Some(wp) = batch.wp else { return (end, ReplicaErrs::default()) };
+    st.in_caller = false;
+    (end, io.wait(Resume::single_thread_queue(wp.index_updates.as_pin())).await.0)
+}
+
+#[inline(never)]
+fn write_inline(st: &mut WriteState<'_>, res: &DiskReservation<WriteRef>, written: &mut Written,
+                data: &mut WriteData<'_>, data_len: u32, flush: &mut Option<Flush<'_>>)
+{
+    let mut keys = WriteKeys::new();
+    let ret = inline_data_key(st, &mut keys, data.range(), data_len);
+    data.free_update_buf();
+
+    if let Err(e) = ret.and_then(|()| index_keys(st, res, &mut keys, written, Some(flush))) {
+        written.ret = Err(e);
+    }
+}
+
+fn inline_data_key(st: &mut WriteState<'_>, keys: &mut WriteKeys, data: BioRange<'_>, data_len: u32)
+    -> Result<(), BchError>
+{
+    let WriteState { fs, op, .. } = *st;
     fs.check_set_feature(SbFeature::inline_data);
 
-    // with a checksum of its own, if the filesystem may have them
-    let ty = if fs.request_incompat_feature(
-        MetadataVersion::inline_data_csum).is_ok() {
+    let ty = if fs.request_incompat_feature(MetadataVersion::inline_data_csum).is_ok() {
         BkeyType::inline_data_v2
     } else {
         BkeyType::inline_data
@@ -1535,7 +1462,6 @@ fn write_data_inline(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut Wr
     let k = Bkey { type_: ty.0 as u8, p: p.into(), size: sectors, bversion: op.version, ..Bkey::new() };
 
     let len = data_len as usize;
-    // the data starts past the type's head, its shortest value
     let val_u64s = (k.key_type().min_val_size() + len).div_ceil(8);
     let room = crate::btree::bkey::BKEY_U64S + val_u64s;
     keys.reserve(room)?;
@@ -1554,105 +1480,45 @@ fn write_data_inline(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut Wr
     Ok(())
 }
 
-#[cold]
-#[inline(never)]
-fn data_write_trace(out: &mut Printbuf, fs: &Fs, op: &WriteArgs, update: Option<&DataUpdateIndex>) {
-    write_op_to_text(out, fs, op, update)
-}
-
-/// Whose a write is: what it tells, besides its op.
-#[derive(Clone, Copy)]
-pub enum WriteFor<'a> {
-    /// A file's, with its bitmask of devices that have had nocow writes
-    /// issued to them since last flush
-    Inode(&'a AtomicDevsMask),
-    /// A data update's, which its index update rewrites the extent of
-    Update(&'a DataUpdateIndex),
-    /// The tools': no fsync to tell
-    Tools,
-}
-
-impl<'a> WriteFor<'a> {
-    pub(crate) fn update(self) -> Option<&'a DataUpdateIndex> {
-        match self {
-            Self::Update(u) => Some(u),
-            _ => None,
-        }
-    }
-}
-
-/// A write's data: its caller's bvecs, from their position, or a data
-/// update's buffer, its first bytes - as many as given - written, and the
-/// buffer freed once they are, before the index update.
-pub enum WriteData<'a> {
-    Vecs(BioRange<'a>),
-    Update(&'a mut BioVecs<Pages>, u32),
-}
-
-impl WriteData<'_> {
-    fn range(&self) -> BioRange<'_> {
-        match self {
-            WriteData::Vecs(r)          => *r,
-            WriteData::Update(buf, len) => BioRange::all(buf).take(*len).erase(),
-        }
-    }
-}
-
-/**
- * write() - handle a write to a cache device or flash only volume
- *
- * This is the starting point for any data to end up in a cache device; it could
- * be from a normal write, or a writeback write, or a write to a flash only
- * volume - it's also used by the moving garbage collector to compact data in
- * mostly empty buckets.
- *
- * It first writes the data to the cache, creating a list of keys to be inserted
- * (if the data won't fit in a single open bucket, there will be multiple keys);
- * after the data is written it calls bch_journal, and after the keys have been
- * added to the next journal write they're inserted into the btree.
- */
-/// @data written cow from @st, a batch at a time - inline, @inline its length:
-/// a batch of no IO - each indexed once its IO's done but the last, returned
-/// for the caller to index once it's done with the data's buffer; None if the
-/// write failed before it. Its own future: a batch lives across its awaits.
-#[allow(clippy::too_many_arguments)]
 #[args_stored_once]
-async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
-                       written: &mut Written, mut data: BioRange<'_>, inline: Option<u32>,
-                       update: Option<&DataUpdateIndex>, at: Resume<'_>)
-    -> Option<(Batch<'f>, ReplicaErrs, Result<(), BchError>)>
+async fn cow_write(st: &mut WriteState<'_>, res: &mut DiskReservation<WriteRef>, written: &mut Written,
+                   data: &mut WriteData<'_>, flush: &mut Option<Flush<'_>>, at: Resume<'_>)
 {
+    let mut range = data.range();
     loop {
         // scoped, so the batch isn't held in the future across the wait
         let blocked = {
-            let mut batch = Batch::new();
+            stack_pin_init!(let keys = MaybeLocked::new(new_lock!(WriteKeys::new())));
+            let mut batch = Batch::default();
+            let (end, errs) = write_batch(st, &keys, &mut batch, &mut range).await;
 
-            let (end, errs) = match inline {
-                Some(len) => {
-                    let ret = write_data_inline(fs, op, st, &mut batch.keys, data, len);
-                    (BatchEnd::Last(ret), ReplicaErrs::default())
+            match end {
+                BatchEnd::More(blocked) => {
+                    if let Err(e) = index_batch(st, res, keys, &mut batch, &errs, written, None) {
+                        written.ret = Err(e);
+                        return;
+                    }
+                    blocked
                 }
-                None => write_batch(fs, op, st, &mut batch, &mut data, update).await,
-            };
-
-            let blocked = match end {
-                BatchEnd::Last(ret) => return Some((batch, errs, ret)),
-                BatchEnd::More(blocked) => blocked,
-            };
-
-            if let Err(e) = index_batch(op, res, &mut batch, &errs, written, update, None) {
-                written.ret = Err(e);
-                return None;
+                BatchEnd::Last(ret) => {
+                    if ret.is_err() {
+                        written.ret = ret;
+                    }
+                    data.free_update_buf();
+                    if let Err(e) = index_batch(st, res, keys, &mut batch, &errs, written, Some(flush)) {
+                        written.ret = Err(e);
+                    }
+                    return;
+                }
             }
-            blocked
         };
 
-        st.stuck = match blocked {
-            Some((on, seen)) => match on.wait_async(fs, seen, at).await {
+        st.allocator_stuck = match blocked {
+            Some((on, seen)) => match on.wait_async(st.fs, seen, at).await {
                 Ok(stuck) => stuck,
                 Err(e) => {
                     written.ret = Err(e);
-                    return None;
+                    return;
                 }
             },
             None => {
@@ -1663,27 +1529,51 @@ async fn cow_write<'f>(fs: &'f Fs, op: &WriteArgs, res: &mut DiskReservation<Wri
     }
 }
 
-/// @data written, and indexed: inline in its key,
-/// if it's small enough - a batch of no IO - or a batch at a time, as many
-/// extents as a batch takes, their IO waited on, then indexed. What one
-/// couldn't write - its write point full, its open buckets used up, the
-/// allocator blocked - the next does, back @at; the last - its data all
-/// written, or the write failed - is indexed once a data update's buffer is
-/// freed. It's allocated @at, its caller's context, where a blocked
-/// allocation waits - backpressure; each batch's IO and index update complete
-/// on its write point's index updates, where its buckets are put, so no
-/// allocation waits on the completions queued behind it. Done where it
-/// finished - on its write point's index updates, for one that wrote data,
-/// already in process context - so its caller's completion runs there, as
-/// C's end_io did. @res is the reservation it's written with, put when it's
-/// done.
+pub(crate) fn index_update_wq<'f>(fs: &'f Fs, op: &WriteArgs) -> &'f Queue {
+    if op.bits.watermark() == Watermark::copygc {
+        &fs.copygc.wq
+    } else {
+        &fs.btree_update_wq
+    }
+}
+
+#[args_stored_once]
+async fn write_done(fs: &Fs, op: &WriteArgs, res: &mut DiskReservation<WriteRef>, start_time: Instant<Local>,
+                    written: &mut Written, flush: Option<Pin<&mut FlushWait>>) {
+    if let Some(f) = flush {
+        f.completion().resume_on(Resume::queue(index_update_wq(fs, op))).await;
+    }
+
+    if written.ret.is_ok() {
+        written.ret = fs.journal.error();
+    }
+    fs.time(TimeStat::data_write).update(start_time);
+    res.put();
+}
+
+/// Handle a write to a cache device or flash only volume.
+///
+/// This is the starting point for any data to end up in a cache device; it could
+/// be from a normal write, or a writeback write, or a write to a flash only
+/// volume - it's also used by the moving garbage collector to compact data in
+/// mostly empty buckets.
+///
+/// It first writes the data to the cache, creating a list of keys to be inserted
+/// (if the data won't fit in a single open bucket, there will be multiple keys);
+/// after the data is written it calls bch_journal, and after the keys have been
+/// added to the next journal write they're inserted into the btree.
 #[args_stored_once]
 pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data: WriteData<'_>, of: WriteFor<'_>,
                    at: Resume<'_>) -> Written {
-    // not borrowed from @res, which is lent out beside it
+    // not borrowed from @res: @res is lent out alongside it
     let write_ref = res.c.clone();
     let fs: &Fs = &write_ref;
     let update = of.update();
+    let mut st = WriteState {
+        fs, op, update,
+        pos: op.pos, crc: op.crc, nonce: op.nonce,
+        in_caller: true, allocator_stuck: false, retried_for_encoded: false,
+    };
 
     assert!(update.is_some() == op.has(w::update), "a write's update and its w::update flag disagree");
     assert!(update.is_some() == matches!(data, WriteData::Update(..)), "a write's update and its data disagree");
@@ -1692,9 +1582,9 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
     let sectors = u64::from(len >> 9);
 
     if update.is_none() {
-        fs.event_add_trace(events::data_write, sectors, |out| data_write_trace(out, fs, op, update));
+        fs.event_add_trace(events::data_write, sectors, |out| data_write_trace(out, &st));
     } else {
-        fs.event_add_trace(events::data_update_write, sectors, |out| data_write_trace(out, fs, op, update));
+        fs.event_add_trace(events::data_update_write, sectors, |out| data_write_trace(out, &st));
     }
 
     assert!(op.bits.nr_replicas() != 0, "a write of no replicas");
@@ -1703,14 +1593,13 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
 
     let start_time = Instant::now();
 
-    // a write that never starts puts its reservation
     let fail = |res: &DiskReservation<WriteRef>, e: Errcode| {
         res.put();
         Written { ret: Err(fs.err(e)), sectors: 0, i_sectors_delta: 0, inline: false }
     };
 
     if unlikely(len & (fs.opts().block_size.get() as u32 - 1) != 0) {
-        write_op_error(fs, op, update, op.pos.offset, format_args!("misaligned write"));
+        write_op_error(&st, op.pos.offset, format_args!("misaligned write"));
         crate::warn_on!(true);
         return fail(res, Errcode::data_write_misaligned);
     }
@@ -1727,40 +1616,24 @@ pub async fn write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, mut data
         false => None,
     };
 
-    let data_len = u64::from(len).min(op.new_i_size.wrapping_sub(op.pos.offset << 9));
-    let inline = fs.opts().inline_data.get() && data_len <= u64::from((fs.block_bytes() / 2).min(1024));
+    let inline_len = u64::from(len).min(op.new_i_size.wrapping_sub(op.pos.offset << 9));
+    let inline = fs.opts().inline_data.get() && inline_len <= u64::from((fs.block_bytes() / 2).min(1024));
 
-    let mut st = WriteState {
-        pos: op.pos, crc: op.crc, nonce: op.nonce,
-        in_caller: true, stuck: false, retried_for_encoded: false, convert_unwritten: false,
-    };
     let mut written = Written { ret: Ok(()), sectors: 0, i_sectors_delta: 0, inline };
 
-    'write: {
-        if let WriteData::Vecs(range) = &mut data &&
-           !inline && unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) &&
-           nocow_write(op, res, &mut st, &mut written, range, of, Some(&mut flush)).await {
-            break 'write;
+    if inline {
+        write_inline(&mut st, res, &mut written, &mut data, inline_len as u32, &mut flush);
+    } else {
+        let mut in_place = false;
+        if unlikely(op.opts.nocow && fs.opts().nocow_enabled.get()) && let WriteData::Vecs(range) = &mut data {
+            in_place = nocow_write(&mut st, res, &mut written, range, of, Some(&mut flush)).await;
         }
-
-        let inline = inline.then_some(data_len as u32);
-        let Some((mut batch, errs, ret)) = cow_write(fs, op, res, &mut st, &mut written, data.range(), inline,
-                                                     of.update(), at).await
-        else {
-            break 'write;
-        };
-        if ret.is_err() {
-            written.ret = ret;
-        }
-        if let WriteData::Update(buf, _) = &mut data {
-            buf.clear();
-        }
-        if let Err(e) = index_batch(op, res, &mut batch, &errs, &mut written, of.update(), Some(&mut flush)) {
-            written.ret = Err(e);
+        if !in_place {
+            cow_write(&mut st, res, &mut written, &mut data, &mut flush, at).await;
         }
     }
 
-    // if no commit took it, none had anything to flush: there's nothing to wait for
+    // a flush no commit took has nothing to wait for
     drop(flush);
     write_done(fs, op, res, start_time, &mut written, slot.as_mut().as_pin_mut()).await;
     written

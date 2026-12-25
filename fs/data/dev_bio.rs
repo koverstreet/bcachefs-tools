@@ -21,7 +21,7 @@ use crate::data::write::BatchDone;
 use crate::data::write_replicas::{Landed, ReplicaDone};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::time::{Instant, Local};
-use crate::data::ptrs::{dev_to_text, IoFailures};
+use crate::data::ptrs::dev_to_text;
 use crate::errcode::{blk_status_to_bch_err, BchError, Errcode};
 use crate::fs::Fs;
 use crate::btree::bkey::pos;
@@ -128,7 +128,8 @@ impl<B: BioOwns> Gathered<()> for DevBio<B> {
     }
 }
 
-/// The devices a gather of DevBios failed on, and their status: the first N.
+/// The devices a gather of DevBios failed on, each with its first failure's
+/// status: the first N.
 #[derive(Default)]
 pub struct DevErrs<const N: usize>(pub ArrayVec<(u8, c::blk_status_t), N>);
 
@@ -141,12 +142,12 @@ impl<const N: usize> DevErrs<N> {
         self.0.iter().copied()
     }
 
-    pub fn failures(&self, fs: &Fs) -> IoFailures {
-        let mut failed = IoFailures::default();
-        for (dev, status) in self.failed() {
-            failed.set_blk_status(fs, dev.into(), status);
-        }
-        failed
+    pub fn contains(&self, dev: u8) -> bool {
+        self.0.iter().any(|&(d, _)| d == dev)
+    }
+
+    pub fn errs(&self) -> impl Iterator<Item = (u8, BchError)> + '_ {
+        self.failed().map(|(dev, status)| (dev, Self::err(status)))
     }
 
     fn err(status: c::blk_status_t) -> BchError {
@@ -184,7 +185,13 @@ impl<const N: usize> Fold for DevErrs<N> {
 
     fn result(acc: &Self::Acc) -> Self {
         let n = acc.0.load(Relaxed).min(N);
-        DevErrs(acc.1[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)).collect())
+        let mut errs = DevErrs::default();
+        for (dev, status) in acc.1[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)) {
+            if !errs.contains(dev) {
+                errs.0.push((dev, status));
+            }
+        }
+        errs
     }
 }
 

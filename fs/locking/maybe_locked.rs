@@ -10,6 +10,7 @@
 //! that, as nothing checks it.
 
 use core::ops::{Deref, DerefMut};
+use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pin_init::{pin_data, pin_init, PinInit};
 use crate::locking::{ExclusiveGuard, Locked, RawLock};
@@ -30,6 +31,10 @@ impl<L: RawLock, G> MaybeLocked<L, G> {
     /// No other Owner of it is out.
     pub unsafe fn owner(&self) -> Owner<'_, L, G> {
         Owner(self)
+    }
+
+    pub fn get_mut(self: Pin<&mut Self>) -> &mut G {
+        unsafe { self.get_unchecked_mut() }.lock.get_mut()
     }
 
     pub fn lock(&self) -> ExclusiveGuard<'_, L, G> {

@@ -66,7 +66,6 @@ use crate::btree::iter::TransAttempt;
 use crate::btree::trans::TransBox;
 use crate::data::ec::stripe_new::{IoRef, StripeNew};
 use crate::data::extents_format::ExtentPtr;
-use crate::data::ptrs::IoFailures;
 use crate::data::write::WriteFlags;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet, inline_vec::InlineVec};
 use crate::debug::trace::events;
@@ -1441,10 +1440,9 @@ pub fn allocator_foreground_init(fs: &Fs) {
 impl Fs {
     /// The stripes @obs on each device of @failed are blocks of, cancelled
     /// with its error, and its sequential zones FAILED: the writes to it failed.
-    pub fn open_buckets_write_errors(&self, obs: &OpenBuckets, failed: &IoFailures) {
-        for f in failed.devs() {
-            let err = f.err.unwrap_or(Errcode::data_write_io.into());
-            let on_dev = || obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(f.dev));
+    pub fn open_buckets_write_errors(&self, obs: &OpenBuckets, failed: impl Iterator<Item = (u8, BchError)>) {
+        for (dev, err) in failed {
+            let on_dev = || obs.iter().map(|i| i.get(self)).filter(|ob| u32::from(ob.id().dev()) == u32::from(dev));
 
             on_dev().filter_map(|ob| ob.into_ref().stripe()).for_each(|s| s.err.set_first(err));
             on_dev().filter(|ob| ob.flags.get(OpenBucketFlag::SEQ))

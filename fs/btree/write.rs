@@ -35,9 +35,9 @@ use crate::btree::validate::{validate_bset, validate_bset_keys, NodeIo, NodeVali
 use crate::c;
 use crate::util::errno::Errno;
 use crate::data::extents_format::{BKEY_BTREE_PTR_U64s_MAX, BtreePtrV2};
-use crate::data::ptrs::{IoFailures, Ptrs, PtrsMut};
+use crate::data::ptrs::{Ptrs, PtrsMut};
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
-use crate::data::write_replicas::write_replicas;
+use crate::data::write_replicas::{write_replicas, ReplicaErrs};
 use crate::data_structures::list::Walk;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -166,7 +166,7 @@ fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
     }
 }
 
-fn write_update_key(t: &TransAttempt<'_>, key: &NodeKey, failed: &IoFailures, b: &BtreeNode)
+fn write_update_key(t: &TransAttempt<'_>, key: &NodeKey, failed: &ReplicaErrs, b: &BtreeNode)
     -> Result<(), BchError>
 {
     let fs = t.fs();
@@ -186,7 +186,7 @@ fn write_update_key(t: &TransAttempt<'_>, key: &NodeKey, failed: &IoFailures, b:
     n.reborrow().arm::<BtreePtrV2>().expect(V2).v_mut().sectors_written = w.v().sectors_written;
 
     n.reborrow().arm::<PtrsMut>().expect("a btree node pointer, with pointers")
-        .drop_ptrs_noerror(fs, |p| failed.dev(p.p.ptr.dev().into()).is_some());
+        .drop_ptrs_noerror(fs, |p| failed.contains(p.p.ptr.dev()));
 
     if n.as_sc().durability_safe(fs).nr_ptrs == 0 {
         return Err(fs.err(Errcode::btree_node_write_all_failed));
@@ -235,8 +235,6 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     b.flags.set_write_in_flight_inner(false, Release);
     b.flags.wake();
 
-    let failed = errs.failures(fs);
-
     let q: &Queue = &fs.btree.write_complete_wq;
     match shard_cpu {
         Some(cpu) => requeue_on_cpu(q, cpu.into()).await,
@@ -256,18 +254,18 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
      * write_in_flight clears and flushers/cancellers drain.
      */
     if fs.journal.error().is_ok() &&
-        (!first || !failed.is_empty())
+        (!first || !errs.is_empty())
     {
         let ret = trans.lockrestart_do(|t| {
             trans.locking_wait.start_time.set(Instant::MIN);
-            write_update_key(t, &key, &failed, &b)
+            write_update_key(t, &key, &errs, &b)
         });
         if ret.is_err() {
             b.flags.set_noevict(true, Relaxed);
         }
 
-        if ret.is_err_and(|e| !e.matches(Errno::EROFS)) || !failed.is_empty() {
-            report_write_error(fs, &b, &key, ret, &failed);
+        if ret.is_err_and(|e| !e.matches(Errno::EROFS)) || !errs.is_empty() {
+            report_write_error(fs, &b, &key, ret, &errs);
         }
     }
 
@@ -288,7 +286,7 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
 
 /// A write's key update that failed, or replicas it lost, reported - the
 /// filesystem going read-only for the first.
-fn report_write_error(fs: &Fs, b: &BtreeNode, key: &NodeKey, ret: Result<(), BchError>, failed: &IoFailures) {
+fn report_write_error(fs: &Fs, b: &BtreeNode, key: &NodeKey, ret: Result<(), BchError>, failed: &ReplicaErrs) {
     /*
      * Writing degraded because a device was removed is not
      * news: the removal was reported when it happened, and
@@ -317,7 +315,7 @@ fn report_write_error(fs: &Fs, b: &BtreeNode, key: &NodeKey, ret: Result<(), Bch
         Ok(()) => {
             prt!(&mut *msg, "wrote degraded to ");
             let mut d = BkeySC::from(&**key).arm::<Ptrs>().expect("a btree node pointer, with pointers").devs(fs);
-            d.retain(|dev| !failed.devs().iter().any(|f| f.dev == *dev));
+            d.retain(|dev| !failed.contains(*dev));
             fs.devs_list_to_text(&mut msg, &d);
             msg.newline();
         }

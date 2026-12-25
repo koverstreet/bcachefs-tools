@@ -19,8 +19,8 @@ use crate::c;
 use crate::data::dev_bio::{DevBio, DevErrs};
 use crate::data::extents::bkey_append_ptr;
 use crate::data::extents_format::ExtentPtr;
-use crate::data::ptrs::{BkeyVPtrs, IoFailures, Ptrs};
-use crate::data::write_replicas::{InFlight, IoRefs, Refs};
+use crate::data::ptrs::{BkeyVPtrs, Ptrs};
+use crate::data::write_replicas::{InFlight, IoRefs, Refs, ReplicaErrs};
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{DstRoomIn, Storage}, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -262,7 +262,7 @@ pub struct Written {
     /* the entry's buffer, the write's from write_start() on */
     data:         JsetBuf,
     devs:         DevsList,
-    failed:       IoFailures,
+    failed:       ReplicaErrs,
     /* preflushes go to every rw member with unflushed writes */
     flush_failed: PreflushErrs,
     /* no keys, and its last_seq its own: nothing at or before it to replay */
@@ -283,12 +283,12 @@ impl Written {
 
     /// What a gather of the write's bios failed on, noted - a preflush's in
     /// flush_failed - and those devices out of what's written.
-    fn note_failed(&mut self, fs: &Fs, errs: impl IntoIterator<Item = (u8, c::blk_status_t)>, preflush: bool) {
+    fn note_failed(&mut self, errs: impl IntoIterator<Item = (u8, c::blk_status_t)>, preflush: bool) {
         for (dev, status) in errs {
             if preflush {
                 self.flush_failed.0.push((dev, status));
             } else {
-                self.failed.set_blk_status(fs, dev.into(), status);
+                self.failed.0.push((dev, status));
             }
             self.devs.retain(|x| *x != dev);
         }
@@ -1346,7 +1346,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
             stack_pin_init!(let g = Gather::<PreflushErrs, waiter::Async>::new());
             write_preflush(w, &written.devs, &g);
             let errs = g.wait(Resume::queue(wq)).await;
-            written.note_failed(fs, errs.0, true);
+            written.note_failed(errs.0, true);
         }
 
         let Allocated { key, cas, separate_flush } = a;
@@ -1360,7 +1360,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
             io.submit::<DevWriteRefKind>(range.take(bytes), &key, Refs::Given(cas));
             io.wait(Resume::INLINE).await
         };
-        written.note_failed(fs, errs.failed(), false);
+        written.note_failed(errs.failed(), false);
         if flush {
             wake_flush_waiters(w, &written);
         }

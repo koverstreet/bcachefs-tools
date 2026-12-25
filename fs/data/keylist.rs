@@ -75,6 +75,20 @@ impl<const N: usize> Keylist<N> {
         self.iter().next()
     }
 
+    pub fn last(&self) -> Option<&BkeyI> {
+        self.iter().last()
+    }
+
+    pub fn pop_back(&mut self) {
+        let n = self.iter().count();
+        assert!(n != 0, "popping the back of an empty keylist");
+        let mut i = 0;
+        self.0.retain(|_| {
+            i += 1;
+            i < n
+        });
+    }
+
     /// @f on each key, where it is, which it may shrink, the keys after it
     /// moving down - stopping at @f's error, the keys it hadn't reached moved
     /// down too.

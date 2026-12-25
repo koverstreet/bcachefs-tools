@@ -7,27 +7,25 @@ use crate::alloc::sector_alloc::LockedWritePoint;
 use crate::util::{alloc::flags, volatile::Out};
 use crate::c;
 use crate::data::extents::ExtentCrcUnpacked;
-use crate::data::update::DataUpdateIndex;
-use crate::data::write_replicas::Replica;
 use crate::data::compress::{bio_bounce, bio_compress, bounce_alloc, buf_uncompress, decompress_err, map_or_bounce, Src};
 use crate::data::ptrs::{extent_crc_append, extent_nonce};
-use crate::data::write::{write_op_error, BatchKeys, WRITE_BVECS, ExtentBuf, ExtentData, ExtentVecs, WriteState,
-    WriteArgs, WriteFlags as w, WRITE_EXTENT_U64s_MAX};
+use crate::data::write::{write_op_error, BatchDone, BatchKeys, WRITE_BUFS, WRITE_BVECS, ExtentBuf, ExtentVecs, WriteState,
+    WriteFlags as w, WRITE_EXTENT_U64s_MAX};
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
+use crate::util::{gather::Gather, task::waiter};
 use crate::locking::MemallocFlags;
 use crate::os::bio::{pages, BioRange, BioVecs, MappedBuf, Pages};
 use crate::os::kernel::{unlikely, PAGE_SIZE, WRITE};
 use core::ptr::NonNull;
-use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType, BKEY_PTRS_MAX};
-use crate::data_structures::array_vec::ArrayVec;
+use crate::format::{Bversion, BkeyType, Csum, Bkey, CompressionType, CsumType};
 
 fn csum_differs(a: Csum, b: Csum) -> bool {
     ((a.lo.get() ^ b.lo.get()) | (a.hi.get() ^ b.hi.get())) != 0
 }
 
 /// The extent's key appended to @keys, at @st's position, advanced past it.
-fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut BatchKeys<'_, '_>, wp: &mut LockedWritePoint<'_>,
+fn init_append_extent(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, wp: &mut LockedWritePoint<'_>,
                       version: Bversion, crc: ExtentCrcUnpacked) {
     /*
      * The key covers the crc's live data, not all of it: an extent that won't
@@ -36,7 +34,7 @@ fn init_append_extent(op: &WriteArgs, st: &mut WriteState, keys: &mut BatchKeys<
      */
     st.pos.offset += u64::from(crc.live_size);
 
-    let (pos, cached) = (st.pos, op.has(w::cached));
+    let (pos, cached) = (st.pos, st.op.has(w::cached));
     keys.push_with(WRITE_EXTENT_U64s_MAX, |e| {
         e.k = Bkey { type_: BkeyType::extent.0 as u8, p: pos.into(), bversion: version,
                             ..Bkey::new() };
@@ -55,14 +53,16 @@ struct AllocShort {
     /// Of the pages it wanted: what the bounce pool made up is all the
     /// extent's to have
     pages: bool,
-    /// It took from the bounce pool
+    /// It drew on a pool's reserve
     pool:  bool,
 }
 
 /// A buffer of the extent's own for @len bytes of the op's data: pages of its
 /// own to bounce it into, or the write point's stripe buffer.
-fn write_buf_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut AllocShort,
-                   buf: Option<NonNull<[u8]>>) -> ExtentBuf {
+fn write_buf_alloc<'s>(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut AllocShort,
+                       buf: Option<NonNull<[u8]>>, done: &'s Gather<BatchDone<'_>, waiter::Async>)
+    -> &'s ExtentBuf
+{
     /*
      * A bvec table is limited to BIO_MAX_VECS: bounce pages are high
      * order, but the stripe buffer is mapped a page a bvec - and a vmalloc'd
@@ -79,36 +79,43 @@ fn write_buf_alloc(fs: &Fs, wp: &LockedWritePoint<'_>, len: u32, short: &mut All
     assert!(output_available & (block_size - 1) == 0, "an extent's buffer of {output_available} bytes, not whole blocks");
 
     let _noio = MemallocFlags::noio();
-    if let Some(mut buf) = buf {
-        let buf = unsafe { &mut buf.as_mut()[..output_available as usize] };
-        return ExtentBuf::new(ExtentVecs::Stripe(MappedBuf::new_in(buf, WRITE_BVECS.alloc())
-            .unwrap_or_else(|e| panic!("a write's bvecs for its stripe: their pool waits, but {e}"))),
-            output_available);
-    }
-
-    /*
-     * We can't use mempool for more than c->sb.encoded_extent_max
-     * worth of pages, but we'd like to allocate more if we can:
-     *
-     * CONFIG_INIT_ON_ALLOC_DEFAULT_ON is frequently on and it forces all
-     * memory allocations to be zeroed, as a security hardening measure: not
-     * unreasonable for data structures, but very expensive and pointless
-     * for data buffers we're just passing through and are about to be
-     * overwritten with real data:
-     */
-    let required = output_available.min(fs.opts().encoded_extent_max.get());
-    let mut vecs = BioVecs::<Pages>::new_in(WRITE_BVECS.alloc());
-    let (covers, pool) = pages::fill(&mut vecs, block_size, output_available as usize, required as usize,
-                                     flags::NOIO | flags::SKIP_ZERO)
-        .unwrap_or_else(|e| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
-    short.pool  = pool;
-    short.pages = (covers as u32) < output_available;
-    ExtentBuf::new(ExtentVecs::Bounce(vecs), covers as u32)
+    let b = match buf {
+        Some(mut buf) => {
+            let buf = unsafe { &mut buf.as_mut()[..output_available as usize] };
+            ExtentBuf::new(ExtentVecs::Stripe(MappedBuf::new_in(buf, WRITE_BVECS.alloc())
+                .unwrap_or_else(|e| panic!("a write's bvecs for its stripe: their pool waits, but {e}"))),
+                output_available)
+        }
+        None => {
+            /*
+             * We can't use mempool for more than c->sb.encoded_extent_max
+             * worth of pages, but we'd like to allocate more if we can:
+             *
+             * CONFIG_INIT_ON_ALLOC_DEFAULT_ON is frequently on and it forces all
+             * memory allocations to be zeroed, as a security hardening measure: not
+             * unreasonable for data structures, but very expensive and pointless
+             * for data buffers we're just passing through and are about to be
+             * overwritten with real data:
+             */
+            let required = output_available.min(fs.opts().encoded_extent_max.get());
+            let mut vecs = BioVecs::<Pages>::new_in(WRITE_BVECS.alloc());
+            let (covers, pool) = pages::fill(&mut vecs, block_size, output_available as usize, required as usize,
+                                             flags::NOIO | flags::SKIP_ZERO)
+                .unwrap_or_else(|e| panic!("a write's bounce pages, outside NORECLAIM: {e}"));
+            short.pool  = pool;
+            short.pages = (covers as u32) < output_available;
+            ExtentBuf::new(ExtentVecs::Bounce(vecs), covers as u32)
+        }
+    };
+    let b = done.keep(b, &*WRITE_BUFS).expect("an extent's buffer: its pool waits for one");
+    short.pool |= WRITE_BUFS.reserve_drawn() || WRITE_BVECS.reserve_drawn();
+    b
 }
 
-fn write_rechecksum(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
-                    mut new_csum_type: CsumType) -> Result<(), BchError>
+fn write_rechecksum(st: &mut WriteState<'_>, data: &mut BioRange<'_>, mut new_csum_type: CsumType)
+    -> Result<(), BchError>
 {
+    let WriteState { fs, op, .. } = *st;
     let mut new_crc = ExtentCrcUnpacked::default();
 
     /* bch2_rechecksum_bio() can't encrypt or decrypt data: */
@@ -136,19 +143,17 @@ fn write_rechecksum(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut Bio
  * @bio and @st.crc are untouched unless this returns 0, so a caller that can't
  * use the plaintext still has the extent exactly as it arrived.
  */
-fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
-                   update: Option<&DataUpdateIndex>)
-    -> Result<(), BchError>
-{
+fn write_op_decode(st: &mut WriteState<'_>, data: &mut BioRange<'_>) -> Result<(), BchError> {
+    let WriteState { fs, op, .. } = *st;
     let crc = st.crc;
     let dst_len = (crc.uncompressed_size as usize) << 9;
 
     assert!(data.len() == crc.compressed_size << 9, "decoding a bio that isn't its extent");
 
     if crc.uncompressed_size << 9 > fs.opts().encoded_extent_max.get() {
-        write_op_error(fs, op, update, st.pos.offset, format_args!("extent too big to decompress ({} > {})",
-                                                                    crc.uncompressed_size << 9,
-                                                                    fs.opts().encoded_extent_max.get()));
+        write_op_error(st, st.pos.offset, format_args!("extent too big to decompress ({} > {})",
+                                                       crc.uncompressed_size << 9,
+                                                       fs.opts().encoded_extent_max.get()));
         return decompress_err(fs, Err(fs.err(Errcode::decompress_exceeded_max_encoded_extent)));
     }
 
@@ -177,7 +182,7 @@ fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioR
         // nothing was read: there's nothing to copy
         Err(_) if fs.opts().no_data_io.get() => None,
         Err(e) => {
-            write_op_error(fs, op, update, st.pos.offset, format_args!("{e}"));
+            write_op_error(st, st.pos.offset, format_args!("{e}"));
             return decompress_err(fs, Err(e));
         }
     };
@@ -200,22 +205,21 @@ fn write_op_decode(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioR
     Ok(())
 }
 
-fn csum_err(fs: &Fs, op: &WriteArgs, st: &WriteState, update: Option<&DataUpdateIndex>, csum: Csum) -> BchError {
+fn csum_err(st: &WriteState<'_>, csum: Csum) -> BchError {
     let ty = st.crc.csum_type.get();
     let ty_name: &dyn core::fmt::Display = if ty.known().is_some() { &ty } else { &"(unknown)" };
-    write_op_error(fs, op, update, st.pos.offset, format_args!(
+    write_op_error(st, st.pos.offset, format_args!(
         "error verifying existing checksum while moving existing data (memory corruption?)\n  \
          expected {:0x}:{:0x} got {:0x}:{:0x} type {}",
         st.crc.csum.hi.get(), st.crc.csum.lo.get(), csum.hi.get(), csum.lo.get(), ty_name));
-    fs.err(Errcode::data_write_csum)
+    st.fs.err(Errcode::data_write_csum)
 }
 
 #[inline(never)]
-fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &mut BioRange<'_>,
-                           update: Option<&DataUpdateIndex>,
-                           wp: &LockedWritePoint<'_>)
+fn write_prep_encoded_data(st: &mut WriteState<'_>, data: &mut BioRange<'_>, wp: &LockedWritePoint<'_>)
     -> Result<(), BchError>
 {
+    let WriteState { fs, op, .. } = *st;
 
     assert!(data.len() >> 9 == st.crc.compressed_size, "an encoded write's bio isn't its extent");
 
@@ -229,7 +233,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
         op.bits.incompressible()) {
         if st.crc.csum_type != op.bits.csum_type() {
             if !st.crc.is_compressed() {
-                write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
+                write_rechecksum(st, data, op.bits.csum_type())?;
             } else {
                 /*
                  * bch2_rechecksum_bio() works in uncompressed
@@ -259,7 +263,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
 
                 let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
                 if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
-                    return Err(csum_err(fs, op, st, update, csum));
+                    return Err(csum_err(st, csum));
                 }
 
                 st.crc.csum_type.set(op.bits.csum_type());
@@ -279,7 +283,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
         if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
-            return Err(csum_err(fs, op, st, update, csum));
+            return Err(csum_err(st, csum));
         }
 
         /*
@@ -289,7 +293,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
          * data won't decompress there is nothing to undo, and writing
          * the extent as we found it is still on the table:
          */
-        if let Err(e) = write_op_decode(fs, op, st, data, update) {
+        if let Err(e) = write_op_decode(st, data) {
             if !e.matches(Errcode::decompress) {
                 return Err(e);
             }
@@ -325,7 +329,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
      * rechecksum and adjust bio to point to currently live data:
      */
     if st.crc.live_size != st.crc.uncompressed_size || st.crc.csum_type != op.bits.csum_type() {
-        write_rechecksum(fs, op, st, data, op.bits.csum_type())?;
+        write_rechecksum(st, data, op.bits.csum_type())?;
     }
 
     /*
@@ -336,7 +340,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
         let nonce = extent_nonce(op.version, &st.crc);
         let csum = fs.checksum_range(st.crc.csum_type.get(), nonce, *data);
         if csum_differs(st.crc.csum, csum) && !fs.opts().no_data_io.get() {
-            return Err(csum_err(fs, op, st, update, csum));
+            return Err(csum_err(st, csum));
         }
 
         fs.encrypt_range(nonce, *data)?;
@@ -349,8 +353,7 @@ fn write_prep_encoded_data(fs: &Fs, op: &WriteArgs, st: &mut WriteState, data: &
 }
 
 pub(crate) struct Extent<'a> {
-    pub data:     ExtentData<'a>,
-    pub dests:   ArrayVec<Replica, { BKEY_PTRS_MAX as usize }>,
+    pub range:    BioRange<'a>,
     /// The write's last: its data all written - or failed, after it
     pub end:      Option<Result<(), BchError>>,
     /// Its memory is - or may be - a mempool's reserve: the write mustn't
@@ -359,20 +362,20 @@ pub(crate) struct Extent<'a> {
 }
 
 /// The next of @op's data - @data, a position in its bvecs, advanced past it,
-/// and @st with it - written out at @wp: its extents' keys appended to @keys, and what to
-/// submit - a buffer of its own - or an error, and no keys appended.
+/// and @st with it - written out at @wp: its extents' keys appended to @keys, and the
+/// range to submit - of a buffer of its own, kept by @done, or of @data - or an
+/// error, and no keys appended.
 // not inlined: next_extent() allocates, through the allocator, under its frame
 #[inline(never)]
-pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, keys: &mut BatchKeys<'_, '_>,
-                               data: &mut BioRange<'a>, update: Option<&DataUpdateIndex>,
-                               wp: &mut LockedWritePoint<'_>)
-    -> Result<Extent<'a>, BchError>
+pub(crate) fn write_extent<'s, 'd: 's>(st: &mut WriteState<'_>, keys: &mut BatchKeys<'_>, data: &mut BioRange<'d>,
+                                       wp: &mut LockedWritePoint<'_>, done: &'s Gather<BatchDone<'_>, waiter::Async>)
+    -> Result<Extent<'s>, BchError>
 {
+    let WriteState { fs, op, .. } = *st;
     /* a buffer of its own - bounced, or the stripe's - or none: written in place */
-    let mut dst: Option<ExtentBuf> = None;
+    let mut dst: Option<&ExtentBuf> = None;
     let (mut total_output, mut total_input) = (0u32, 0u32);
     let mut short = AllocShort::default();
-    let dests = wp.dests();
     /* what it has room for still: its own buffer's, or, in place, the data's */
     let room = |out: &Option<BioRange<'_>>, data: &BioRange<'_>| out.map_or(data.len(), |o| o.len());
 
@@ -381,19 +384,19 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
     let ec_buf = wp.ec_buf();
 
     if unlikely(op.has(w::data_encoded)) {
-        match write_prep_encoded_data(fs, op, st, data, update, wp) {
+        match write_prep_encoded_data(st, data, wp) {
             Err(e) if e.matches(Errcode::write_encoded_as_is) => {
                 let all = *data;
                 data.advance(all.len());
-                let extent = if ec_buf.is_some() {
-                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf);
-                    stripe.range().copy_from_range(all);
-                    ExtentData::Own(stripe)
+                let range = if ec_buf.is_some() {
+                    let stripe = write_buf_alloc(fs, wp, all.len(), &mut short, ec_buf, done).range();
+                    stripe.copy_from_range(all);
+                    stripe
                 } else {
-                    ExtentData::InPlace(all)
+                    all
                 };
-                init_append_extent(op, st, keys, wp, op.version, st.crc);
-                return Ok(Extent { data: extent, dests, end: Some(Ok(())), reserved: short.pool });
+                init_append_extent(st, keys, wp, op.version, st.crc);
+                return Ok(Extent { range, end: Some(Ok(())), reserved: short.pool });
             }
             Err(e) => return Err(e),
             Ok(()) => {}
@@ -404,19 +407,19 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
        op.compression().compresses() ||
        (op.bits.csum_type() != CsumType::none && !op.has(w::pages_stable)) ||
        (op.bits.csum_type().is_encryption() && !op.has(w::pages_owned)) {
-        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
     }
 
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     let write_corrupt_ratio = crate::data::write::write_corrupt_ratio.get();
     #[cfg(CONFIG_BCACHEFS_DEBUG)]
     if dst.is_none() && write_corrupt_ratio != 0 {
-        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf));
+        dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
     }
     let in_place_max = match wp.append_limit() {
         Some(l) if dst.is_none() => match l.fit(*data, fs.block_bytes() as u32) {
             0 => {
-                dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf));
+                dst = Some(write_buf_alloc(fs, wp, data.len(), &mut short, ec_buf, done));
                 u32::MAX
             }
             n => n,
@@ -425,7 +428,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
     };
     let bounce = dst.is_some();
     let start = *data;
-    let mut out = dst.as_ref().map(ExtentBuf::range);
+    let mut out = dst.map(ExtentBuf::range);
 
     let ret = (|| -> Result<(), BchError> {
         loop {
@@ -542,7 +545,7 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
                 crc.csum_type.set(csum_type);
             }
 
-            init_append_extent(op, st, keys, wp, version, crc);
+            init_append_extent(st, keys, wp, version, crc);
 
             #[cfg(CONFIG_BCACHEFS_DEBUG)]
             if write_corrupt_ratio != 0 && crate::os::kernel::random_u64_below(write_corrupt_ratio.into()) == 0 {
@@ -574,15 +577,12 @@ pub(crate) fn write_extent<'a>(fs: &Fs, op: &WriteArgs, st: &mut WriteState, key
         Err(e) => Some(Err(e)),
     };
 
-    let extent = match dst {
-        Some(mut d) => {
-            d.shrink(total_output);
-            ExtentData::Own(d)
-        }
+    let range = match dst {
+        Some(d) => d.range().take(total_output),
         None => {
             assert!(total_output == total_input, "an extent written in place, its output not its input");
-            ExtentData::InPlace(start.take(total_input))
+            start.take(total_input)
         }
     };
-    Ok(Extent { data: extent, dests, end, reserved: short.pool })
+    Ok(Extent { range, end, reserved: short.pool })
 }

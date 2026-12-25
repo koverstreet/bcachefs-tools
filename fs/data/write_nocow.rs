@@ -8,12 +8,11 @@ use crate::btree::commit::CommitJournal;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::c;
 use crate::util::errno::Errno;
-use crate::data::extents_format::{BKEY_EXTENT_U64s_MAX, Extent};
+use crate::data::extents_format::Extent;
 use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::IoOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
-use crate::data_structures::dst_room::DstRoomIn;
 use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
@@ -96,11 +95,11 @@ fn nocow_write_convert_one_unwritten<'t>(t: &TransAttempt<'t>, iter: &BtreeIter<
     t.update(iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)
 }
 
-fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>, keys: &WriteKeys,
+fn nocow_write_convert_unwritten(st: &WriteState<'_>, res: &DiskReservation<WriteRef>, keys: &WriteKeys,
                                  mut flush: Option<&mut Option<Flush<'_>>>)
     -> Result<(), BchError>
 {
-    let fs: &Fs = &res.c;
+    let WriteState { fs, op, .. } = *st;
 
     let ret = {
         let trans = btree_trans!(fs);
@@ -126,7 +125,7 @@ fn nocow_write_convert_unwritten(op: &WriteArgs, res: &DiskReservation<WriteRef>
     if let Err(e) = &ret {
         if !e.matches(Errno::EROFS) {
             let insert = keys.front().expect("keys left by an index update's error");
-            write_op_error(fs, op, None, insert.k().start_offset(), format_args!("btree update error: {e}"));
+            write_op_error(st, insert.k().start_offset(), format_args!("btree update error: {e}"));
         }
     }
     ret
@@ -163,21 +162,17 @@ enum NocowEnd {
 
 /// The write's data - @data, and @st, advanced past what's done - written in
 /// place, as far as it can be, in @t: each extent submitted to @io, its
-/// buckets locked till its end. Once @st's convert_unwritten is set, each
-/// extent's key also goes on @keys, to convert from unwritten.
-fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut WriteState,
-                                  keys: &mut WriteKeys, io: &InFlight<'s>, data: &mut BioRange<'a>)
-    -> Result<NocowEnd, BchError>
+/// buckets locked till its end. Once the write needs its extents converted
+/// from unwritten, each extent's key also goes on @keys.
+fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, st: &mut WriteState<'_>, keys: &mut WriteKeys,
+                                  io: &InFlight<'s>, data: &mut BioRange<'a>) -> Result<NocowEnd, BchError>
 {
-    let fs = t.fs();
+    let WriteState { fs, op, .. } = *st;
 
     let snapshot = subvolume::lookup_live(t, op.subvol)?.snapshot();
 
-    let i_size = inode_get_i_size(t, spos(0, st.pos.inode, snapshot))?;
-
-    if op.new_i_size > i_size {
-        st.convert_unwritten = true;
-    }
+    let mut convert_unwritten = !keys.is_empty() ||
+        op.new_i_size > inode_get_i_size(t, spos(0, st.pos.inode, snapshot))?;
 
     let mut iter = BtreeIter::new(t, Btree::extents, spos(st.pos.inode, st.pos.offset, snapshot),
                                   BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM);
@@ -216,11 +211,9 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut
         };
 
         /* Unlock before taking nocow locks, doing IO: */
-        let mut copy = DstRoomIn::<BkeyI, [u64; BKEY_EXTENT_U64s_MAX]>::default();
-        if copy.reassemble(k).is_err() {
-            return Ok(NocowEnd::Fallback);
-        }
-        let k = BkeySC::from(&*copy);
+        keys.push_with(k.k.u64s.into(), |r| r.reassemble(k).expect("room for its u64s"));
+        let key = keys.last().expect("the key just pushed");
+        let k = BkeySC::from(key);
 
         t.unlock();
 
@@ -231,31 +224,35 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut
          * nocow locks with btree locks held we know dirty pointers
          * can't be stale
          */
+        let mut stale_err = None;
         {
             let rcu = read_lock();
             let ptrs = k.arm::<Ptrs>().expect("a writeable extent");
             for (ptr, ca) in ptrs.ptrs(fs).zip(&refs) {
                 let stale = ca.ptr_stale(ptr, &rcu);
                 if unlikely(stale != Some(0)) {
-                    let ret = if stale.is_none() {
+                    stale_err = Some(if stale.is_none() {
                         fs_inconsistent!(fs, "pointer to invalid bucket in nocow path on device {}\n  {}",
                                          ptr.dev(), k.to_text(fs));
                         fs.err(Errcode::data_write_invalid_ptr)
                     } else {
                         /* We can retry this: */
                         fs.err(Errcode::transaction_restart)
-                    };
-
-                    bkey_unlock_cas(fs, k, &refs, NocowKind::Update);
-
-                    /* Fall back to COW path: */
-                    return Err(ret);
+                    });
+                    break;
                 }
 
                 if ptr.unwritten() {
-                    st.convert_unwritten = true;
+                    convert_unwritten = true;
                 }
             }
+        }
+        if let Some(ret) = stale_err {
+            bkey_unlock_cas(fs, k, &refs, NocowKind::Update);
+            keys.pop_back();
+
+            /* Fall back to COW path: */
+            return Err(ret);
         }
 
         let last = k.k.p.offset >= st.pos.offset + sectors;
@@ -268,11 +265,10 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut
 
         st.pos.offset += u64::from(bytes >> 9);
 
-        if st.convert_unwritten {
-            keys.push_key(&copy);
+        io.submit::<DevWriteRefKind>(range, key, Refs::Nocow(refs));
+        if !convert_unwritten {
+            keys.pop_back();
         }
-
-        io.submit::<DevWriteRefKind>(range, &copy, Refs::Nocow(refs));
 
         if last {
             return Ok(NocowEnd::Last);
@@ -284,11 +280,11 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, op: &WriteArgs, st: &mut
 /// can't all be, false, for the cow write path to write the rest, from @st.
 /// @st's in_caller cleared once it's waited for IO.
 #[args_stored_once]
-pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteRef>, st: &mut WriteState,
-                                written: &mut Written, data: &mut BioRange<'_>, of: WriteFor<'_>,
-                                flush: Option<&mut Option<Flush<'_>>>) -> bool
+pub(crate) async fn nocow_write(st: &mut WriteState<'_>, res: &mut DiskReservation<WriteRef>, written: &mut Written,
+                                data: &mut BioRange<'_>, of: WriteFor<'_>, flush: Option<&mut Option<Flush<'_>>>)
+                                -> bool
 {
-    let fs: &Fs = &res.c;
+    let WriteState { fs, op, .. } = *st;
 
     if op.has(w::update) {
         return false;
@@ -309,12 +305,12 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
 
     let ret = {
         let trans = btree_trans!(fs);
-        trans.lockrestart_do(|t| nocow_write_submit(t, op, st, &mut keys, &io, data))
+        trans.lockrestart_do(|t| nocow_write_submit(t, st, &mut keys, &io, data))
     };
     // its transaction gone first: the error's message has one of its own
     let end = ret.unwrap_or_else(|e| {
         if !subvolume::revoked_io(fs, subvolume::SubvolInum { subvol: op.subvol, inum: op.pos.inode }, &e) {
-            write_op_error(fs, op, None, st.pos.offset, format_args!("nocow_write(): btree lookup error: {e}"));
+            write_op_error(st, st.pos.offset, format_args!("nocow_write(): btree lookup error: {e}"));
         }
         written.ret = Err(e);
         NocowEnd::Last
@@ -332,10 +328,10 @@ pub(crate) async fn nocow_write(op: &WriteArgs, res: &mut DiskReservation<WriteR
 
     if unlikely(!errs.is_empty()) {
         written.ret = Err(fs.err(Errcode::data_write_io));
-    } else if unlikely(st.convert_unwritten) {
+    } else if unlikely(!keys.is_empty()) {
         // with the write's end, its journal flush
         let flush = flush.filter(|_| matches!(end, NocowEnd::Last));
-        if let Err(e) = nocow_write_convert_unwritten(op, res, &keys, flush) {
+        if let Err(e) = nocow_write_convert_unwritten(st, res, &keys, flush) {
             written.ret = Err(e);
         }
     }
