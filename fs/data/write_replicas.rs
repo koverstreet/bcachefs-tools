@@ -85,13 +85,28 @@ impl From<(u8, c::blk_status_t)> for ReplicaDone {
 pub(crate) struct InFlight<'s, F: Fold = ReplicaErrs> {
     fs:        &'s Fs,
     /* the set a device's clones are from, and what they're written as */
-    clones:    fn(&Dev) -> &BioSet<DevBio>,
+    clones:    CloneSet,
     ty:        DataType,
     opf:       u32,
     ioprio:    u16,
     done:      Scope<'s, F, waiter::Async>,
     /* nocow writes: devices written without FUA, whose caches need a flush */
     unflushed: Option<&'s AtomicDevsMask>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CloneSet {
+    Write,
+    Journal,
+}
+
+impl CloneSet {
+    fn of(self, ca: &Dev) -> &BioSet<DevBio> {
+        match self {
+            CloneSet::Write   => &ca.write_clones,
+            CloneSet::Journal => &ca.journal.bio_set,
+        }
+    }
 }
 
 /// An io ref for each of a key's pointers, in order.
@@ -116,7 +131,7 @@ impl<'s> InFlight<'s> {
     }
 
     /// Its clones from the set @clones picks: a journal write's.
-    pub(crate) fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: fn(&Dev) -> &BioSet<DevBio>,
+    pub(crate) fn with(fs: &'s Fs, done: &'s Gather<ReplicaErrs, waiter::Async>, clones: CloneSet,
                 ty: DataType, opf: u32, ioprio: u16) -> Self {
         InFlight { fs, clones, ty, opf, ioprio, done: Scope::new(done), unflushed: None }
     }
@@ -131,7 +146,7 @@ where
     pub(crate) fn folding(fs: &'s Fs, done: &'s Gather<F, waiter::Async>, ty: DataType, opf: u32, ioprio: u16)
         -> Self
     {
-        InFlight { fs, clones: |ca| &ca.write_clones, ty, opf, ioprio, done: Scope::new(done), unflushed: None }
+        InFlight { fs, clones: CloneSet::Write, ty, opf, ioprio, done: Scope::new(done), unflushed: None }
     }
 
     pub(crate) fn noting_unflushed(self, devs: &'s AtomicDevsMask) -> Self {
@@ -191,7 +206,7 @@ where
             }
 
             let _noio = MemallocFlags::noio();
-            let mut n = (self.clones)(&ca)
+            let mut n = self.clones.of(&ca)
                 .alloc_as::<_, BchError, _>(0, opf, |_| DevBio::holding(holding, Ok(Bio::of(range, opf))))
                 .expect("a replica's clone: its set waits for one");
             if self.ioprio != 0 {
