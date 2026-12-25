@@ -509,7 +509,7 @@ use crate::format::{BKEY_U64s, Backpointer, Bkey, BkeyType, Bpos, Btree, DataTyp
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::error::BkeyValidate;
 use crate::opts::data_type_str;
-use crate::os::kernel::{unlikely, READ, WRITE};
+use crate::os::kernel::{outline_cold, unlikely, READ, WRITE};
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::rcu::read_lock;
 use crate::util::vstructs::{InPlace, Unvalidated, Validated};
@@ -1393,6 +1393,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         match alloc_v4_whole_mut(op.new.as_mut()) {
             Some(a) => a,
             None => {
+                outline_cold();
                 let mut msg = fs.log().msg();
                 prt!(msg, "alloc trigger in {}: key isn't all of a current alloc_v4 - not from alloc_to_v4_mut()\n{}",
                      t.fn_name(), BkeySC::from(&op.new).to_text(fs));
@@ -1415,6 +1416,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         }
 
         if became(nonempty, &old_a, new_a) {
+            outline_cold();
             if new_a.data_type() != DataType::sb && new_a.data_type() != DataType::journal &&
                !fs.bucket_is_open_safe(dev, b) && !ca.bucket_nouse(b) {
                 let new = new_key(new_a);
@@ -1439,6 +1441,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         let in_fsck = fs.flags.get(FsFlag::in_fsck);
 
         if !in_fsck && unlikely(old_a.stripe_refcount != 0 && new_a.stripe_refcount == 0) {
+            outline_cold();
             let new = new_key(new_a);
             alloc_check_no_stripe_refs(t, op.old, as_sc(&new))?;
         }
@@ -1466,6 +1469,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         // worker. Otherwise the journal seqs are residue
         if new_a.data_type() == DataType::free &&
            (new_a.need_discard() || new_a.journal_seq_nonempty != 0 || new_a.journal_seq_empty != 0) {
+            outline_cold();
             crate::log_fsck_err!(t, alloc_key_data_type_free_dirty_bookkeeping,
                 "bucket marked free still has discard/journal bookkeeping\n\
                  NEED_DISCARD={}, journal_seq_nonempty={}, journal_seq_empty={}\n{}",
@@ -1480,6 +1484,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         }
 
         if new_a.data_type().is_empty() && new_a.need_inc_gen() && !fs.bucket_is_open_safe(dev, b) {
+            outline_cold();
             if new_a.oldest_gen == new_a.generation && new_a.sectors_total() == 0 {
                 new_a.oldest_gen = new_a.oldest_gen.wrapping_add(1);
             }
@@ -1491,6 +1496,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         if changed(is(DataType::free), &old_a, new_a) ||
            (new_a.data_type() == DataType::free &&
             FreespacePos::new(p, &old_a).genbits != FreespacePos::new(p, new_a).genbits) {
+            outline_cold();
             bucket_do_freespace_index(t, &ca, op.old, &old_a, false)?;
             let new = new_key(new_a);
             bucket_do_freespace_index(t, &ca, as_sc(&new), new_a, true)?;
@@ -1513,6 +1519,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
                    old_a.lru_idx_fragmentation(&ca), new_a.lru_idx_fragmentation(&ca))?;
 
         if old_a.generation != new_a.generation {
+            outline_cold();
             bucket_gen_update(t, p, new_a.generation)?;
         }
 
@@ -1524,6 +1531,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         assert!(seq != 0, "an atomic alloc trigger with no journal reservation");
 
         if new_a.journal_seq_nonempty > seq {
+            outline_cold();
             crate::log_fsck_err!(t, alloc_key_journal_seq_in_future,
                 "bucket journal seq in future (currently at {})\n{}",
                 fs.journal_cur_seq(), as_sc(&new_key(new_a)).to_text(fs))?;
@@ -1531,6 +1539,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         }
 
         if new_a.generation != old_a.generation {
+            outline_cold();
             let rcu = read_lock();
             let Some(generation) = ca.bucket_gen_ref(b, &rcu) else {
                 return inval_bucket_key(fs, as_sc(&new_key(new_a)));
@@ -1553,6 +1562,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         }
 
         if became(is(DataType::need_discard), &old_a, new_a) {
+            outline_cold();
             // Emptied: waiting for a journal flush - unless nothing since it
             // went nonempty was flushed, and the journal can be asked not to
             // flush the seqs in between
@@ -1570,12 +1580,14 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         }
 
         if changed(is(DataType::need_discard), &old_a, new_a) {
+            outline_cold();
             bucket_do_discard_index(t, p, &old_a, false)?;
             bucket_do_discard_index(t, p, new_a, true)?;
         }
 
         if became(is(DataType::cached), &old_a, new_a) && !fs.bucket_is_open(dev, b) &&
            ca.should_invalidate_buckets(&ca.usage_read_fast()) != 0 {
+            outline_cold();
             ca.do_invalidates();
         }
 

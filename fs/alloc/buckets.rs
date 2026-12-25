@@ -56,7 +56,7 @@ use crate::init::error::{count_fsck_err, fs_inconsistent, id};
 use crate::init::passes::{self, RecoveryPass, RunRecoveryPassFlags};
 use crate::locking::{ByteLock, Guard as _, Locked, Mutex};
 use crate::opts::data_type_str;
-use crate::os::{kernel::unlikely, percpu::{Counters, PerCpu}};
+use crate::os::{kernel::{outline_cold, unlikely}, percpu::{Counters, PerCpu}};
 use crate::sb::{errors::SbErrorId, members_format::MEMBER_INVALID};
 use crate::types::bits_to_longs;
 use crate::util::{alloc::AllocError, rcu::{read_lock, RcuArray, ReadGuard}, Printbuf, ToText};
@@ -541,6 +541,7 @@ fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>
 
     let dev = u32::from(p.ptr.dev());
     if unlikely(dev == MEMBER_INVALID) {
+        outline_cold();
         if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) && p.ec.is_some() {
             if !insert {
                 bp.k.set_key_type(BkeyType::deleted);
@@ -552,12 +553,14 @@ fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>
     }
 
     let Some(ca) = fs.dev_get(dev) else {
+        outline_cold();
         trigger_pointer_dev_missing(fs, k, dev, insert)?;
         return Ok(sectors);
     };
 
     let bucket = ca.ptr_bucket_pos(&p.ptr);
     if !ca.bucket_valid(bucket.offset) {
+        outline_cold();
         if insert {
             ca.bucket_missing(bucket.offset);
             return fs.throw(Errcode::trigger_pointer);
@@ -572,6 +575,7 @@ fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>
     }
 
     if unlikely(flags.contains(UpdateTriggerFlags::GC)) {
+        outline_cold();
         let g = ca.gc_bucket(bucket.offset).expect("gc has every valid bucket's");
         t.gc_bucket_mod(&ca, g, flags, |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a))?;
     }
