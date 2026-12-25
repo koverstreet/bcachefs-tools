@@ -73,6 +73,14 @@ impl<const C: usize, const D: usize> core::hash::BuildHasher for SipKey<C, D> {
     }
 }
 
+/// Less than a block: a loop, where copy_from_slice()'s memcpy() would be a
+/// rep movsb, whose startup is most of its cost at a few bytes.
+fn copy_short(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = *s;
+    }
+}
+
 impl<const C: usize, const D: usize> SipHasher<C, D> {
     pub fn new(k0: u64, k1: u64) -> Self {
         Self {
@@ -132,10 +140,10 @@ impl<const C: usize, const D: usize> SipHasher<C, D> {
         if used > 0 {
             let left = 8 - used;
             if data.len() < left {
-                self.buf[used..used + data.len()].copy_from_slice(data);
+                copy_short(&mut self.buf[used..used + data.len()], data);
                 return;
             }
-            self.buf[used..].copy_from_slice(&data[..left]);
+            copy_short(&mut self.buf[used..], &data[..left]);
             self.block(u64::from_le_bytes(self.buf));
             data = &data[left..];
             if exact {
@@ -148,7 +156,7 @@ impl<const C: usize, const D: usize> SipHasher<C, D> {
             self.block(u64::from_le_bytes(b.try_into().expect("8 bytes")));
         }
         let tail = blocks.remainder();
-        self.buf[at..at + tail.len()].copy_from_slice(tail);
+        copy_short(&mut self.buf[at..at + tail.len()], tail);
     }
 
     pub fn end(mut self) -> u64 {
