@@ -7,14 +7,18 @@
 //! fill, or btree_root_read(), sets it with the node write locked - making a
 //! ReadInFlightNode - and whoever locks the node after waits on the bit before
 //! touching its contents (btree_node_wait_on_read()). Dropping the guard
-//! clears it and wakes them; a sync read waits on it as they do.
+//! clears it and wakes them.
 //!
 //! node_read() picks a replica and starts the read's task, read_task(), in a
 //! box from the module's pool, NODE_READS, its bio's bvecs inline: freed a
 //! grace period after the task's done, when the filesystem may be gone - and a
 //! pool, so node reads make progress under memory pressure. With a device to
 //! read from, the task starts inline, its first IO submitted by the caller;
-//! with none, on read_complete_wq, where the failure is reported.
+//! with none, on read_complete_wq, where the failure is reported. A sync read
+//! runs in its caller's thread, start to finish - leased a CallerQueue, which
+//! the caller runs till it's done - as C's did, after submit_bio_wait(): its
+//! caller may be freezable, and read_complete_wq is frozen while a freeze
+//! waits for it.
 //!
 //! The task's state is a NodeRead. Each attempt maps the bio onto the node's
 //! buffer as it is then - read_done() may have swapped it for its sort's -
@@ -73,7 +77,7 @@ use crate::util::backref::BackRef;
 use crate::util::late::{Late, ModuleInit};
 use crate::util::log::LogLevel;
 use crate::util::rcu_pending::RcuPool;
-use crate::util::task::{waiter, Resumable, Resume, Spawn, TaskPool, TaskSlot};
+use crate::util::task::{waiter, CallerQueue, Resumable, Resume, Spawn, TaskPool, TaskSlot};
 use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
@@ -81,7 +85,7 @@ use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_m
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
-use pin_init::{pin_data, pin_init};
+use pin_init::{pin_data, pin_init, stack_pin_init};
 
 pub struct ReadInFlightNode {
     node: BackRef<BtreeNode>,
@@ -980,12 +984,13 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
     }.expect("a node read's box: its pool waits for an element");
 
     let fs_ref = unsafe { BackRef::new(fs) };
-    let inline = ca.is_some();
-    slot.start_held(fs_ref, |fs| if inline { Spawn::Inline } else { Spawn::Queue(&fs.btree.read_complete_wq) },
-                    fs.tasks(), Start(node, pick, ca));
-
     if sync {
-        b.wait_on_flag(BtreeNodeFlags::read_in_flight);
+        stack_pin_init!(let runq = CallerQueue::init());
+        slot.start_held(fs_ref, |_| Spawn::Leased(runq.lend()), fs.tasks(), Start(node, pick, ca));
+    } else {
+        let inline = ca.is_some();
+        slot.start_held(fs_ref, |fs| if inline { Spawn::Inline } else { Spawn::Queue(&fs.btree.read_complete_wq) },
+                        fs.tasks(), Start(node, pick, ca));
     }
 }
 
