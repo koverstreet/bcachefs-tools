@@ -403,8 +403,6 @@ fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Iov
         let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
-        let mut pages = BioVecs::<Holds<P>>::new_in(DIO_WRITE_BVECS.alloc());
-        pages.reserve(nr_vecs.into()).expect("a dio write's bvecs: their pool waits for an element");
         let mut task = Slot::<P>::exclusive_in::<_, BchError>(P::pool(), pin_init!(Dio::<P> {
             pos:       ki_pos,
             fdm:       FdmEntry::new(mapping),
@@ -416,10 +414,11 @@ fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Iov
             iter:      unsafe { HeldIovIter::new(it) },
             started:   Some(started),
             error:     None,
-            pages,
+            pages:     BioVecs::<Holds<P>>::new_in(DIO_WRITE_BVECS.alloc()),
             len:       0,
         })).expect("a dio write's box: its pool waits for an element");
         let d = Pin::into_inner(task.home());
+        d.pages.reserve(nr_vecs.into()).expect("a dio write's bvecs: their pool waits for an element");
 
         /*
          * We don't currently handle non-iovec iov_iters here - we'll fall
