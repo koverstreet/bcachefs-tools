@@ -29,7 +29,7 @@ use crate::util::rcu_pending::RcuPool;
 use crate::util::task::{requeue, CallerQueue, Exclusive, Resume, Spawn, TaskPool, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
-use crate::os::kernel::{current_id, likely, task_io_account_write, unlikely};
+use crate::os::kernel::{current_id, likely, outline_cold, task_io_account_write, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::os::workqueue::Queue;
@@ -373,11 +373,15 @@ fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Iov
     let ret = 'out: {
         match k.write_checks(it) {
             Ok(0) => break 'out Ok(Taken::Done(0)),
-            Err(e) => break 'out Err(e.into()),
+            Err(e) => {
+                outline_cold();
+                break 'out Err(e.into());
+            }
             Ok(_) => {}
         }
 
         if let Err(e) = k.file().remove_privs().and_then(|()| k.file().update_time()) {
+            outline_cold();
             break 'out Err(e.into());
         }
 
@@ -395,12 +399,12 @@ fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Iov
 
         if unlikely(!mapping.is_empty()) {
             if let Err(e) = mapping.write_invalidate_range(ki_pos, ki_pos + count - 1) {
+                outline_cold();
                 break 'out Err(e);
             }
         }
 
         let flush = k.is_dsync() && !fs.opts().journal_flush_disabled.get();
-        let opts = inode.io_opts();
         let nr_vecs = it.bio_pages();
 
         let mut task = Slot::<P>::exclusive_in::<_, BchError>(P::pool(), pin_init!(Dio::<P> {
