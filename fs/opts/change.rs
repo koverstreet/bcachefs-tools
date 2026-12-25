@@ -173,6 +173,7 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Opt
     match id {
         opt::reconcile_enabled::INDEX | opt::read_only::INDEX => fs.reconcile_wakeup(),
         opt::copygc_enabled::INDEX => fs.copygc_wakeup(),
+        opt::gc_reserve_percent::INDEX | opt::gc_reserve_bytes::INDEX => fs.state_lock_read().recalc_capacity(),
         opt::discard::INDEX => {
             if ca.is_none() {
                 let mut sb = fs.sb_lock();
