@@ -34,7 +34,7 @@
 //! rejected; whether we want a validation-bypass mode for injecting those is
 //! an open question.
 
-use std::io::{stdin, stdout, IsTerminal};
+use std::io::{stdin, IsTerminal};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -218,9 +218,15 @@ pub struct Cli {
     #[arg(short = 'c', long = "command")]
     commands: Vec<String>,
 
-    /// Force color on/off. Default: autodetect tty
-    #[arg(long, action = clap::ArgAction::Set, default_value_t=stdout().is_terminal())]
-    colorize: bool,
+    /// When to colorize output (default: auto)
+    #[arg(long, value_enum, value_name = "WHEN",
+        num_args = 0..=1, default_missing_value = "always",
+        require_equals = true)]
+    color: Option<logging::ColorChoice>,
+
+    /// Deprecated: use --color=WHEN
+    #[arg(long = "colorize", hide = true, value_name = "BOOL")]
+    colorize: Option<bool>,
 
     /// Verbose mode
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -1367,7 +1373,8 @@ fn run_line(repl: &mut Repl, line: &str) -> Result<ControlFlow<()>> {
 }
 
 fn kvdb(cli: Cli) -> Result<()> {
-    logging::setup(cli.verbose, cli.colorize);
+    let color = cli.color.or(cli.colorize.map(logging::ColorChoice::from)).unwrap_or_default();
+    logging::setup(cli.verbose, color);
 
     let mut fs_opts = OptsGiven::default();
     fs_opts.set_degraded(DegradedAction::very);

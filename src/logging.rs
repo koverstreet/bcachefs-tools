@@ -10,11 +10,31 @@
 //! Info and below are only reachable with -v, which is a developer or someone
 //! being talked through a problem, and there file:line is the whole point.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
+use clap::ValueEnum;
 use env_logger::WriteStyle;
 use log::{Level, LevelFilter};
 use owo_colors::{OwoColorize, Style};
+
+// When to colorize log output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<bool> for ColorChoice {
+    fn from(b: bool) -> Self {
+        if b {
+            ColorChoice::Always
+        } else {
+            ColorChoice::Never
+        }
+    }
+}
 
 /// How we were invoked, which at boot is `mount.bcachefs` rather than
 /// `bcachefs` - the more useful of the two to see in a journal.
@@ -29,12 +49,24 @@ fn prog() -> String {
         .unwrap_or_else(|| "bcachefs".to_string())
 }
 
-pub fn setup(verbose: u8, color: bool) {
+pub fn setup(verbose: u8, color: ColorChoice) {
     let level_filter = match verbose {
         0 => LevelFilter::Warn,
         1 => LevelFilter::Info,
         2 => LevelFilter::Debug,
         _ => LevelFilter::Trace,
+    };
+
+    let color = match color {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => {
+            let no_color = std::env::var_os("NO_COLOR")
+                .is_some_and(|v| !v.is_empty());
+            let force = std::env::var_os("CLICOLOR_FORCE")
+                .is_some_and(|v| !v.is_empty() && v != "0");
+            !no_color && (force || std::io::stderr().is_terminal())
+        }
     };
 
     let style = if color {

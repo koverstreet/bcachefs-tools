@@ -5,7 +5,6 @@ use bcachefs_kernel::opts::FsckErrOpt;
 use bcachefs_kernel::btree::{bkey::prelude::*, iter::{BtreeIter, BtreeIterFlags, BtreeNodeIter}};
 use bcachefs_kernel::fs::Fs;
 use clap::Parser;
-use std::io::{stdout, IsTerminal};
 
 use crate::commands::opts::preset;
 use crate::logging;
@@ -185,7 +184,7 @@ Modes: keys (default) prints key/value pairs, \
 formats shows btree node packing format, nodes shows btree node keys, \
 nodes-ondisk shows the raw on-disk representation.\n\n\
 Use -b to select a btree (default: extents), -s/-e for start/end \
-position, -l for btree depth, -k to filter by key type. With -c, \
+position, -l for btree depth, -k to filter by key type. With -f, \
 runs fsck before listing. Output is used for debugging filesystem \
 state, verifying btree contents, and inspecting on-disk layout.")]
 pub struct Cli {
@@ -216,10 +215,15 @@ pub struct Cli {
     #[arg(short, long)]
     fsck: bool,
 
-    // FIXME: would be nicer to have `--color[=WHEN]` like diff or ls?
-    /// Force color on/off. Default: autodetect tty
-    #[arg(short, long, action = clap::ArgAction::Set, default_value_t=stdout().is_terminal())]
-    colorize: bool,
+    /// When to colorize output (default: auto)
+    #[arg(long, value_enum, value_name = "WHEN",
+        num_args = 0..=1, default_missing_value = "always",
+        require_equals = true)]
+    color: Option<logging::ColorChoice>,
+
+    /// Deprecated: use --color=WHEN
+    #[arg(short = 'c', long = "colorize", hide = true, value_name = "BOOL")]
+    colorize: Option<bool>,
 
     /// Verbose mode
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -274,7 +278,8 @@ fn cmd_list_inner(opt: &Cli) -> anyhow::Result<()> {
 fn list(opt: Cli) -> Result<()> {
 
     // TODO: centralize this on the top level CLI
-    logging::setup(opt.verbose, opt.colorize);
+    let color = opt.color.or(opt.colorize.map(logging::ColorChoice::from)).unwrap_or_default();
+    logging::setup(opt.verbose, color);
 
     cmd_list_inner(&opt)
 }

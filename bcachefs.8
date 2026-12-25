@@ -458,8 +458,12 @@ wait for password to become available before mounting.
 .It Cm ask
 prompt the user for password.
 .El
-.It Fl c , Fl -colorize Ns = Ns ( Cm true | false )
-Force color on/off. Default: auto-detect TTY
+.It Fl -color Ns Op = Ns Ar WHEN
+When to colorize log output: auto (default), always, or never.
+.Fl c Ar bool
+and
+.Fl -colorize Ar bool
+are accepted as deprecated equivalents.
 .It Fl n , Fl -no-mtab
 Do not update
 .Pa /etc/mtab .
@@ -803,8 +807,12 @@ End position
 .Cm keys)
 .It Fl f
 Check (fsck) the filesystem first
-.It Fl c , Fl -colorize Ns = Ns ( Cm true | false )
-Force color on/off. Default: auto-detect TTY
+.It Fl -color Ns Op = Ns Ar WHEN
+When to colorize log output: auto (default), always, or never.
+.Fl c Ar bool
+and
+.Fl -colorize Ar bool
+are accepted as deprecated equivalents.
 .It Fl v
 Verbose mode
 .El
