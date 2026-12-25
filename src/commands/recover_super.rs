@@ -22,7 +22,7 @@ use crate::commands::format_util::{self, SUPERBLOCK_SIZE_DEFAULT};
 #[command(about = "Attempt to recover overwritten superblock from backups")]
 pub struct RecoverSuperCli {
     /// Size of filesystem on device, in bytes
-    #[arg(short = 'd', long = "dev_size")]
+    #[arg(short = 'd', long = "dev-size", alias = "dev_size")]
     dev_size: Option<String>,
 
     /// Offset to probe, in bytes (must be a multiple of 512)
@@ -30,15 +30,15 @@ pub struct RecoverSuperCli {
     offset: Option<String>,
 
     /// Length in bytes to scan from start and end of device
-    #[arg(short = 'l', long = "scan_len")]
+    #[arg(short = 'l', long = "scan-len", alias = "scan_len")]
     scan_len: Option<String>,
 
     /// Member device to recover from, in a multi-device fs
-    #[arg(short = 's', long = "src_device")]
+    #[arg(short = 's', long = "src-device", alias = "src_device")]
     src_device: Option<String>,
 
     /// Index of this device, if recovering from another device
-    #[arg(short = 'i', long = "dev_idx")]
+    #[arg(short = 'i', long = "dev-idx", alias = "dev_idx")]
     dev_idx: Option<i32>,
 
     /// Recover without prompting

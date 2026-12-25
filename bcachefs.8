@@ -364,7 +364,7 @@ Don't open device in exclusive mode
 Use O_DIRECT (userspace only)
 .It Fl -sb Ns = Ns Ar offset
 Sector offset of superblock
-.It Fl -reconstruct_alloc
+.It Fl -dangerously_reconstruct_alloc
 Reconstruct alloc btree
 .It Fl -version_upgrade Ns = Ns ( Cm compatible | incompatible | none )
 Set superblock to latest version, allowing any new features
@@ -458,8 +458,12 @@ wait for password to become available before mounting.
 .It Cm ask
 prompt the user for password.
 .El
-.It Fl c , Fl -colorize Ns = Ns ( Cm true | false )
-Force color on/off. Default: auto-detect TTY
+.It Fl -color Ns Op = Ns Ar WHEN
+When to colorize log output: auto (default), always, or never.
+.Fl c Ar bool
+and
+.Fl -colorize Ar bool
+are accepted as deprecated equivalents.
 .It Fl n , Fl -no-mtab
 Do not update
 .Pa /etc/mtab .
@@ -494,10 +498,8 @@ Don't repair, only check for errors
 Assume "yes" to all questions
 .It Fl f
 Force checking even if filesystem is marked clean
-.It Fl r , Fl -ratelimit_errors
+.It Fl r , Fl -ratelimit-errors
 Don't display more than 10 errors of a given type
-.It Fl R , Fl -reconstruct_alloc
-Reconstruct the alloc btree
 .It Fl v
 Be verbose
 .El
@@ -803,8 +805,12 @@ End position
 .Cm keys)
 .It Fl f
 Check (fsck) the filesystem first
-.It Fl c , Fl -colorize Ns = Ns ( Cm true | false )
-Force color on/off. Default: auto-detect TTY
+.It Fl -color Ns Op = Ns Ar WHEN
+When to colorize log output: auto (default), always, or never.
+.Fl c Ar bool
+and
+.Fl -colorize Ar bool
+are accepted as deprecated equivalents.
 .It Fl v
 Verbose mode
 .El

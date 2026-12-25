@@ -317,7 +317,7 @@ fn write_dropin(normal_dir: &Path, e: &Entry) -> Result<()> {
 /// better outcome than one that doesn't mount at all.
 fn cmd_generator(argv: Vec<String>) -> Result<()> {
     // No colour: a generator's output goes to the journal, not a terminal.
-    logging::setup(0, false);
+    logging::setup(0, logging::ColorChoice::Never);
 
     let Some(normal_dir) = argv.get(1).map(PathBuf::from) else {
         warn!("generator: no output directory given");

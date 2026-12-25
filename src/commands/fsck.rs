@@ -46,7 +46,7 @@ pub struct FsckCli {
     opts: Vec<String>,
 
     /// Don't display more than 10 errors of a given type
-    #[arg(short = 'r', long = "ratelimit_errors")]
+    #[arg(short = 'r', long = "ratelimit-errors", alias = "ratelimit_errors")]
     ratelimit_errors: bool,
 
     /// Use the in-kernel fsck implementation

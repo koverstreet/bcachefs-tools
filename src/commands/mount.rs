@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     ffi::{CStr, CString, OsString},
-    io::{stdout, IsTerminal},
     os::fd::{AsFd, AsRawFd, OwnedFd},
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
@@ -794,7 +793,7 @@ pub struct Cli {
     /// Path to passphrase file
     ///
     /// This can be used to optionally specify a file to read the passphrase
-    /// from. An explictly specified key_location/unlock_policy overrides this
+    /// from. An explicitly specified --key-location overrides this
     /// argument.
     #[arg(long)]
     passphrase_file: Option<PathBuf>,
@@ -803,7 +802,7 @@ pub struct Cli {
     /// specified, the password will be searched for in the keyring. If not
     /// found, the password will be prompted or read from stdin, depending on
     /// whether the stdin is connected to a terminal or not.
-    #[arg(short = 'k', long = "key_location", value_enum)]
+    #[arg(short = 'k', long = "key-location", alias = "key_location", value_enum)]
     unlock_policy: Option<UnlockPolicy>,
 
     /// Device, UUID=\<UUID\>, OLD_BLKID_UUID=\<UUID\> (fstab), or LABEL=\<label\>
@@ -834,10 +833,15 @@ pub struct Cli {
     #[arg(short = 't', long = "type", default_value = "")]
     fs_type: String,
 
-    // FIXME: would be nicer to have `--color[=WHEN]` like diff or ls?
-    /// Force color on/off. Autodetect tty is used to define default:
-    #[arg(short, long, action = clap::ArgAction::Set, default_value_t=stdout().is_terminal())]
-    colorize: bool,
+    /// When to colorize output (default: auto)
+    #[arg(long, value_enum, value_name = "WHEN",
+        num_args = 0..=1, default_missing_value = "always",
+        require_equals = true)]
+    color: Option<logging::ColorChoice>,
+
+    /// Deprecated: use --color=WHEN
+    #[arg(short = 'c', long = "colorize", hide = true, value_name = "BOOL")]
+    colorize: Option<bool>,
 
     /// Verbose mode
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -880,7 +884,8 @@ fn mount(cli: Cli) -> std::process::ExitCode {
     // TODO: centralize this on the top level CLI
     // First: the FUSE path below reports its failures with error!(), which
     // says nothing at all until this has run.
-    logging::setup(cli.verbose, cli.colorize);
+    let color = cli.color.or(cli.colorize.map(logging::ColorChoice::from)).unwrap_or_default();
+    logging::setup(cli.verbose, color);
 
     let (via_fuse, options) = take_fuse_option(&cli.options);
 
