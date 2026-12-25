@@ -76,13 +76,13 @@ fn same_leaf_as_prev(paths: &Paths<'_>, i: &BtreeInsertEntry,
     core::mem::replace(prev, leaf) == leaf
 }
 
-/// Whether update @idx's leaf is the one after's: @next carries the one after's
-/// to the next call, for the updates in order, each leaf loaded once.
-fn same_leaf_as_next(paths: &Paths<'_>, u: &[BtreeInsertEntry], idx: usize,
+/// Whether update @idx's leaf, @i's, is the one after's: @next carries the one
+/// after's to the next call, for the updates in order, each leaf loaded once.
+fn same_leaf_as_next(paths: &Paths<'_>, u: &[BtreeInsertEntry], idx: usize, i: &BtreeInsertEntry,
                      next: &mut Option<(usize, NodePtr<BtreeBkeyCachedCommon>)>) -> bool {
     let leaf = match next.take() {
         Some((n, l)) if n == idx => l,
-        _ => insert_l(paths, &u[idx]),
+        _ => insert_l(paths, i),
     };
     *next = u.get(idx + 1).map(|n| (idx + 1, insert_l(paths, n)));
     next.is_some_and(|(_, l)| l == leaf)
@@ -1049,7 +1049,7 @@ impl BtreeTrans<'_> {
                 u64s_delta += if !k.k.key_type().is_deleted() { i32::from(k.k.u64s) } else { 0 };
                 u64s_delta -= i32::from(i.old_btree_u64s);
 
-                if !same_leaf_as_next(&pu.paths, pu.updates, idx, &mut next_leaf) && !self.has_interior_updates() {
+                if !same_leaf_as_next(&pu.paths, pu.updates, idx, i, &mut next_leaf) && !self.has_interior_updates() {
                     let b = leaf(&pu.paths, i);
 
                     if unlikely(b.needs_merge(b.contents(), fs, u64s_delta)) {

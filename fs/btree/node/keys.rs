@@ -180,7 +180,10 @@ impl<'a> NodeContentsView<'a> {
     }
 
     pub fn set(&self, set: usize) -> BsetTree<'a> {
-        let t = &self.contents.sets()[set];
+        self.bset_tree(set, &self.contents.sets()[set])
+    }
+
+    fn bset_tree(&self, set: usize, t: &'a BsetTreeEntry) -> BsetTree<'a> {
         let aux = AuxTree::new(t, self.aux);
         /* its extent the set table's, as C's bset_tree's: its end isn't a load of its u64s */
         let extent = &self.buf[t.data_offset as usize..t.end_offset as usize];
@@ -192,7 +195,7 @@ impl<'a> NodeContentsView<'a> {
 
     pub fn sets(&self) -> impl Iterator<Item = BsetTree<'a>> + use<'a> {
         let keys = *self;
-        (0..self.contents.sets().len()).map(move |set| keys.set(set))
+        self.contents.sets().iter().enumerate().map(move |(set, t)| keys.bset_tree(set, t))
     }
 
     pub fn last_set(&self) -> BsetTree<'a> {
