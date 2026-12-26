@@ -74,7 +74,7 @@ impl KeyInsert {
     /// @iter, a path's at @keys' node, which is at @pos, fixed for the insert.
     pub(crate) fn fix(&self, iter: &mut KeyIter, keys: &NodeContentsView<'_>, pos: &Bpos) {
         if self.moved() {
-            iter.fix(keys, keys.node().c.level.get(), keys.bkey_to_bset(self.where_), self.where_,
+            iter.fix(keys, keys.node().c.level.get(), keys.bkey_to_bset(self.where_).set, self.where_,
                      self.clobber_u64s, self.new_u64s, self.modified, pos);
         } else if let Some(k) = self.modified {
             iter.fix_key_modified(keys, k, pos);
@@ -119,7 +119,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
 
     if let Some(k) = k {
         let needs_whiteout = {
-            let set = b.keys(b.contents()).bkey_to_bset(k);
+            let set = b.keys(b.contents()).bkey_to_bset(k).set;
             let mut t = b.set_mut(set);
 
             let key = t.set_deleted(k);
@@ -290,7 +290,7 @@ impl BtreeTrans<'_> {
         if ins.moved() {
             let keys = b.keys(b.contents());
             /* as in C, the caller's iterator isn't fixed for the key modified */
-            node_iter.fix(&keys, level, keys.bkey_to_bset(ins.where_), ins.where_, ins.clobber_u64s, ins.new_u64s,
+            node_iter.fix(&keys, level, keys.bkey_to_bset(ins.where_).set, ins.where_, ins.clobber_u64s, ins.new_u64s,
                           None, pos);
 
             if self.verify_iterators() {

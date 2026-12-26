@@ -394,7 +394,7 @@ impl BtreeNode {
     fn __verify_insert_pos(&self, contents: &NodeContents, where_: u16, insert: ThinRef<'_, BkeyP>,
                            clobber_u64s: u16) {
         let keys = self.keys(contents);
-        let t = keys.set(keys.bkey_to_bset(where_));
+        let t = keys.bkey_to_bset(where_);
         let next = where_ + clobber_u64s;
 
         if let Some(prev) = t.bkey_prev_all(where_) {
@@ -421,7 +421,7 @@ impl BtreeNode {
     #[cold]
     pub fn bfloat_to_text(&self, contents: &NodeContents, out: &mut Printbuf, k: u16) {
         let keys = self.keys(contents);
-        let t = keys.set(keys.bkey_to_bset(k));
+        let t = keys.bkey_to_bset(k);
 
         let AuxTree::Ro(f) = t.aux else { return };
 
@@ -445,13 +445,13 @@ impl BtreeNode {
 
 /* Bkey utility code */
 
-impl NodeContentsView<'_> {
-    pub fn bkey_to_bset(&self, k: u16) -> usize {
-        let i = self.contents().sets().iter().position(|t| k <= t.end_offset)
+impl<'a> NodeContentsView<'a> {
+    pub fn bkey_to_bset(&self, k: u16) -> BsetTree<'a> {
+        let (set, t) = self.contents().sets().iter().enumerate().find(|(_, t)| k <= t.end_offset)
             .unwrap_or_else(|| panic!("key at {k}, past the end of the node's last set"));
 
-        ebug_assert!(k >= self.contents().sets()[i].first_offset());
-        i
+        ebug_assert!(k >= t.first_offset());
+        self.bset_tree(set, t)
     }
 }
 

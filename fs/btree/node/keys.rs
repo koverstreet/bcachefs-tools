@@ -183,7 +183,7 @@ impl<'a> NodeContentsView<'a> {
         self.bset_tree(set, &self.contents.sets()[set])
     }
 
-    fn bset_tree(&self, set: usize, t: &'a BsetTreeEntry) -> BsetTree<'a> {
+    pub(super) fn bset_tree(&self, set: usize, t: &'a BsetTreeEntry) -> BsetTree<'a> {
         let aux = AuxTree::new(t, self.aux);
         /* its extent the set table's, as C's bset_tree's: its end isn't a load of its u64s */
         let extent = &self.buf[t.data_offset as usize..t.end_offset as usize];

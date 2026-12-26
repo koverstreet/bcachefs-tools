@@ -582,7 +582,7 @@ impl KeyIter {
 
             for set in self.sets() {
                 let t = keys.bkey_to_bset(set.k);
-                prt!(&mut buf, " [{t} {}]", set.k - keys.contents().sets()[t].first_offset());
+                prt!(&mut buf, " [{} {}]", t.set, set.k - t.first_offset());
             }
 
             Log::NO_FS.err(&buf);
@@ -651,7 +651,7 @@ impl KeyIter {
         prt!(&mut buf, "btree node iter with {}/{} sets:\n", self.__used(), keys.contents().sets().len());
 
         for set in self.sets() {
-            let t = keys.bkey_to_bset(set.k);
+            let t = keys.bkey_to_bset(set.k).set;
             let Ok(u) = keys.key_at(set.k).unpack(b);
             prt!(&mut buf, "set {t} key {}: {u}\n", set.k);
         }
