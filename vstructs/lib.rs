@@ -96,7 +96,10 @@ macro_rules! bug {
 #[doc(hidden)]
 #[inline(always)]
 pub fn abort() -> ! {
-    core::intrinsics::abort()
+    #[cfg(bch_abort_immediate)]
+    { core::intrinsics::abort_immediate() }
+    #[cfg(not(bch_abort_immediate))]
+    { core::intrinsics::abort() }
 }
 
 // The kernel build's panic!(), assert!()s and unreachable!(): bug!(), bug_on!(),
