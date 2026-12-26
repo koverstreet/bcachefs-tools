@@ -240,6 +240,11 @@ impl<B: Buf> Vector<B> {
         }
     }
 
+    pub fn cursor_at_partition_point(&mut self, pred: impl FnMut(&B::Elem) -> bool) -> Cursor<'_, B> {
+        let at = self.partition_point(pred);
+        Cursor { vec: self, at }
+    }
+
     /// Retains only the elements specified by the predicate.
     ///
     /// In other words, remove all elements `e` such that `f(&mut e)` returns false.
@@ -529,6 +534,32 @@ impl<B: Buf + Default> Default for Vector<B> {
     fn default() -> Self {
         Vector(B::default())
     }
+}
+
+/// A position between a vector's elements, not at one.
+pub struct Cursor<'v, B: Buf> {
+    pub(crate) vec: &'v mut Vector<B>,
+    pub(crate) at:  usize,
+}
+
+impl<B: Buf> Cursor<'_, B> {
+    fn split(&self) -> (&[B::Elem], &[B::Elem]) {
+        invariant!(self.at <= self.vec.len());
+        self.vec.split_at(self.at)
+    }
+
+    fn split_mut(&mut self) -> (&mut [B::Elem], &mut [B::Elem]) {
+        invariant!(self.at <= self.vec.len());
+        self.vec.split_at_mut(self.at)
+    }
+
+    pub fn prev(&self) -> Option<&B::Elem> { self.split().0.last() }
+    pub fn next(&self) -> Option<&B::Elem> { self.split().1.first() }
+    pub fn next_mut(&mut self) -> Option<&mut B::Elem> { self.split_mut().1.first_mut() }
+    pub fn rest_mut(&mut self) -> &mut [B::Elem] { self.split_mut().1 }
+    pub fn advance(&mut self) { self.at += usize::from(self.at < self.vec.len()) }
+    pub fn remove_next(&mut self) -> Option<B::Elem> { self.vec.pop_at(self.at) }
+    pub fn is_full(&self) -> bool { self.vec.is_full() }
 }
 
 /// Iterate the vector with references to each element.

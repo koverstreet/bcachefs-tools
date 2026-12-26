@@ -12,7 +12,7 @@ use core::fmt;
 use core::iter;
 use core::marker::PhantomData;
 use core::mem::{ManuallyDrop, MaybeUninit};
-use crate::data_structures::vector::{Buf, Vector};
+use crate::data_structures::vector::{Buf, Cursor, Vector};
 use pin_init::Zeroable;
 
 mod sealed {
@@ -323,6 +323,13 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     }
 }
 
+impl<B: Buf<Error = CapacityError>> Cursor<'_, B> {
+    pub fn try_insert(&mut self, element: B::Elem) -> Result<(), CapacityError<B::Elem>> {
+        invariant!(self.at <= self.vec.len());
+        self.vec.try_insert(self.at, element)
+    }
+}
+
 impl<B: Buf<Error = CapacityError>> Vector<B> {
     /// Push `element` to the end of the vector.
     ///
@@ -382,6 +389,7 @@ impl<B: Buf<Error = CapacityError>> Vector<B> {
             panic_oob!("try_insert", index, self.len())
         }
         self.try_push(element)?;
+        invariant!(index < self.len());
         self[index..].rotate_right(1);
         Ok(())
     }
