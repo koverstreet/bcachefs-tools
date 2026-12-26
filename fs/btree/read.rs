@@ -786,9 +786,10 @@ fn sort_bsets(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, runs: &mut So
         contents.bufs.data_mut()[..end].copy_from_slice(&sorted.u64s()[..end]);
     }
 
-    contents.nsets = 1;
+    contents.clear_sets();
     b.flags.set_nr_written_bsets(1, Relaxed);
-    contents.set_bset(0, (offset_of!(Head<BtreeNodeFirstEntry>, keys) / 8) as u16);
+    let set = contents.push_set((offset_of!(Head<BtreeNodeFirstEntry>, keys) / 8) as u16);
+    contents.set_bset_end(set);
 
     let i = &mut contents.data_mut().keys;
     i.journal_seq = Le64::new(journal_seq);

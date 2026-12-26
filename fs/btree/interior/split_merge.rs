@@ -492,7 +492,7 @@ fn alloc_dst<'u>(update: &'u InteriorUpdate<'_>, srcs: &[Node<'_>],
     let mut n = update.alloc_node(srcs[0].c.level());
     let mut v = n.locked();
     let (node, contents) = (v.node(), v.contents_mut());
-    assert!(contents.nsets == 1, "packing into a node with {} bsets", contents.nsets);
+    assert!(contents.sets().len() == 1, "packing into a node with {} bsets", contents.sets().len());
 
     reserve::set_range(node, contents, min_key, max_key);
 

@@ -62,7 +62,7 @@ use crate::btree::path::{LockedNode, NodeLock};
 use crate::btree::read::node_ondisk_to_text;
 use crate::btree::write::BsetWrite;
 use crate::data::extents_format::BKEY_BTREE_PTR_U64s_MAX;
-use crate::data_structures::{dst_room::DstRoomIn, fast_list::{Listed, Slot}, list::ListLinks};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstRoomIn, fast_list::{Listed, Slot}, list::ListLinks};
 use crate::debug::params::{btree_node_merging_disabled, debug_check_bset_lookups};
 use crate::format::{BtreeNodeFirstEntry, Bkey, BkeyField, BkeyFormat, BkeyType, Bset, BtreeNodeEntry};
 use crate::fs::Fs;
@@ -141,7 +141,6 @@ pub struct NodeContents {
 
 #[derive(MaybeZeroable)]
 pub struct NodeMeta {
-    pub nsets: u8,
     pub nr_key_bits: u8,
 
     pub format: BkeyFormat,
@@ -151,7 +150,7 @@ pub struct NodeMeta {
     pub unpack: [BkeyUnpackField; BkeyField::NR as usize],
 
     /* Sets of sorted keys - the real btree node: each set's bset and lookup table, by offset */
-    pub set: [BsetTreeEntry; MAX_BSETS as usize],
+    sets: ArrayVec<BsetTreeEntry, { MAX_BSETS as usize }, u8>,
 
     pub nr: BtreeNrKeys,
     /*
@@ -527,35 +526,28 @@ impl DerefMut for NodeContents {
 
 impl NodeMeta {
     pub fn sets(&self) -> &[BsetTreeEntry] {
-        invariant!(self.nsets as usize <= self.set.len());
-        &self.set[..self.nsets as usize]
+        &self.sets
     }
 
     pub fn sets_mut(&mut self) -> &mut [BsetTreeEntry] {
-        invariant!(self.nsets as usize <= self.set.len());
-        &mut self.set[..self.nsets as usize]
+        &mut self.sets
     }
 
-    /// A new set, at the end: its index.
-    pub fn push_set(&mut self) -> usize {
-        let i = self.nsets as usize;
-        assert!(i < self.set.len(), "a btree node with {i} bsets, of at most {}", self.set.len());
-        self.nsets += 1;
-        i
+    /// A new set, at the end, of the bset at @data_offset: its index.
+    pub fn push_set(&mut self, data_offset: u16) -> usize {
+        let mut t = BsetTreeEntry { data_offset, end_offset: data_offset, ..Default::default() };
+        t.set_no_aux_tree();
+        self.sets.push(t);
+        self.sets.len() - 1
     }
 
-    /// No sets: none with a bset, none with an aux tree.
     pub fn clear_sets(&mut self) {
-        self.nsets = 0;
-        for t in self.set.iter_mut() {
-            t.data_offset = u16::MAX;
-        }
-        self.set_no_aux_tree(0);
+        self.sets.clear();
     }
 
-    /// From set @from on, to the last there could be: none has an aux tree.
+    /// Sets @from on: none has an aux tree.
     pub fn set_no_aux_tree(&mut self, from: usize) {
-        for t in &mut self.set[from..] {
+        for t in self.sets.iter_mut().skip(from) {
             t.set_no_aux_tree();
         }
     }
@@ -576,7 +568,7 @@ impl NodeMeta {
      */
     pub fn should_compact_all(&self, fs: &Fs) -> bool {
         let mid_u64s_bits = (fs.btree_max_u64s().ilog2() + WRITE_SET_U64S_BITS) / 2;
-        self.set[1].u64s() > 1 << mid_u64s_bits
+        self.sets[1].u64s() > 1 << mid_u64s_bits
     }
 }
 
@@ -611,7 +603,7 @@ impl BtreeNode {
     }
 
     pub fn last_bset_written(&self, contents: &NodeContents) -> bool {
-        self.bset_written(contents.nsets as usize - 1)
+        self.bset_written(contents.sets.len() - 1)
     }
 
     /* Where writing all that's unwritten can end on disk: room past it is room on disk */

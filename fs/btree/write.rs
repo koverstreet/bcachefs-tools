@@ -425,7 +425,7 @@ fn submit_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, old: Btree
         let w = BsetWrite::build(unsafe { fs_ref.get() }, &mut WriteClaim(&b), contents,
                                  |fs, bytes| Some(Bounce::new(fs, bytes)));
         /* written - or with nothing to put on disk, all their keys overwritten */
-        b.flags.set_nr_written_bsets(contents.nsets, Relaxed);
+        b.flags.set_nr_written_bsets(contents.sets().len() as u8, Relaxed);
         w
     };
 
@@ -550,7 +550,7 @@ impl BsetWrite {
 
         let b = claim.0;
         let keys = claim.keys(contents);
-        let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets.into();
+        let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.sets().len();
         let whiteouts = b.unwritten_whiteouts();
         let mut runs = WriteSortRuns::default();
 
@@ -707,13 +707,13 @@ pub fn post_write_cleanup(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
     };
 
     let (b, contents) = (b.node(), b.contents_mut());
-    btree_node_set_needs_whiteout(b, contents, 0..contents.nsets.into());
+    btree_node_set_needs_whiteout(b, contents, 0..contents.sets().len());
 
     /*
      * If later we don't unconditionally sort down to a single bset, we have
      * to ensure this is still true:
      */
-    assert!(contents.set[0].end_offset as usize <= b.written_end());
+    assert!(contents.sets()[0].end_offset as usize <= b.written_end());
 
     maybe_new_bset(fs, b, contents);
     build_aux_trees(b, contents);
@@ -785,7 +785,7 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
     assert!(!b.bset_written(1));
     assert!(!b.flags.just_written(Relaxed));
 
-    if contents.nsets as u32 == MAX_BSETS &&
+    if contents.sets().len() == MAX_BSETS as usize &&
         !b.flags.write_in_flight(Relaxed) &&
         contents.should_compact_all(fs)
     {
@@ -793,14 +793,14 @@ pub(in crate::btree) fn init_next(trans: &BtreeTrans<'_>, b: &mut LockedNode<'_,
         reinit_iter = true;
     }
 
-    if b.contents().nsets as u32 == MAX_BSETS &&
+    if b.contents().sets().len() == MAX_BSETS as usize &&
         btree_node_compact(fs, b)
     {
         reinit_iter = true;
     }
 
     let (n, contents) = (b.node(), b.contents_mut());
-    assert!((contents.nsets as u32) < MAX_BSETS);
+    assert!(contents.sets().len() < MAX_BSETS as usize);
 
     maybe_new_bset(fs, n, contents);
     build_aux_trees(n, contents);
@@ -835,7 +835,7 @@ fn maybe_new_bset(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) {
  * pending write.
  */
 fn seal_pending_write(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents) -> bool {
-    let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.nsets.into();
+    let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.sets().len();
     let fs_ref = unsafe { BackRef::new(fs) };
     let Some(w) = BsetWrite::build(unsafe { fs_ref.get() }, &mut WriteClaim(b), contents, Bounce::try_new) else {
         return false;

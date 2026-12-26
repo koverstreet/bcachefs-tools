@@ -353,7 +353,7 @@ fn should_compact_bset_lazy(nr: &BtreeNrKeys, set: usize, t: &BsetTreeEntry) -> 
 
 fn should_compact_bset(b: &BtreeNode, contents: &NodeContents, set: usize, compacting: bool,
                        mode: CompactMode) -> bool {
-    let t = &contents.set[set];
+    let t = &contents.sets[set];
 
     if t.u64s() == contents.nr.bset_u64s[set] as usize {
         return false;
@@ -370,12 +370,12 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
     let write_block = b.written_end();
     let mut ret = false;
 
-    for set in 0..contents.nsets as usize {
-        let t = contents.set[set];
+    for set in 0..contents.sets.len() {
+        let t = contents.sets[set];
         /* the bset behind a pending write stays where that write can end on disk */
-        let behind_pending = b.flags.prev_write_pending(Relaxed) && set + 1 == contents.nsets as usize;
+        let behind_pending = b.flags.prev_write_pending(Relaxed) && set + 1 == contents.sets.len();
         let moved = (set != 0 && !b.bset_written(set) && !behind_pending)
-            .then(|| (t.data_offset as usize - ENTRY_KEYS, write_block.max(contents.set[set - 1].end_offset as usize)))
+            .then(|| (t.data_offset as usize - ENTRY_KEYS, write_block.max(contents.sets[set - 1].end_offset as usize)))
             .filter(|(src, dst)| src != dst);
 
         ret |= moved.is_some();
@@ -408,12 +408,12 @@ pub fn drop_whiteouts(b: &BtreeNode, contents: &mut NodeContents, mode: CompactM
 
 pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, start_idx: usize, end_idx: usize) {
     let shift = end_idx - start_idx - 1;
-    let sorting_entire_node = start_idx == 0 && end_idx == contents.nsets as usize;
+    let sorting_entire_node = start_idx == 0 && end_idx == contents.sets.len();
     let written = usize::from(b.flags.nr_written_bsets(Relaxed));
 
     assert!(end_idx <= written || start_idx >= written,
             "sorting bsets {start_idx}..{end_idx} of a node's {}, {written} of them written: written with unwritten",
-            contents.nsets);
+            contents.sets.len());
 
     let keys = b.keys(contents);
     let sets = &contents.sets()[start_idx..end_idx];
@@ -464,13 +464,11 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
         contents.bufs.data_mut()[first..][..u64s].copy_from_slice(&out.u64s()[NODE_U64S..][..u64s]);
     }
 
-    let nsets = contents.nsets as usize;
+    let nsets = contents.sets.len();
     contents.nr.bset_u64s[start_idx] += contents.nr.bset_u64s[start_idx + 1..end_idx].iter().sum::<u16>();
     contents.nr.bset_u64s.copy_within(end_idx..nsets, start_idx + 1);
-    contents.set.copy_within(end_idx..nsets, start_idx + 1);
-    contents.nsets -= shift as u8;
-    let nsets = contents.nsets as usize;
-    contents.nr.bset_u64s[nsets..].fill(0);
+    contents.sets.drain(start_idx + 1..end_idx);
+    contents.nr.bset_u64s[nsets - shift..].fill(0);
     if end_idx <= written {
         b.flags.set_nr_written_bsets((written - shift) as u8, Relaxed);
     }
@@ -511,7 +509,7 @@ impl BsetAppender<'_, '_> {
 pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: LockedNode<'_, BtreeNode>) {
     let start_time = Instant::now();
 
-    let nsets = b.contents().nsets;
+    let nsets = b.contents().sets.len();
     assert!(nsets == 1, "sorting into a node with {nsets} bsets");
 
     b.contents_mut().set_no_aux_tree(0);
@@ -543,7 +541,7 @@ pub fn btree_sort_into(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>, src: L
  */
 pub fn btree_node_compact(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> bool {
     let (b, contents) = (b.node(), b.contents_mut());
-    let nsets = contents.nsets as usize;
+    let nsets = contents.sets.len();
     let unwritten_idx = usize::from(b.flags.nr_written_bsets(Relaxed)).min(nsets);
     let mut ret = false;
 
@@ -557,7 +555,7 @@ pub fn btree_node_compact(fs: &Fs, b: &mut LockedNode<'_, BtreeNode, Write>) -> 
 }
 
 pub fn build_aux_trees(b: &BtreeNode, contents: &mut NodeContents) {
-    let nsets = contents.nsets as usize;
+    let nsets = contents.sets.len();
     let data = contents.data();
     let bounds = Bpos::from(data.min_key)..=Bpos::from(data.max_key);
 

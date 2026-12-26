@@ -323,7 +323,6 @@ impl BtreeTrans<'_> {
             contents.bufs = bufs;
         }
         assert!(contents.bufs.has_data(), "a node allocated with no buffer");
-        contents.nsets = 0;
         contents.sib_u64s[0].set(0);
         contents.sib_u64s[1].set(0);
         b.whiteout_u64s.set(0);

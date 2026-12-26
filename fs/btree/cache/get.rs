@@ -69,7 +69,7 @@ fn prefetch_aux(b: LockedNode<'_, BtreeNode>) {
     let aux = contents.bufs.aux().as_ptr();
     prefetch(aux);
 
-    for t in &contents.set[..contents.nsets as usize] {
+    for t in contents.sets() {
         let p = aux.wrapping_add(t.aux_data_offset as usize).cast::<u8>();
 
         prefetch(p.wrapping_add(L1_CACHE_BYTES * 0));

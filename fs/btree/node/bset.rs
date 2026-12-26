@@ -535,8 +535,6 @@ impl NodeMeta {
 impl NodeContents {
     /// The bset at @offset, with its first set's seq, as a new set.
     fn bset_init(&mut self, offset: u16, seq: Le64) {
-        let set = self.push_set();
-
         let buf = self.bufs.data_mut();
         let len = buf.len();
         let i: &mut Head<Bset> = cast_plain_mut(plain_bytes_mut(&mut buf[offset as usize..]))
@@ -545,7 +543,8 @@ impl NodeContents {
         i.seq = seq;
         i.set_big_endian(cfg!(target_endian = "big") as _);
 
-        self.set_bset(set, offset);
+        let set = self.push_set(offset);
+        self.set_bset_end(set);
     }
 }
 
