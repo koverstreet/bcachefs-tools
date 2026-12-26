@@ -297,6 +297,7 @@ fn trans_triggers_run(i: &BtreeInsertEntry) -> bool {
 
 /// The commit's transactional triggers - its updates', and those of the
 /// updates they queue.
+#[inline(never)]
 pub(crate) fn run_trans_triggers(t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
     let mut sort_id_start = 0;
 
