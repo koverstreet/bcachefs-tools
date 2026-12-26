@@ -131,6 +131,16 @@ fn set_up<P: UserPage>(b: &mut Bio<Holds<P>>, iter: &mut IovIter<'_>, offset: &m
     b.set_sector(*offset >> 9);
     b.with_vecs(|vecs| P::extract_pages(vecs, iter))?;
 
+    let len = b.range().len();
+    let unaligned = len & (SECTOR_SIZE as u32 - 1);
+    b.shrink(len - unaligned);
+    iter.revert(unaligned as usize);
+
+    if b.range().len() == 0 {
+        b.release();
+        return Err(Errcode::EFAULT_dio_read_pin_short.into());
+    }
+
     *offset += u64::from(b.range().len());
 
     if should_dirty {

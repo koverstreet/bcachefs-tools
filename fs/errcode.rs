@@ -853,6 +853,7 @@ xmacro! {
         (EINVAL, EINVAL_page_address_mismatch, 860),
         (EINVAL, dev_zones_invalid, 861),
         (ENOMEM, ENOMEM_dev_zones, 862),
+        (EFAULT, EFAULT_dio_read_pin_short, 863),
     }
 }
 

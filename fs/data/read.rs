@@ -736,6 +736,8 @@ impl<'a> Walk<'a> {
     fn fragment(&mut self, e: &Extent<'_>) -> (BioRange<'a>, Step) {
         let range = self.range();
         let bytes = e.sectors.min(range.len() >> 9) << 9;
+        assert!(bytes != 0, "a read's fragment of no bytes: {} left, of an extent of {} sectors",
+                range.len(), e.sectors);
         if bytes == range.len() {
             (range, Step::Last)
         } else {
