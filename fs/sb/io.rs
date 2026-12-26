@@ -290,7 +290,6 @@ pub struct SbCpu {
 
 pub trait SbField<S: State = Validated>: ArmOf<AnySbField<S>, Tag = u32> + ArmRef + InState<State = S> {
     const FIELD_TYPE: SbFieldType = SbFieldType(Self::TAG);
-    /// Each device has its own: copy_super() leaves it.
     const SINGLE_DEVICE: bool = SINGLE_DEVICE_SB_FIELDS.has(Self::FIELD_TYPE);
 }
 
@@ -327,7 +326,6 @@ pub trait SbFieldOps: SbField + InState {
     }
 }
 
-/// As bkey_fsck_err_on!() is a key's: `sb_err_on!(out, cond, errcode, "...")?`.
 #[macro_export]
 macro_rules! sb_err_on {
     ($out:expr, $cond:expr, $err:ident, $($msg:tt)*) => {
@@ -363,7 +361,6 @@ fn partial_entry(f: &AnySbField<Unvalidated>) -> Option<(usize, usize)> {
     (end.next_multiple_of(size_of::<u64>()) < len || past.iter().any(|&b| b != 0)).then_some((len, end))
 }
 
-/// A partial entry is an error here: a read has had repair() drop it.
 fn validate_at(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>, flags: ValidateFlags, err: &mut Printbuf)
     -> Result<(), BchError>
 {
@@ -372,7 +369,6 @@ fn validate_at(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>, flags: Validat
         else { return Ok(()) };
 
     let invalid = || Err(Errcode::invalid_sb_field_size.into());
-    // @len is the section's, min_len its arm's
     let too_short = |err: &mut Printbuf, len: usize| {
         write!(err, "too short ({} < {min_len} bytes)", len - FIELD_HEAD);
         invalid()
@@ -392,8 +388,7 @@ fn validate_at(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>, flags: Validat
 const FIELD_NR: usize = SbFieldType::NR as usize;
 
 impl AnySbField<Unvalidated> {
-    /// By the tag, not typed(): it's what finds a partial entry, which
-    /// typed() can't read the arm past.
+    /// By the tag: typed() can't read an arm with a partial entry.
     fn entries_end(&self) -> Option<usize> {
         AnySbField_by_tag!(self.type_.get(), A => <A<Validated> as SbFieldOps>::entries_end(self.payload()),
                              _ => None).map(|end| FIELD_HEAD + end)
@@ -431,7 +426,7 @@ fn field_validate(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>,
         err.newline();
         field_to_text(err, None, sb, f);
     } else if !field_err.as_str().is_empty() {
-        // repaired as read: read_super() prints it
+        // a repair at read: read_super() prints it
         write!(err, "Superblock section {name}: {}", field_err.as_str());
         err.newline();
     }
@@ -512,7 +507,7 @@ pub fn normalize<S: SbState>(sb: &mut Sb<S>) {
     #[cfg(kernel)]
     if sb.shard_inums_nbits() == 0 {
         let btree_node_bytes = u64::from(sb.btree_node_size()) << 9;
-        // the members, as C reads them - not yet validated
+        // not validated yet: a member that isn't there counts as empty
         let fs_size = (0..sb.number_of_devices()).map(|i| {
             let m = members::sb_member(sb, i).unwrap_or_else(zeroed);
             m.nbuckets.get() * u64::from(m.bucket_size.get())
@@ -664,8 +659,6 @@ impl MetadataVersion {
         names::name_of(self)
     }
 
-    /// The newest version this one knows of the same major - itself at major
-    /// 0.
     pub fn latest_compatible(self) -> Self {
         if self.major() == 0 {
             return self;
@@ -682,16 +675,12 @@ impl ToText for MetadataVersion {
 display_via_to_text!(MetadataVersion);
 
 impl Fs {
-    /// Whether features of @version may be used, without asking:
     pub(crate) fn incompat_feature_allowed(&self, version: MetadataVersion) -> bool {
         version <= self.sb.version_incompat.get() ||
             (self.feature(SbFeature::incompat_version_field) &&
              version <= self.sb.version_incompat_allowed.get())
     }
 
-    /// Make the filesystem incompatible with versions before @version, if
-    /// that's allowed, writing the superblock. If it isn't, the first request
-    /// for each version says so.
     pub fn set_version_incompat(&self, version: MetadataVersion) -> Result<(), BchError> {
         if self.incompat_feature_allowed(version) {
             let mut sb = self.sb_lock();
@@ -702,7 +691,6 @@ impl Fs {
             return Ok(());
         }
 
-        // a bit per minor: one major
         const _: () = assert!(MetadataVersion::CURRENT.major() == 1);
         let minor = version.minor() as usize;
         let requested = &self.incompat_versions_requested;
@@ -715,8 +703,6 @@ impl Fs {
         self.throw(Errcode::may_not_use_incompat_feature)
     }
 
-    /// Mark the filesystem as using @feature, writing the superblock if it
-    /// didn't - checked again under sb_lock.
     pub(crate) fn set_feature(&self, feature: SbFeature) {
         let mut sb = self.sb_lock();
         if !self.feature(feature) {
@@ -725,9 +711,7 @@ impl Fs {
         }
     }
 
-    /// Allow incompatible features up to the filesystem's version, as an
-    /// upgrade to it would have: version_upgrade=incompatible, set at
-    /// runtime.
+    /// version_upgrade=incompatible, set at runtime.
     pub(crate) fn upgrade_incompat(&self) {
         let mut sb = self.sb_lock();
         let (v, allowed) = (self.sb.version.get(), self.sb.version_incompat_allowed.get());
@@ -749,13 +733,8 @@ impl Fs {
     }
 }
 
-/// A superblock newer than this version brought down to it - what it's at
-/// and what it allows - and the compat bits this version doesn't know
-/// cleared: whether it was newer.
-///
 /// The superblock only: c->sb keeps the version it's coming from, which
-/// sb_set_downgrade() wants next, until the write's sb_update() brings
-/// it up to date.
+/// sb_set_downgrade() wants next, until the write's sb_update().
 pub(crate) fn check_version_downgrade(fs: &Fs, sb: &mut SbLockGuard<'_>) -> bool {
     let current = MetadataVersion::CURRENT;
     let s = sb.sb_mut();
@@ -777,10 +756,9 @@ pub(crate) fn check_version_downgrade(fs: &Fs, sb: &mut SbLockGuard<'_>) -> bool
     current < fs.sb.version.get()
 }
 
-/// The superblock at @new, and allowing incompatible features up to it if
-/// @incompat; a new major empties the downgrade section, which is for
-/// downgrades within one - empties, not deletes: a write calls the from_cpu()
-/// of each section there is.
+/// A new major empties the downgrade section, which is for downgrades within
+/// one - empties, not deletes: a write calls from_cpu() only for the sections
+/// there are.
 pub(crate) fn sb_upgrade(fs: &Fs, sb: &mut SbLockGuard<'_>, new: MetadataVersion, incompat: bool) {
     if new.major() > sb.sb().version.get().major() {
         let empty = <SbFieldDowngrade<Unvalidated> as ArmRef>::MIN_LEN.div_ceil(size_of::<u64>());
@@ -846,7 +824,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     }
     write!(out, "Devices:\t{}\n", sb.number_of_devices());
 
-    // a type past SbFieldTypes' bits - a newer version's - is listed after the set
+    // a newer version's types, past SbFieldTypes', are listed last
     let types = || sb.start.iter().map(|f| SbFieldType(f.type_.get()));
     let fits = |t: &SbFieldType| SbFieldTypes::try_of(*t).is_some();
     let have: SbFieldTypes = types().filter(fits).collect();
@@ -979,15 +957,13 @@ impl DiskSb {
         self.sb().field::<F>()
     }
 
-    /// To edit: a field past the section's end is no write it will carry -
-    /// whole_mut() for all of it, if it's all there.
+    /// An older version's section may stop short of the newer fields:
+    /// whole_mut() has them all, if it's whole.
     pub fn field_mut<F: SbSection + ?Sized>(&mut self) -> Option<&mut F::Arm> {
         self.mark_dirty(F::Arm::FIELD_TYPE);
         self.arm_mut::<F>()
     }
 
-    /// Section @ty edited: to_cpu() it, after the next write, if this is the
-    /// filesystem's - a type past SbFieldTypes' bits has none.
     fn mark_dirty(&mut self, ty: SbFieldType) {
         if let Some(t) = SbFieldTypes::try_of(ty) {
             self.dirty |= t;
@@ -1012,8 +988,7 @@ impl Drop for SbIo {
 
 const SB_BIO_FITS: &str = "the superblock's buffer, or the scratch, into the bio realloc() sized for the buffer";
 
-/// @bio, made again if it has fewer bvecs than @buf maps to: apart from the
-/// buffer, so one that failed is made again next time.
+/// Apart from the buffer, so a bio that failed is made again next time.
 fn bio_fit(bio: &mut SbBio, buf: &[u8]) -> Result<(), BchError> {
     let nr = buf_nr_bvecs(buf.as_ptr().cast_mut(), buf.len());
     if bio.as_ref().is_some_and(|b| usize::from(b.bio().max_vecs()) >= nr) {
@@ -1035,9 +1010,6 @@ impl SbIo {
         self.s_bdev_file.as_ref().map(BdevFile::bdev)
     }
 
-    /// Room for a superblock of @u64s - 0, the minimum: with a device, at
-    /// least its logical block, not past what the superblock's layout allows -
-    /// -ENOSPC - and the bio grown to map it.
     fn realloc(&mut self, u64s: u32) -> Result<(), BchError> {
         let Some(bdev) = self.s_bdev_file.as_ref().map(BdevFile::bdev) else {
             return self.buf.reserve(u64s, 0);
@@ -1054,8 +1026,6 @@ impl SbIo {
         bio_fit(&mut self.bio, self.buf.buffer())
     }
 
-    /// A buffer for reading a superblock of @bytes into - zeroed, a power of
-    /// two, at least the device's logical block - and the bio grown to map it.
     fn read_buf(&mut self, bytes: usize) -> Result<SbStorage, BchError> {
         let bdev = self.s_bdev_file.as_ref().expect("a superblock read with no device open").bdev();
         let size = bytes.max(logical_block_size(bdev) as usize).next_power_of_two();
@@ -1071,9 +1041,8 @@ impl SbHandle {
         self.io_mut().realloc(u64s)
     }
 
-    /// The defaults an older version left unset, filled in - before the
-    /// filesystem's copy is made, which has no defaults of its own: an unset
-    /// version_upgrade_complete would read as 0 there.
+    /// Before the filesystem's copy is made, which has no defaults of its own:
+    /// an unset version_upgrade_complete would read as 0 there.
     pub fn set_compat_defaults(&mut self) -> Result<(), BchError> {
         let s = self.sb_mut();
         let version = s.version.get();
@@ -1280,7 +1249,6 @@ fn rewrite_primary_super(sb: &mut SbHandle) -> Result<(), BchError> {
     io.write_fua(sector, bytes)
 }
 
-/// The shim's buffered open, without direct_io: nothing, in the kernel.
 fn open_buffered(opts: &OptsGiven) -> c::blk_mode_t {
     #[cfg(not(kernel))]
     return if !opts.direct_io_or_default() { c::BLK_OPEN_BUFFERED } else { 0 };
@@ -1291,9 +1259,6 @@ fn open_buffered(opts: &OptsGiven) -> c::blk_mode_t {
     }
 }
 
-/// For a device whose logical block is bigger than the filesystem's: in
-/// userspace, buffered IO instead - the read's to be retried, direct_io off.
-/// Whether it is.
 fn buffered_instead(opts: &mut OptsGiven) -> bool {
     #[cfg(not(kernel))]
     {
@@ -1331,7 +1296,6 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
     let open = |mode: c::blk_mode_t, holder: *const Holder| {
         // the block layer takes any holder as an exclusive claim
         let holder = if mode & c::BLK_OPEN_EXCL != 0 { holder } else { core::ptr::null() };
-        // SAFETY: a C string, and our holder or none; the ops are static
         #[cfg(kernel)]
         let ops = &raw const crate::init::dev::HOLDER_OPS;
         #[cfg(not(kernel))]
@@ -1349,11 +1313,8 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
     }
 
     let file = file.inspect_err(|e| {
-        // Detail only - read_super() has already printed the path and
-        // the errno, and repeating them here just gets the same words
-        // twice. The errno alone is not actionable: what the user needs is
-        // what we asked the block layer for, since that - not the device -
-        // is usually what's wrong.
+        // read_super() prints the path and errno: what we asked for is
+        // usually what's wrong
         prt!(err, "  requested {}{}\n",
              if io.mode & c::BLK_OPEN_WRITE != 0 { "read-write" } else { "read-only" },
              if io.mode & c::BLK_OPEN_EXCL != 0 { ", exclusive" } else { "" });
@@ -1374,13 +1335,9 @@ fn read_super_and_backups(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc
     let mut storage = io.read_buf(size_of::<Head<Sb>>())?;
 
     let (sb_offset, primary_bad) = if let Some(offset) = opts.sb {
-        // a superblock asked for, for recovery or debugging: that one, no
-        // scan or fallback
         read_one_super(io, &mut storage, offset, err)?;
         (offset, false)
     } else {
-        // the primary first, for its layout; the layout's own sector if it
-        // can't be read
         let mut primary_err = Printbuf::new();
         match read_one_super(io, &mut storage, Sb::SECTOR.into(), &mut primary_err) {
             Ok(()) => {
@@ -1434,17 +1391,15 @@ fn read_super_err(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>
     }
 }
 
-/// The superblock of the device at @path, opened as @opts says - why not, or
-/// what reading a backup instead took, into @out. An exclusive open claims
-/// the device for @holder.
+/// Why it failed, or what reading a backup took, goes into @out. An exclusive
+/// open claims the device for @holder.
 pub fn read_super_to(path: &CStr, opts: &mut OptsGiven, holder: Option<&Arc<Holder>>, out: &mut Printbuf)
     -> Result<SbHandle, BchError>
 {
     let mut err = Printbuf::new();
     let ret = read_super_err(path, opts, holder, &mut err);
 
-    // @err goes mid-message: a reason that came back unterminated would run
-    // into whatever's printed next
+    // mid-message: unterminated, it runs into what's printed next
     err.ensure_trailing_newline();
 
     let name = path.to_bytes();
@@ -1517,9 +1472,6 @@ impl<'a> SbWrite<'a> {
         self.flags |= SbWriteFlags::bringup;
     }
 
-    /// @was_new from a test-and-set: the superblock changed if it was, and
-    /// whether it was - a different question from whether to write - is
-    /// returned.
     pub fn record(&mut self, was_new: bool) -> bool {
         if was_new {
             self.dirty();
@@ -1527,8 +1479,7 @@ impl<'a> SbWrite<'a> {
         was_new
     }
 
-    /// fsck error @err silenced - expected, not damage - in the ext section,
-    /// recorded: whether it wasn't already.
+    /// Whether it wasn't already.
     pub fn set_err_silent(&mut self, err: SbErrorId) -> bool {
         let ext = self.field_mut::<SbFieldExt<Validated>>()
             .expect("an ext section: a mounted filesystem's superblock has one");
@@ -1537,15 +1488,13 @@ impl<'a> SbWrite<'a> {
         self.record(!was)
     }
 
-    /// Compat feature @compat set, recorded: whether it wasn't already.
+    /// Whether it wasn't already.
     pub fn set_compat(&mut self, compat: SbCompat) -> bool {
         let was = self.sb().compat.has(compat);
         self.sb_mut().compat |= compat;
         self.record(!was)
     }
 
-    /// The ext section, all of it: mount grows it to its full size, so a
-    /// mounted filesystem's has every field.
     pub fn ext_mut(&mut self) -> &mut SbFieldExtWhole {
         self.field_mut::<SbFieldExt<Validated>>().and_then(|e| e.whole_mut())
             .expect("a whole ext section: mount grows it to its full size")
@@ -1573,8 +1522,7 @@ impl<'a> SbWrite<'a> {
         self.dirty
     }
 
-    /// Write now, if dirtied, for an error to report; after, nothing is to
-    /// write until something is dirtied again.
+    /// For a caller that wants the write's error.
     pub fn flush(&mut self) -> Result<(), BchError> {
         if !core::mem::take(&mut self.dirty) {
             return Ok(());
@@ -1597,8 +1545,7 @@ impl core::ops::DerefMut for SbWrite<'_> {
     }
 }
 
-/// An error writing is the write's to report; as C's guard, nothing here to
-/// return it to.
+/// The write reports its own error: there's nothing here to return it to.
 impl Drop for SbWrite<'_> {
     fn drop(&mut self) {
         let _ = self.flush();
@@ -1664,9 +1611,6 @@ fn head_of(buf: &[u8]) -> &Head<Sb> {
 }
 
 impl DiskSb {
-    /// Room for a superblock of @u64s - 0, the minimum - in a buffer a power
-    /// of two, at least @min bytes: grown if it's smaller, the superblock kept
-    /// and zeroes after.
     fn reserve(&mut self, u64s: u32, min: usize) -> Result<(), BchError> {
         let size = bytes_for(u64s as usize).max(min).next_power_of_two();
         if self.buffer_size() >= size {
@@ -1690,9 +1634,8 @@ impl DiskSb {
         self.data.as_mut().map_or(&mut [], |r| plain_bytes_mut(r.elems_mut()))
     }
 
-    /// The section at @off - or a new one of type @ty at the end, None -
-    /// resized in place to @u64s, those after it moved: grown, zeroed; 0,
-    /// deleted. Its offset, if it's still there. The buffer must have room.
+    /// @off None makes a new section at the end; @u64s 0 deletes it. The
+    /// buffer must have room.
     fn field_resize_at(&mut self, ty: SbFieldType, off: Option<usize>, u64s: u32) -> Option<usize> {
         let new = u64s as usize * size_of::<u64>();
         let (sb_u64s, end) = (self.sb().u64s(), self.sb_bytes().len());
@@ -1753,9 +1696,7 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
         Some(())
     }
 
-    /// The section of type @ty resized to @u64s past its header - made if
-    /// there's none - with the superblock grown to hold it, and what's grown
-    /// with it: its offset, None if there's no room.
+    /// @u64s past its header; made if there's none. None if there's no room.
     fn field_resize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<usize> {
         self.mark_dirty(ty);
         let u64s = (FIELD_HEAD / size_of::<u64>()) as u32 + u64s;
@@ -1855,8 +1796,7 @@ pub struct DevSbMut<'a> {
 }
 
 impl<'a> DevSbMut<'a> {
-    /// @ca's, from the split that hands each device's superblock out once,
-    /// and so its scratch: None if it has none, not attached.
+    /// None if @ca has none: not attached.
     fn take(fs_sb: &'a Sb, devs: &mut members::DevPieces<'a, at!(Fs.sb), field!(disk_sb)>,
             ca: &'a Dev)
         -> Option<Self>
@@ -1868,7 +1808,6 @@ impl<'a> DevSbMut<'a> {
 }
 
 impl Fs {
-    /// That @ca's superblock is the one @sb locks: sb_lock is ours, @ca ours.
     fn dev_sb_check(&self, sb: &SbLockGuard<'_>, ca: &Dev) {
         assert!(core::ptr::eq(sb.lock(), &*self.sb), "dev_sb(): another filesystem's sb_lock");
         assert!(core::ptr::eq(ca.fs(), self), "dev_sb(): another filesystem's device {}", ca.dev_idx);
@@ -1912,7 +1851,7 @@ impl DevSbMut<'_> {
         self.resize().field_delete(F::Arm::FIELD_TYPE)
     }
 
-    /// Its layout, edited by @f - and the device's copy, sb_layout, with it.
+    /// And the device's copy, sb_layout, with it.
     pub fn edit_layout<R>(&mut self, f: impl FnOnce(&mut SbLayout) -> R) -> R {
         let layout = &mut self.io.buf.sb_mut().layout;
         let ret = f(layout);
@@ -1954,8 +1893,7 @@ impl SbResize for DevSbResize<'_> {
 }
 
 impl Fs {
-    /// @devs' superblocks, to edit together - as dev_sb_mut() gives each, and
-    /// None for one with none, not attached. Panics if one's twice in @devs.
+    /// Panics if a device is in @devs twice.
     pub fn dev_sbs_mut<'a, C>(&self, sb: &'a mut SbLockGuard<'_>, devs: &'a [RefGuard<C>])
         -> impl Iterator<Item = Option<DevSbMut<'a>>>
     where
@@ -1971,12 +1909,9 @@ impl Fs {
     }
 }
 
-/// Superblock IOs to devices, submitted together and waited on together: the
-/// superblock write's fan-outs - the read-backs, then each round of writes, a
-/// SbIos each. Each IO borrows
-/// its device's superblock, its bio and buffer or scratch, for 'g, as long
-/// as the SbIos: nothing reaches them till it's waited on and gone, and
-/// each IO's result is its bio's then - DevSbMut::io_result().
+/// The superblock write's fan-outs, the read-backs and each round of writes:
+/// each IO borrows its device's superblock for 'g, so nothing reaches it until
+/// the SbIos is waited on and gone.
 pub struct SbIos<'g> {
     gather: Scope<'g, (), waiter::Sync>,
 }
@@ -2080,12 +2015,9 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
         return Ok(());
     }
 
-    // Before a start has begun, the in-memory superblock holds what the open
-    // decided - version upgrade/downgrade, last_mount - for a start to act
-    // on; an open that never starts mustn't persist that. So a write before
-    // start is either part of bringing the filesystem up (as recovery's own
-    // are), or from an open that said it will never start, which skips
-    // those decisions:
+    // Before start, the superblock holds what the open decided - version
+    // upgrade/downgrade, last_mount - for start to act on, which an open that
+    // never starts mustn't persist:
     if !fs.flags.get(FsFlag::start_begun) &&
        !fs.opts().will_not_start.get() &&
        !flags.contains(SbWriteFlags::bringup) {
@@ -2120,10 +2052,6 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
 
     // Defer writing the superblock until filesystem initialization is
     // complete - don't write out a partly initialized superblock.
-    //
-    // An offline edit (will_not_start) on a filesystem that has never been
-    // started has nothing to defer to: say so, rather than let it report
-    // success having written nothing.
     if !sb.sb().initialized() {
         if !fs.opts().will_not_start.get() {
             return Ok(());
@@ -2173,11 +2101,11 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
     }
     s.set_big_endian(cfg!(target_endian = "big"));
 
-    // each section's from_cpu() - sb_to_fs() made those that make their own
+    // sb_to_fs() made the sections whose from_cpu() would make them
     for t in section_types(sb.sb(), |_| true) {
         AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::from_cpu(fs, sb), _ => Ok(()))?;
     }
-    // members_v2's, mirrored - as C, failing doesn't stop the write
+    // failing doesn't stop the write
     let _ = fs.sb_resize(sb).mirror_members_v1();
 
     for mut dev_sb in fs.dev_sbs_mut(sb, cas).flatten() {
@@ -2291,12 +2219,9 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
         None    => sb.sb().number_of_devices() as usize,
     };
 
-    // A restricted write is not trying to be readable on its own - by
-    // construction it skips devices that hold data. Asking
-    // can_read_fs_with_devs() about it would say no every time and take us
-    // read only. What matters is that the write landed somewhere: the
-    // previous superblock is still on every device, so the failure here is a
-    // missed update, not a lost one.
+    // A restricted write skips devices with data by design, so it can't be
+    // readable on its own: it only has to land somewhere, as the previous
+    // superblock is still on every device.
     let fatal = nr_wrote == 0 ||
         (devs.is_none() && !fs.can_read_fs_with_devs(&copies.written, degraded_flags, None));
 
@@ -2306,10 +2231,7 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
 
     let mut msg = fs.log().msg();
 
-    // A degraded write (wrote to fewer devices, but still enough to mount)
-    // repeats on every superblock write while a device is failing, so
-    // ratelimit it. A fatal failure goes emergency read-only below and always
-    // prints.
+    // a degraded write repeats every write while a device is failing
     if !fatal {
         static RATELIMIT: Ratelimit = Ratelimit::new();
         msg.ratelimit(&RATELIMIT);
@@ -2343,8 +2265,6 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
         msg.newline();
     }
 
-    // For a restricted write the leftovers are the devices we deliberately
-    // skipped, not devices that went away - don't call them offline.
     prt!(msg, "{}", if devs.is_some() { "Not written:\n" } else { "Offline devices:\n" });
     msg.indent_add(2);
     members::devs_mask_to_text(&mut msg, fs, sb.sb(), &sb_unwritten);
@@ -2357,17 +2277,10 @@ fn write_report(fs: &Fs, sb: &SbLockGuard<'_>, devs: Option<&DevsMask>, cas: &Wr
         fs.emergency_read_only(&mut msg);
         return fs.throw(Errcode::erofs_sb_err);
     }
-
-    // Not fatal: we wrote to fewer devices than we wanted, but enough that
-    // the filesystem still mounts. The superblock is on disk, so the caller
-    // got what it asked for - the message above is a warning, not a failure.
     Ok(())
 }
 
-/// write_super_locked(), then the new options made visible - after they're
-/// persistent - and timed. And what memory has of each section edited since
-/// the last write, by to_cpu() - not of what the write's from_cpu()s edited,
-/// which is memory's already.
+/// The new options made visible only once they're persistent.
 #[track_caller]
 fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
                     flags: SbWriteFlags) -> Result<(), BchError> {
@@ -2398,9 +2311,7 @@ fn sections_to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>, dirty: SbFieldTypes) -> Re
     })
 }
 
-/// The types this version knows of the sections @sb has that @keep passes -
-/// collected, for the walk borrows the superblock, and each type's ops are
-/// called with it.
+/// Collected: the walk borrows the superblock that each type's ops take.
 fn section_types(sb: &Sb, keep: impl Fn(&AnySbField) -> bool) -> ArrayVec<u32, FIELD_NR> {
     // validated: one of each type at most
     sb.start.iter().filter(|s| keep(s)).map(|s| s.type_.get()).filter(|&t| (t as usize) < FIELD_NR)
@@ -2417,42 +2328,11 @@ impl Fs {
         write_super_devs(self, sb, None, flags)
     }
 
-    /// Superblock write for a new replicas entry - the one that happens
-    /// constantly on a big multi device filesystem, because the journal
-    /// wanders and every device set it lands on is a new entry, and every
-    /// entry costs a barrier against the slowest disk in the fleet.
-    ///
-    /// Such a write may skip the devices that hold little metadata, because
-    /// an entry that doesn't reach them isn't lost: the previous superblock is
-    /// still on every device, the next fleet wide write catches them up, and a
-    /// mount that has only them rebuilds the replicas section from accounting
-    /// - see accounting_read_mem_fixups(), which does that on every mount
-    /// already.
-    ///
-    /// Start from every online device and drop rotating disks while the
-    /// metadata left behind stays under SB_SKIP_META_PCT. Dropping rather
-    /// than picking keeps the default on the safe side, and only a rotating
-    /// disk is ever dropped - an all-SSD filesystem keeps its whole fleet
-    /// however the metadata is spread.
-    ///
-    /// Cheapest first, because the number of devices dropped is the whole
-    /// point: with a budget of 10%, one disk holding 10% and ten holding 1%
-    /// each gets us one device unsorted and ten sorted. Sorted also lets us
-    /// stop at the first disk that doesn't fit - everything after it holds at
-    /// least as much.
-    ///
-    /// Metadata is btree only. Not journal: that's buckets allocated to the
-    /// journal, not the live entries in them, so it's both the wrong quantity
-    /// and a constantly moving one. Not sb either: every device has one and
-    /// they're all the same size, so it only dilutes the ranking - and on a
-    /// filesystem with little btree it would dominate, leaving every device
-    /// tied. Without it that case totals zero, and we write to everyone, which
-    /// is the right answer.
-    ///
-    /// This is the *only* caller allowed to write to a subset, which is why
-    /// it's named for the caller rather than for the mechanism: every other
-    /// superblock section stays fleet wide, so nothing else can go stale
-    /// behind us.
+    /// A new replicas entry, the most frequent write on a big filesystem, may
+    /// skip rotating disks holding little btree: an entry that misses them
+    /// isn't lost - the next full write catches them up, and a mount with only
+    /// them rebuilds replicas from accounting. The cheapest are skipped first,
+    /// to skip the most within SB_SKIP_META_PCT.
     #[track_caller]
     pub fn write_super_replicas_ret(&self, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let mut m = Vec::new();
@@ -2622,11 +2502,9 @@ pub fn sb_to_fs(fs: &Fs, sb: &mut SbLockGuard<'_>, src: &Sb) -> Result<(), BchEr
     disk_sb.sb_realloc(0)?;
     copy_super(&mut disk_sb, src)?;
 
-    // The sections whose from_cpu() would make them, made now, empty: a
-    // write calls the from_cpu() of each section there is. One there's no
-    // room for is left out, as its from_cpu() would have left it - but the
-    // extent type sizes, whose from_cpu() failed the write without room,
-    // fail the open instead.
+    // Made empty now, as a write calls from_cpu() only for the sections there
+    // are. Without room, one is left out, but for the extent type sizes, which
+    // fail the open.
     fn make<F: SbSection + ?Sized>(sb: &mut FsSbResize<'_>) -> Result<(), BchError> {
         sb.field_get_minsize::<F>(<F::Arm as ArmRef>::MIN_LEN.div_ceil(size_of::<u64>()) as u32)
             .map(drop).ok_or(Errcode::ENOSPC_sb.into())
