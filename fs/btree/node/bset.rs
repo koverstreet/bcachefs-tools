@@ -649,9 +649,10 @@ impl BsetTree<'_> {
         }
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn cmp_left(&self, l: u16, r: &Bpos) -> Ordering {
-        self.unpack_pos(l).cmp(r)
+        invariant!(l >= self.first_offset());
+        self.meta.cmp_left_in(self.bset, l - self.data_offset, r)
     }
 
     fn bkey_iter_cmp_p_or_unp(&self, l: u16, r_packed: Option<ThinRef<'_, BkeyP>>, r: &Bpos) -> Ordering {
@@ -665,6 +666,11 @@ impl BsetTree<'_> {
 }
 
 impl NodeMeta {
+    #[inline(never)]
+    fn cmp_left_in(&self, bset: &Bset, l: u16, r: &Bpos) -> Ordering {
+        self.unpack_pos_at(bset.as_bytes(), l as usize * size_of::<u64>()).cmp(r)
+    }
+
     /*
      * When keys compare equal, deleted keys compare first:
      *
