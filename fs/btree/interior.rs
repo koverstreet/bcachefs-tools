@@ -153,7 +153,7 @@ fn write_blocked<'a>(b: &'a BtreeNode, slot: u8, updates: &'a mut UpdatesGuard<'
     &mut updates.get_mut_of(&b.write_blocked)[usize::from(slot)]
 }
 
-fn pending_write<'a>(b: &'a BtreeNode, updates: &'a mut UpdatesGuard<'_>) -> &'a mut Option<BsetWrite> {
+pub(crate) fn pending_write<'a>(b: &'a BtreeNode, updates: &'a mut UpdatesGuard<'_>) -> &'a mut Option<BsetWrite> {
     updates.get_mut_of(&b.pending_write)
 }
 
@@ -183,7 +183,7 @@ pub struct FsBtreeInteriorUpdates {
     pub(crate) pool: Late<Mempool<BtreeUpdate>, StateLock>,
     #[pin]
     #[init(new_lock!(Updates::default(), (), "FsBtreeInteriorUpdates::lock"))]
-    lock: Placed<Locked<Mutex, Updates>, UpdatesLockAt>,
+    pub(crate) lock: Placed<Locked<Mutex, Updates>, UpdatesLockAt>,
     /*
      * btree_interior_update_commit_lock is needed for synchronization with
      * btree_node_update_key(): having the lock be at the filesystem level

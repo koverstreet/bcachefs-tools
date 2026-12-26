@@ -6,6 +6,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::cache::{node_mem_alloc, node_mem_free, BtreeCacheGuard,
     BtreeNodeCacheState as State, FsBtreeCache, OwnedNode};
+use crate::btree::interior::{pending_write, UpdatesGuard};
 use crate::btree::node::BtreeNode;
 use crate::data_structures::list::Walk;
 use crate::errcode::{BchError, Errcode};
@@ -75,7 +76,8 @@ impl Fs {
         bc.shrinkers_register(self)
     }
 
-    fn btree_cache_exit_drain_node(&self, lists: &mut BtreeCacheGuard<'_>, b: &BtreeNode) {
+    fn btree_cache_exit_drain_node(&self, updates: &mut UpdatesGuard<'_>, lists: &mut BtreeCacheGuard<'_>,
+                                   b: &BtreeNode) {
         assert!(!(b.flags.read_in_flight(Relaxed) || b.flags.write_in_flight(Relaxed)), "IO in flight on a node at cache exit");
         let Some(intent) = b.c.lock.try_lock_as(SIX_LOCK_intent) else {
             btree_cache_exit_locked_dump(self, lists, b, "intent held");
@@ -98,6 +100,10 @@ impl Fs {
         if b.flags.dirty(Relaxed) {
             crate::warn_on_once!(self.journal.error().is_ok());
             b.flags.set_dirty(false, Relaxed);
+        }
+        if b.flags.prev_write_pending(Relaxed) {
+            drop(pending_write(b, updates).take());
+            b.flags.set_prev_write_pending(false, Relaxed);
         }
 
         OwnedNode::take(self, lists, b, held).free(self, lists);
@@ -126,6 +132,8 @@ impl PlacedDrop for FsBtreeCache {
 
         /* vfree() can allocate memory: */
         {
+            // ordered before the cache lock: reclaim can take that under it
+            let mut updates = fs.btree.interior_updates.lock.lock();
             let mut lists = bc.lock.lock();
 
             for i in 0..lists.live.len() {
@@ -135,14 +143,14 @@ impl PlacedDrop for FsBtreeCache {
                     };
                     while let Some((lists, b)) = walk.next() {
                         b.flags.set_permanent(false, Relaxed);
-                        fs.btree_cache_exit_drain_node(lists, b);
+                        fs.btree_cache_exit_drain_node(&mut updates, lists, b);
                     }
                 }
             }
 
             let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.freeable) };
             while let Some((lists, b)) = walk.next() {
-                fs.btree_cache_exit_drain_node(lists, b);
+                fs.btree_cache_exit_drain_node(&mut updates, lists, b);
             }
 
             assert!(fs.journal.error().is_err() ||
