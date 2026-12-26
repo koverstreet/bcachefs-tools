@@ -51,7 +51,14 @@ macro_rules! eytzinger_impl {
         impl Eytzinger1<$t> {
             /// The index of @x's highest set bit; @x nonzero. C's __fls().
             const fn fls(x: $t) -> u32 {
+                invariant!(x != 0);
                 <$t>::BITS - 1 - x.leading_zeros()
+            }
+
+            fn levels_to_bottom(&self, i: $t) -> u32 {
+                let (b, s) = (Self::fls(i), Self::fls(self.size));
+                invariant!(b <= s, s - b < <$t>::BITS);
+                s - b
             }
 
             /// A tree of @size nodes: at most half the type's range, as the
@@ -108,7 +115,7 @@ macro_rules! eytzinger_impl {
                 if Self::right_child(i) <= self.size {
                     i = Self::right_child(i);
 
-                    i <<= Self::fls(self.size) - Self::fls(i);
+                    i <<= self.levels_to_bottom(i);
                     i >>= (i > self.size) as u32;
                 } else {
                     i >>= i.trailing_ones() + 1;
@@ -124,7 +131,7 @@ macro_rules! eytzinger_impl {
                 if Self::left_child(i) <= self.size {
                     i = Self::left_child(i) + 1;
 
-                    i <<= Self::fls(self.size) - Self::fls(i);
+                    i <<= self.levels_to_bottom(i);
                     i -= 1;
                     i >>= (i > self.size) as u32;
                 } else {
@@ -136,20 +143,17 @@ macro_rules! eytzinger_impl {
             /// Node @i's inorder (sorted) position, 1-based.
             #[inline]
             pub fn to_inorder(&self, mut i: $t) -> $t {
-                debug_assert!(i != 0 && i <= self.size);
+                invariant!(i != 0, i <= self.size);
 
-                let b = Self::fls(i);
-                let shift = Self::fls(self.size) - b;
+                let shift = self.levels_to_bottom(i);
 
-                i ^= 1 << b;
+                i ^= 1 << Self::fls(i);
                 i <<= 1;
                 i |= 1;
                 i <<= shift;
 
-                // Past extra, only the levels above the bottom: shifted, so
-                // even, as extra is - the halving is exact.
                 if i > self.extra {
-                    i -= (i - self.extra) >> 1;
+                    i = i.midpoint(self.extra);
                 }
                 i
             }

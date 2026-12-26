@@ -244,15 +244,21 @@ impl<'a> BsetTree<'a> {
     #[inline(always)]
     fn keys_from(&self, k: u16) -> impl Iterator<Item = (u16, ThinRef<'a, BkeyP>)> + use<'a> {
         let first = self.first_offset();
+        invariant!(k >= first);
         let at = (k - first) as usize * size_of::<u64>();
         // XXX: key positions, as key_at()'s
         // a walk's offsets are from its list's start, not from @at
         unsafe { self.bset.start.iter_from(at) }.with_offsets()
-            .map(move |(o, key)| (first + (o / size_of::<u64>()) as u16, ThinRef::from(key)))
+            .map(move |(o, key)| {
+                let k = first as usize + o / size_of::<u64>();
+                invariant!(k <= u16::MAX as usize);
+                (k as u16, ThinRef::from(key))
+            })
     }
 
     #[inline(always)]
     pub fn key_at(&self, k: u16) -> ThinRef<'a, BkeyP> {
+        invariant!(k >= self.first_offset());
         let at = (k - self.first_offset()) as usize * size_of::<u64>();
         let words = self.bset.start.as_bytes();
         ebug_assert!(at < words.len(), "no key at offset {k}, its bset's end");

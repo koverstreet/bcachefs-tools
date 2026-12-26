@@ -243,6 +243,7 @@ impl BsetTreeEntry {
     }
 
     fn cacheline_to_bkey(&self, cacheline: usize, offset: u8) -> u16 {
+        invariant!(cacheline < self.size as usize);
         (self.bset_cacheline(cacheline) + offset as usize) as u16
     }
 
