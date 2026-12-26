@@ -128,6 +128,10 @@ pub struct InodeInfo<V = ThisVfs> {
                                           ei_reserved_end: Zeroable::zeroed() },
                      "InodeInfo::ei_reserved"))]
     pub ei_reserved: Locked<SpinLockIrq, InodeReserved, InodeReservedRange>,
+    #[cfg(kernel)]
+    pub ei_reserved_hits: AtomicU64,
+    #[cfg(kernel)]
+    pub ei_last_request_end: AtomicU64,
 
     /* its place on the filesystem's list, from before it's made: on it once it's in the cache */
     #[cfg(kernel)]
@@ -255,6 +259,12 @@ pub enum InodeInfoFlag {
  * serialized against each other (page_mkwrite fills without i_rwsem),
  * and incremental publishing would let two fills interleave into a
  * range neither of them scanned.
+ *
+ * A lookup walks ahead to fill the range only while requests are landing
+ * in it: ei_reserved_hits is an EWMA (weight 1/8, 1024 a hit) of whether each
+ * request started between the last one's end, ei_last_request_end, and the
+ * range's end - where a walk ahead would have covered it - and a lookup
+ * walks ahead while it's at least half.
  */
 #[cfg(kernel)]
 #[repr(C)]

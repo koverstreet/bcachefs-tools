@@ -9,6 +9,7 @@ use core::cmp::{max, min};
 use core::borrow::Borrow;
 use core::ffi::c_void;
 use core::ops::{ControlFlow, Range};
+use core::sync::atomic::Ordering::Relaxed;
 use pin_init::init;
 
 use cstruct_macros::vtable;
@@ -26,6 +27,7 @@ use crate::data_structures::inline_vec::InlineVec;
 use crate::types::CStatic;
 use crate::util::alloc::KBox;
 use crate::util::errno::Errno;
+use crate::util::ewma_add;
 use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioRef, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
 
@@ -190,7 +192,15 @@ impl InodeInfo {
         let fs = self.fs();
         let folio = <F as Borrow<FolioLocked>>::borrow;
         let offset = folio(&folios[0]).sector();
+        let last = folio(folios.last().expect("folios to set"));
         let mut need_set = false;
+
+        let start = folio(&folios[0]).pos();
+        let prev_end = self.ei_last_request_end.load(Relaxed);
+        self.ei_last_request_end.store(last.end_pos(), Relaxed);
+        let hit = start >= prev_end && start <= max(prev_end, self.ei_reserved.ei_reserved_end.get());
+        let hits = ewma_add(self.ei_reserved_hits.load(Relaxed), if hit { 1024 } else { 0 }, 3);
+        self.ei_reserved_hits.store(hits, Relaxed);
 
         for f in folios.iter().map(folio) {
             if f.create_private().is_none() {
@@ -227,13 +237,15 @@ impl InodeInfo {
         }
 
         let inum = self.inum();
+        let walk_ahead = hits >= 512;
+        let end = if walk_ahead { u64::MAX } else { last.end_sector() };
         let mut unset = folios.iter().map(folio).peekable();
         let mut run: Option<Run> = None;
 
         let flags = BtreeIterFlags::SLOTS | BtreeIterFlags::TRIM;
         let trans = crate::btree_trans!(fs);
         let mut iter = BtreeIter::new(&trans, Btree::extents, pos(inum.inum, offset), flags);
-        subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, pos(inum.inum, u64::MAX), inum.subvol, flags,
+        subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, pos(inum.inum, end), inum.subvol, flags,
                                                       |_, _, k| {
             let nr_ptrs = u32::from(k.durability_safe(fs).nr_overwritable);
             let state = SectorState::of_key(fs, k);
@@ -253,6 +265,9 @@ impl InodeInfo {
             }
 
             if unset.peek().is_none() {
+                if !walk_ahead {
+                    return Ok(ControlFlow::Break(()));
+                }
                 let r = run.get_or_insert(Run { end: 0, replicas: nr_ptrs, state, keys: 0 });
                 if r.replicas != nr_ptrs || r.state != state || r.keys > 16 {
                     return Ok(ControlFlow::Break(()));
@@ -268,7 +283,7 @@ impl InodeInfo {
         if let Some(run) = run {
             let mut r = self.ei_reserved.lock();
             let (reserved, range) = r.parts();
-            range.ei_reserved_start.set(folio(folios.last().expect("folios to set")).end_pos());
+            range.ei_reserved_start.set(last.end_pos());
             range.ei_reserved_end.set(run.end);
             reserved.ei_reserved_replicas = run.replicas as u8;
             reserved.ei_reserved_state = run.state;
