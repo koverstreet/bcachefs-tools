@@ -1,18 +1,17 @@
-use bcachefs_kernel::format::{BkeyType, SbLayout, Val, Bkey,
-    BkeyFormat, BKEY_U64s, Bset, BTREE_MAX_DEPTH, BtreeNodeFirstEntry, BtreeNodeEntry,
-    Jset};
+use bcachefs_kernel::format::{BkeyType, SbLayout, Bkey, BKEY_U64s,
+    Bset, Btree, BTREE_MAX_DEPTH, BtreeNodeFirstEntry, BtreeNodeEntry,
+    Jset, MetadataVersion};
 use bcachefs_kernel::fs::Dev;
 use bcachefs_kernel::sb::members::{DevIoRef, DevReadRefKind};
 use bcachefs_kernel::btree::bkey::prelude::*;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 
 use bcachefs_kernel::{btree, POS_MIN};
-use bcachefs_kernel::btree::{bkey::{AnyKey, AnyKeyS, BkeyP, BkeyS}, read::BsetHolder};
+use bcachefs_kernel::btree::{bkey::{AnyKeyS, BkeyP, BkeyS}, compat::bkey_compat, node::NodeMeta, read::BsetHolder};
 use bcachefs_kernel::data::inline_data::{Inline, InlineDataMut};
 use bcachefs_kernel::posix::dirent_format::{Dirent, RawNames};
 use bcachefs_kernel::data::ptrs::Ptrs;
@@ -23,8 +22,7 @@ use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::journal::read::{entry_type, JsetEntryType};
-use bcachefs_kernel::util::vstructs::{cast_plain, cast_plain_slice, from_bytes_mut, plain_bytes_mut, UnvalidatedWalk,
-                                      Head, SelfSized, Unvalidated};
+use bcachefs_kernel::util::vstructs::{cast_plain, plain_bytes_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
 
 use crate::commands::opts::preset;
 use crate::qcow2::{self, Qcow2Image, Ranges, range_add, ranges_sort};
@@ -264,6 +262,9 @@ fn sanitize_journal(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
         let j = Jset::<Unvalidated>::from_bytes_mut(&mut buf[pos..])
             .map_err(|e| anyhow!("journal entry at {pos:#x} overruns its bucket: {e}"))?;
         let csum_type = j.csum_type();
+        let version = j.version.get();
+        let big_endian = j.big_endian();
+        let needs_compat = version < MetadataVersion::CURRENT || big_endian != cfg!(target_endian = "big");
         let mut modified = false;
 
         if csum_type.is_encryption() {
@@ -280,9 +281,23 @@ fn sanitize_journal(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             if matches!(entry_type(e), JsetEntryType::btree_keys
                                      | JsetEntryType::btree_root
                                      | JsetEntryType::write_buffer_keys) {
+                let btree = Btree(e.btree_id.into());
                 for k in e.keys_mut().into_iter().flat_map(UnvalidatedWalk::checked) {
                     let k = k.map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
-                    modified |= sanitize_val(&fs, BkeyS::from(k), opts);
+
+                    if needs_compat {
+                        let packed = BkeyP::from_bytes_mut(plain_bytes_mut(k))
+                            .map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
+                        bkey_compat(Some(fs), btree, version, big_endian, false, None, packed);
+                    }
+
+                    modified |= sanitize_val(fs, BkeyS::from(&mut *k), opts);
+
+                    if needs_compat {
+                        let packed = BkeyP::from_bytes_mut(plain_bytes_mut(k))
+                            .map_err(|e| anyhow!("journal entry at {pos:#x}: {e}"))?;
+                        bkey_compat(Some(fs), btree, version, big_endian, true, None, packed);
+                    }
                 }
             }
         }
@@ -311,7 +326,8 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
     // The node's packed-key format, from the BtreeNodeFirstEntry header at the
     // start of the buffer, once it's decrypted: packed keys are unpacked
     // against it.
-    let mut format = BkeyFormat::default();
+    let mut node_meta = pin_init::zeroed::<NodeMeta>();
+    let mut btree = Btree::default();
 
     let mut first = true;
     let mut seq: u64 = 0;
@@ -325,7 +341,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
 
     while pos < buf.len() {
         // where the bset is, and the whole's bytes and sectors
-        let (bset_off, vstruct_bytes, sectors, csum_type) = if first {
+        let (bset_off, vstruct_bytes, sectors, csum_type, big_endian, version) = if first {
             let Some(n) = cast_plain::<Head<BtreeNodeFirstEntry>>(&buf[pos..]) else { break };
             if n.magic.get() != bset_magic {
                 break;
@@ -333,7 +349,7 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             let n = BtreeNodeFirstEntry::<Unvalidated>::from_bytes(&buf[pos..]).map_err(|e| overrun(pos, e))?;
             seq = n.keys.seq.get();
             (pos + std::mem::offset_of!(Head<BtreeNodeFirstEntry>, keys), n.bytes(), n.sectors(block_bits),
-             n.keys.csum_type())
+             n.keys.csum_type(), n.keys.big_endian(), n.keys.version.get())
         } else {
             let Some(n) = cast_plain::<Head<BtreeNodeEntry>>(&buf[pos..]) else { break };
             if n.keys.seq.get() != seq {
@@ -341,8 +357,9 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             }
             let n = BtreeNodeEntry::<Unvalidated>::from_bytes(&buf[pos..]).map_err(|e| overrun(pos, e))?;
             (pos + std::mem::offset_of!(Head<BtreeNodeEntry>, keys), n.bytes(), n.sectors(block_bits),
-             n.keys.csum_type())
+             n.keys.csum_type(), n.keys.big_endian(), n.keys.version.get())
         };
+        let needs_compat = version < MetadataVersion::CURRENT || big_endian != cfg!(target_endian = "big");
         let mut modified = false;
 
         if csum_type.is_encryption() {
@@ -357,7 +374,10 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
 
         // the node's header from its flags on is encrypted with its first bset
         if first {
-            format = cast_plain::<Head<BtreeNodeFirstEntry>>(buf).expect("a btree node's header, read above").format;
+            let header = cast_plain::<Head<BtreeNodeFirstEntry>>(&buf[pos..])
+                .expect("a btree node's header, read above");
+            node_meta.format = header.format;
+            btree = header.btree_id();
         }
 
         // Walk packed keys in bset data region
@@ -378,36 +398,28 @@ fn sanitize_btree(fs: &Fs, buf: &mut [u8], opts: SanitizeOpts) -> Result<()> {
             // KEY_FORMAT_LOCAL_BTREE (0) uses the btree node's packed format;
             // anything else (KEY_FORMAT_CURRENT = 1) is the canonical
             // unpacked layout.
-            let key_hdr_u64s = if key_format == 0 { format.key_u64s as usize } else { BKEY_U64s };
-            let val_off = key_hdr_u64s * 8;
+            let key_hdr_u64s = if key_format == 0 { node_meta.format.key_u64s as usize } else { BKEY_U64s };
 
-            if val_off < key_bytes {
-                let vs = key_pos + val_off;
-
+            if key_hdr_u64s * 8 < key_bytes {
                 // An unpacked key (KEY_FORMAT_CURRENT) is a bkey_i in place; a
                 // packed key is unpacked into a local bkey using the node format
                 // only -- no struct btree, so none of btree_node_read_done's
                 // repair runs. Either way the value is pointed at in place, so
                 // sanitize_val's edits land on the buffer.
-                let mut u: Bkey;
-                let k = if key_format == 0 {
-                    let key = cast_plain_slice(&buf[key_pos..][..key_bytes])
-                        .and_then(BkeyP::from_slice)
-                        .ok_or_else(|| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x} not 8 byte aligned"))?;
+                let key = BkeyP::from_bytes_mut(&mut buf[key_pos..][..key_bytes])
+                    .map_err(|e| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x}: {e}"))?;
 
-                    u = format.unpack_key(key.into());
-                    let v = NonNull::from(&mut buf[vs..]).cast::<Val>();
-                    // SAFETY: the value after the packed key, in the node's
-                    // buffer: as long as the unpacked key's u64s says
-                    unsafe { BkeyS::from_parts(&mut u, v) }
-                } else {
-                    let ki = from_bytes_mut::<AnyKey<Unvalidated>>(&mut buf[key_pos..][..key_bytes])
-                        .map_err(|e| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x}: {e}"))?;
-                    BkeyS::from(ki)
-                };
+                if needs_compat {
+                    bkey_compat(Some(fs), btree, version, big_endian, false, Some(&node_meta), key);
+                }
 
-                if sanitize_val(&fs, k, opts) {
-                    modified = true;
+                let mut u = Bkey::default();
+                let k = key.disassemble_mut(&node_meta, &mut u)
+                    .map_err(|e| anyhow!("btree node bset at {pos:#x}: key at {key_pos:#x}: {e:?}"))?;
+                modified |= sanitize_val(fs, k, opts);
+
+                if needs_compat {
+                    bkey_compat(Some(fs), btree, version, big_endian, true, Some(&node_meta), key);
                 }
             }
 
