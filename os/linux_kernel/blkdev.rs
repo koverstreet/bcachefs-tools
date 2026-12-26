@@ -132,6 +132,11 @@ pub fn logical_block_size(bdev: &BlockDevice) -> u32 {
     unsafe { (*bdev.bd_queue).limits.logical_block_size }
 }
 
+/// What @bdev's IO buffers must be aligned to: bdev_dma_alignment() + 1.
+pub fn dma_alignment(bdev: &BlockDevice) -> u32 {
+    unsafe { (*bdev.bd_queue).limits.dma_alignment + 1 }
+}
+
 /// The most @bdev discards at once, in sectors - 0 if it doesn't:
 /// bdev_max_discard_sectors().
 pub fn max_discard_sectors(bdev: &BlockDevice) -> u32 {

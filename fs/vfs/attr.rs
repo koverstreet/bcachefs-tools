@@ -9,6 +9,7 @@
 //! have: the creation time and the flags stat(2) reports.
 
 use core::ffi::CStr;
+use core::sync::atomic::Ordering::Relaxed;
 
 use crate::c;
 use crate::errcode::BchError;
@@ -51,9 +52,7 @@ impl InodeAttrs for InodeInfo {
 
         if request_mask & c::STATX_DIOALIGN != 0 && v.is_reg() {
             stat.result_mask |= c::STATX_DIOALIGN;
-            // Not right: it should be the superblock's, and checked against
-            // the open devices' alignment
-            stat.dio_mem_align    = 512;
+            stat.dio_mem_align    = fs.dio_mem_align.load(Relaxed);
             stat.dio_offset_align = block_bytes;
         }
 

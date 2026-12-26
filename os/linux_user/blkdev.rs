@@ -216,6 +216,12 @@ pub fn logical_block_size(bdev: &BlockDevice) -> u32 {
     rustix::fs::ioctl_blksszget(bdev.fd()).expect("BLKSSZGET of an open block device")
 }
 
+/// What @bdev's IO buffers must be aligned to: for O_DIRECT, its logical
+/// block size.
+pub fn dma_alignment(bdev: &BlockDevice) -> u32 {
+    logical_block_size(bdev)
+}
+
 /// The most @bdev discards at once, in sectors - 0: userspace discards
 /// nothing.
 pub fn max_discard_sectors(_bdev: &BlockDevice) -> u32 {

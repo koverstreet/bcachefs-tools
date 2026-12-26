@@ -1023,6 +1023,7 @@ fn attach_bdev(state: &StateLockWrite<'_>, ca: &Dev, sb: &mut SbHandle, err: &mu
     let dev = blkdev::dev(sb.bdev());
 
     /* Commit: */
+    fs.dio_mem_align.fetch_max(blkdev::dma_alignment(sb.bdev()), Relaxed);
     ca.sb_layout.set(sb.sb().layout);
     {
         let mut fs_sb = fs.sb_lock();

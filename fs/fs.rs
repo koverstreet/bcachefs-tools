@@ -307,6 +307,7 @@ pub struct Fs {
 
     #[init((options.block_size >> 9).ilog2() as u16)]
     pub block_bits: u16, /* ilog2(block_size) */
+    pub dio_mem_align: AtomicU32,
 
     /*
      * shard → preferred CPU mapping for wake_cpu hinting from
