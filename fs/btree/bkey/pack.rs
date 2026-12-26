@@ -797,7 +797,7 @@ impl NodeMeta {
         }
 
         let kb = at as u32;
-        let field = |f: BkeyField| unpack_field_fast(bytes, kb, &self.unpack[f as usize], self.format.offset(f));
+        let field = |f: BkeyField| unpack_field_fast(bytes, kb, &self.unpack[f], self.format.offset(f));
 
         let out = Bpos::new(field(BKEY_FIELD_INODE), field(BKEY_FIELD_OFFSET), field(BKEY_FIELD_SNAPSHOT) as u32);
 
@@ -873,7 +873,7 @@ impl NodeMeta {
         let (buf, at) = k.buf_mut();
         let (bytes, kb) = (plain_bytes_mut(buf), at as u32 * 8);
         for (f, v) in POS_FIELDS.into_iter().zip(v) {
-            pack_field_fast(bytes, kb, &self.unpack[f as usize], v);
+            pack_field_fast(bytes, kb, &self.unpack[f], v);
         }
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) && debug_check_bkey_unpack() {
@@ -957,7 +957,7 @@ pub fn pack_test() {
 
     let test_format = BkeyFormat {
         key_u64s:       3,
-        nr_fields:      BKEY_NR_FIELDS as u8,
+        nr_fields:      BkeyField::NR as u8,
         bits_per_field: [13, 64, 32, 0, 0, 0],
         ..Default::default()
     };

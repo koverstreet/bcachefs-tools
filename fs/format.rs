@@ -355,6 +355,7 @@ pub const KEY_FORMAT_LOCAL_BTREE: u32 = 0;
 pub const KEY_FORMAT_CURRENT: u32 = 1;
 
 #[stable_enum(closed)]
+#[nr]
 #[repr(u32)]
 pub enum BkeyField {
     BKEY_FIELD_INODE,
@@ -363,7 +364,6 @@ pub enum BkeyField {
     BKEY_FIELD_SIZE,
     BKEY_FIELD_VERSION_HI,
     BKEY_FIELD_VERSION_LO,
-    BKEY_NR_FIELDS,
 }
 
 #[stable_enum(open)]

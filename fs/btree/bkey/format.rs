@@ -27,11 +27,11 @@ xmacro! {
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable)]
 pub struct BkeyFormatState {
-    pub field_min: [u64; BkeyField::BKEY_NR_FIELDS as usize],
-    pub field_max: [u64; BkeyField::BKEY_NR_FIELDS as usize],
+    pub field_min: [u64; BkeyField::NR as usize],
+    pub field_max: [u64; BkeyField::NR as usize],
 }
 
-pub(super) const NR_FIELDS: usize = BKEY_NR_FIELDS as usize;
+pub(super) const NR_FIELDS: usize = BkeyField::NR as usize;
 
 macro_rules! field_ids {
     ($( ($id:ident, $($field:ident).+) ),* $(,)?) => { [$($id),*] };
@@ -48,7 +48,7 @@ macro_rules! format_current {
 
         BkeyFormat {
             key_u64s:     BKEY_U64S as u8,
-            nr_fields:    BKEY_NR_FIELDS as u8,
+            nr_fields:    BkeyField::NR as u8,
             bits_per_field,
             field_offset: [Le64::new(0); NR_FIELDS],
         }
@@ -68,11 +68,11 @@ pub(super) fn u64_bitmask(bits: u32) -> u64 {
 
 impl BkeyFormat {
     pub fn bits(&self, f: BkeyField) -> u32 {
-        self.bits_per_field[f as usize] as u32
+        self.bits_per_field[f] as u32
     }
 
     pub fn offset(&self, f: BkeyField) -> u64 {
-        self.field_offset[f as usize].get()
+        self.field_offset[f].get()
     }
 
     /// The bits of a key's position.
@@ -92,8 +92,8 @@ impl BkeyFormat {
         let bits = bits.min(unpacked_bits);
         let offset = if bits == unpacked_bits { 0 } else { offset.min(unpacked_max - u64_bitmask(bits)) };
 
-        self.bits_per_field[f as usize] = bits as u8;
-        self.field_offset[f as usize]   = Le64::new(offset);
+        self.bits_per_field[f] = bits as u8;
+        self.field_offset[f]   = Le64::new(offset);
     }
 
     fn field_overflows(&self, f: BkeyField) -> bool {
@@ -155,13 +155,13 @@ impl BkeyFormatState {
         let mut s = Self { field_min: [u64::MAX; NR_FIELDS], field_max: [0; NR_FIELDS] };
 
         /* Make sure we can store a size of 0: */
-        s.field_min[BKEY_FIELD_SIZE as usize] = 0;
+        s.field_min[BKEY_FIELD_SIZE] = 0;
         s
     }
 
     fn add(&mut self, f: BkeyField, v: u64) {
-        self.field_min[f as usize] = self.field_min[f as usize].min(v);
-        self.field_max[f as usize] = self.field_max[f as usize].max(v);
+        self.field_min[f] = self.field_min[f].min(v);
+        self.field_max[f] = self.field_max[f].max(v);
     }
 
     pub fn add_pos(&mut self, p: Bpos) {
@@ -182,10 +182,10 @@ impl BkeyFormatState {
 
     pub fn done(&mut self) -> BkeyFormat {
         let mut bits = KEY_PACKED_BITS_START;
-        let mut ret = BkeyFormat { nr_fields: BKEY_NR_FIELDS as u8, ..Default::default() };
+        let mut ret = BkeyFormat { nr_fields: BkeyField::NR as u8, ..Default::default() };
 
         for f in FIELDS {
-            let (min, max) = (&mut self.field_min[f as usize], self.field_max[f as usize]);
+            let (min, max) = (&mut self.field_min[f], self.field_max[f]);
             *min = (*min).min(max);
 
             ret.set_field(f, fls64(max - *min), *min);

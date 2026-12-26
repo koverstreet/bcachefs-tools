@@ -148,7 +148,7 @@ pub struct NodeMeta {
 
     /* @format's unpack constants, from compute_unpack_consts() */
     pub byte_aligned_fields: bool,
-    pub unpack: [BkeyUnpackField; BkeyField::BKEY_NR_FIELDS as usize],
+    pub unpack: [BkeyUnpackField; BkeyField::NR as usize],
 
     /* Sets of sorted keys - the real btree node: each set's bset and lookup table, by offset */
     pub set: [BsetTreeEntry; MAX_BSETS as usize],
