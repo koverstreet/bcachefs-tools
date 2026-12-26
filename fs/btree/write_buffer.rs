@@ -418,7 +418,7 @@ fn flush_seq(trans: &BtreeTrans<'_>, max_seq: u64, did_work: &mut bool, caller: 
     loop {
         let fetch_from_journal_err = intake::fetch_wb_keys_from_journal(fs, max_seq);
 
-        trans.wait_until(&fs.btree.write_buffer_flush_wait, || {
+        trans.wait_until_freezable(&fs.btree.write_buffer_flush_wait, || {
             (!any_wb_pin_le(fs, max_seq, did_work, caller) || {
                 ret = fs.journal.error();
                 ret.is_err()

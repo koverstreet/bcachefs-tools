@@ -196,7 +196,7 @@ impl BtreeTrans<'_> {
         -> Result<(), BchError>
     {
         let ret = self.fs().journal.res_get_waiting(res, self.journal_u64s.get(), watermark, flags, |ev, cond, deadline| {
-            self.wait_until_deadline_in(paths, ev, || cond().then_some(()), deadline).is_some()
+            self.wait_until_deadline_freezable_in(paths, ev, || cond().then_some(()), deadline).is_some()
         });
         self.journal_res_seq.set(res.seq);
         ret?;

@@ -1204,33 +1204,43 @@ impl BtreeTrans<'_> {
     /// caller must have dropped its btree locks. @cond is called once per
     /// wake, so it may be a trylock.
     pub fn wait_until<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>) -> T {
-        self.wait_until_by(ev, cond, None, || self.srcu_wait_budget(&mut self.paths()))
+        self.wait_until_by(ev, cond, None, false, || self.srcu_wait_budget(&mut self.paths()))
+            .expect("an untimed wait timed out")
+    }
+
+    /// wait_until(), freezable once it's dropped SRCU: a frozen task holds
+    /// what it holds till the thaw, and SRCU held holds up freeing.
+    pub fn wait_until_freezable<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>) -> T {
+        self.wait_until_by(ev, cond, None, true, || self.srcu_wait_budget(&mut self.paths()))
             .expect("an untimed wait timed out")
     }
 
     /// wait_until(), till @deadline - None for no limit: None if it passed.
     pub fn wait_until_deadline<T>(&self, ev: &EventCount, cond: impl FnMut() -> Option<T>,
                                   deadline: Option<Deadline<Coarse>>) -> Option<T> {
-        self.wait_until_by(ev, cond, deadline, || self.srcu_wait_budget(&mut self.paths()))
+        self.wait_until_by(ev, cond, deadline, false, || self.srcu_wait_budget(&mut self.paths()))
     }
 
     /// wait_until(), under the caller's borrow of the path table: @cond
     /// mustn't take one.
     pub(in crate::btree) fn wait_until_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
                                              cond: impl FnMut() -> Option<T>) -> T {
-        self.wait_until_by(ev, cond, None, || self.srcu_wait_budget(paths)).expect("an untimed wait timed out")
+        self.wait_until_by(ev, cond, None, false, || self.srcu_wait_budget(paths))
+            .expect("an untimed wait timed out")
     }
 
-    pub(in crate::btree) fn wait_until_deadline_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
-                                                      cond: impl FnMut() -> Option<T>,
-                                                      deadline: Option<Deadline<Coarse>>)
+    /// wait_until_deadline(), under the caller's borrow of the path table,
+    /// and freezable as wait_until_freezable() is.
+    pub(in crate::btree) fn wait_until_deadline_freezable_in<T>(&self, paths: &mut Paths<'_>, ev: &EventCount,
+                                                                cond: impl FnMut() -> Option<T>,
+                                                                deadline: Option<Deadline<Coarse>>)
         -> Option<T>
     {
-        self.wait_until_by(ev, cond, deadline, || self.srcu_wait_budget(paths))
+        self.wait_until_by(ev, cond, deadline, true, || self.srcu_wait_budget(paths))
     }
 
     fn wait_until_by<T>(&self, ev: &EventCount, mut cond: impl FnMut() -> Option<T>,
-                        deadline: Option<Deadline<Coarse>>,
+                        deadline: Option<Deadline<Coarse>>, freezable: bool,
                         mut srcu_budget: impl FnMut() -> Option<Deadline<Coarse>>) -> Option<T> {
         loop {
             let seen = ev.snapshot();
@@ -1241,8 +1251,11 @@ impl BtreeTrans<'_> {
                 return None;
             }
             // timing out is the budget or @deadline running out: both rechecked above
-            let until = deadline.into_iter().chain(srcu_budget()).reduce(Deadline::min);
-            let _ = ev.wait(seen, Sleep::UNINTERRUPTIBLE.until(until));
+            let budget = srcu_budget();
+            let how = Sleep::UNINTERRUPTIBLE;
+            let how = if freezable && budget.is_none() { how.freezable() } else { how };
+            let until = deadline.into_iter().chain(budget).reduce(Deadline::min);
+            let _ = ev.wait(seen, how.until(until));
         }
     }
 
