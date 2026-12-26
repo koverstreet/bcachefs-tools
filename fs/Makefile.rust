@@ -236,6 +236,10 @@ endif
 # few u64s - with no SSE, the loop is the fastest copy we have.
 RUSTFLAGS_mod.o += -Cllvm-args=-disable-loop-idiom-memcpy -Cllvm-args=-disable-loop-idiom-memset
 
+# Nor unrolled, for a count known only at runtime, as gcc's -O2 leaves C's: each
+# inlined copy would be its body four times and a remainder loop, for no speed.
+RUSTFLAGS_mod.o += -Cllvm-args=-unroll-runtime=false
+
 # What leads only to a cold call - a panic's message formatted, an expect(),
 # a failed bounds check, invariant_failed() - out of the function it's in, into
 # one of its own in .text.unlikely: the code that runs is denser.
