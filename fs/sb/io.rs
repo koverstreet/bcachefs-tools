@@ -235,8 +235,8 @@ use crate::util::refcount::{RefGuard, Refcount};
 use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{WalkState, cast_plain, cast_plain_mut, plain_bytes, plain_bytes_mut,
-    read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
+use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes,
+    plain_bytes_mut, read_past, ArmOf, ArmRef, Head, InPlace, InState, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, percpu_field, prt};
@@ -340,8 +340,6 @@ macro_rules! sb_err_on {
     };
 }
 
-/// The section itself doesn't move, so a walk over the sections goes on from
-/// it.
 fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: usize, err: &mut Printbuf) {
     let whole = end.next_multiple_of(size_of::<u64>());
     let dropped = len - whole;
@@ -358,23 +356,18 @@ fn sb_field_drop_partial(sb: &mut Sb<Unvalidated>, f: usize, len: usize, end: us
     write!(err, "{} bytes past its last whole entry, dropped", len - end);
 }
 
-fn field(sb: &Sb<Unvalidated>, off: usize) -> &AnySbField<Unvalidated> {
-    AnySbField::<Unvalidated>::from_bytes(&sb.as_bytes()[off..]).expect("a section, its extent checked")
-}
-
-fn partial_entry(sb: &Sb<Unvalidated>, off: usize) -> Option<(usize, usize)> {
-    let f = field(sb, off);
+fn partial_entry(f: &AnySbField<Unvalidated>) -> Option<(usize, usize)> {
     AnySbField_by_tag!(f.type_.get(), _A => Some(()), _ => None)?;
     let (len, end) = (size_of_val(f), f.entries_end()?);
-    let past = &sb.as_bytes()[off + end..off + len];
+    let past = &f.as_bytes()[end..len];
     (end.next_multiple_of(size_of::<u64>()) < len || past.iter().any(|&b| b != 0)).then_some((len, end))
 }
 
 /// A partial entry is an error here: a read has had repair() drop it.
-fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut Printbuf)
+fn validate_at(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>, flags: ValidateFlags, err: &mut Printbuf)
     -> Result<(), BchError>
 {
-    let ty = field(sb, off).type_.get();
+    let ty = f.type_.get();
     let Some(min_len) = AnySbField_by_tag!(ty, A => Some(<A<Unvalidated> as ArmRef>::MIN_LEN), _ => None)
         else { return Ok(()) };
 
@@ -385,11 +378,10 @@ fn validate_at(sb: &Sb<Unvalidated>, off: usize, flags: ValidateFlags, err: &mut
         invalid()
     };
 
-    let f = field(sb, off);
     if f.entries_end().is_none() {
         return too_short(err, size_of_val(f));
     }
-    if let Some((len, end)) = partial_entry(sb, off) {
+    if let Some((len, end)) = partial_entry(f) {
         write!(err, "{} bytes past its last whole entry", len - end);
         return invalid();
     }
@@ -427,19 +419,16 @@ impl SbFieldType {
     }
 }
 
-fn field_validate(sb: &Sb<Unvalidated>, off: usize,
+fn field_validate(sb: &Sb<Unvalidated>, f: &AnySbField<Unvalidated>,
                   flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-    let ty = field(sb, off).type_.get();
-    let name = SbFieldType(ty).name().unwrap_or("(unknown)");
+    let name = SbFieldType(f.type_.get()).name().unwrap_or("(unknown)");
     let mut field_err = Printbuf::new();
 
-    let ret = validate_at(sb, off, flags, &mut field_err);
+    let ret = validate_at(sb, f, flags, &mut field_err);
 
     if ret.is_err() {
         write!(err, "Invalid superblock section {name}: {}", field_err.as_str());
         err.newline();
-        let f = AnySbField::<Unvalidated>::from_bytes(&sb.as_bytes()[off..])
-            .expect("a section, its extent checked");
         field_to_text(err, None, sb, f);
     } else if !field_err.as_str().is_empty() {
         // repaired as read: read_super() prints it
@@ -535,7 +524,8 @@ pub fn normalize<S: SbState>(sb: &mut Sb<S>) {
 }
 
 /// Only on a read: a write with these wrong is a bug, and validate() fails it.
-fn repair(sb: &mut Sb<Unvalidated>, out: &mut Printbuf) {
+fn repair(buf: &mut [u8], out: &mut Printbuf) {
+    let sb = sb_in(buf);
     if sb.version_incompat() > sb.version_incompat_allowed() {
         prt!(out, "Invalid version_incompat {} > incompat_allowed {}, raised",
              sb.version_incompat(), sb.version_incompat_allowed());
@@ -543,16 +533,20 @@ fn repair(sb: &mut Sb<Unvalidated>, out: &mut Printbuf) {
         sb.set_version_incompat_allowed(v);
     }
 
-    let mut off = size_of::<Head<Sb>>();
-    while off < sb.as_bytes().len() {
-        if let Some((len, end)) = partial_entry(sb, off) {
-            let name = SbFieldType(field(sb, off).type_.get()).name().unwrap_or("(unknown)");
-            write!(out, "Superblock section {name}: ");
-            sb_field_drop_partial(sb, off, len, end, out);
-            out.newline();
-        }
-        off += size_of_val(field(sb, off));
+    // the superblock taken again for each walk: a drop shortens it
+    loop {
+        let Some((off, ty, (len, end))) = sb_in(buf).start.iter().with_offsets()
+            .find_map(|(off, f)| Some((off, f.type_.get(), partial_entry(f)?))) else { break };
+
+        let name = SbFieldType(ty).name().unwrap_or("(unknown)");
+        write!(out, "Superblock section {name}: ");
+        sb_field_drop_partial(sb_in(buf), size_of::<Head<Sb>>() + off, len, end, out);
+        out.newline();
     }
+}
+
+fn sb_in(buf: &mut [u8]) -> &mut Sb<Unvalidated> {
+    Sb::<Unvalidated>::from_bytes_mut(buf).expect("a superblock read as one, no longer than it was")
 }
 
 /// Checks only: normalize() first, and on a read repair().
@@ -605,37 +599,23 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &OptsGiven, read_offset: u64,
     validate_layout(&sb.layout, out)?;
 
     // every section within the superblock, before any is read
-    let b = sb.as_bytes();
-    let mut off = size_of::<Head<Sb>>();
-    while off < b.len() {
-        let Some(f) = cast_plain::<Head<AnySbField>>(&b[off..]) else {
-            write!(out, "Invalid superblock: optional field extends past end of superblock");
-            return Err(Errcode::invalid_sb_field_size.into());
-        };
-        sb_err_on!(out, f.u64s() == 0, invalid_sb_field_size,
-                   "Invalid superblock: optional field with size 0 (type {})", f.type_.get())?;
-        off += f.u64s() * size_of::<u64>();
-        sb_err_on!(out, off > b.len(), invalid_sb_field_size,
-                   "Invalid superblock: optional field extends past end of superblock (type {})",
-                   f.type_.get())?;
+    let mut walk = sb.start.iter();
+    for _ in walk.by_ref() {}
+    if let Some(e) = walk.error() {
+        write!(out, "Invalid superblock: optional field at byte {}: {e}", size_of::<Head<Sb>>() + walk.offset());
+        return Err(Errcode::invalid_sb_field_size.into());
     }
 
     // members must be validated first
-    let Some(mi) = field_offset(sb, SbFieldType::members_v2)
-        .or_else(|| field_offset(sb, SbFieldType::members_v1)) else {
+    let Some(mi) = Unvalidated::field_by_type(sb, SbFieldType::members_v2)
+        .or_else(|| Unvalidated::field_by_type(sb, SbFieldType::members_v1)) else {
         write!(out, "Invalid superblock: member info area missing");
         return Err(Errcode::invalid_sb_members_missing.into());
     };
     field_validate(sb, mi, flags, out)?;
 
-    // each section, members_v2 again: a section's validate may shrink it, the
-    // sections after moved down, so its length is read after
-    let mut off = size_of::<Head<Sb>>();
-    while off < sb.as_bytes().len() {
-        if field(sb, off).type_.get() != SbFieldType::members_v1.0 {
-            field_validate(sb, off, flags, out)?;
-        }
-        off += size_of_val(field(sb, off));
+    for f in sb.start.iter().filter(|f| f.type_.get() != SbFieldType::members_v1.0) {
+        field_validate(sb, f, flags, out)?;
     }
 
     if write {
@@ -649,14 +629,15 @@ pub fn validate(sb: &Sb<Unvalidated>, opts: &OptsGiven, read_offset: u64,
 
 pub fn validate_bytes<'a>(buf: &'a mut [u8], opts: &OptsGiven, read_offset: u64,
                           flags: ValidateFlags, out: &mut Printbuf) -> Result<&'a mut Sb, BchError> {
-    let sb = Sb::<Unvalidated>::from_bytes_mut(buf).map_err(|e| {
+    let sb = Sb::<Unvalidated>::from_bytes_mut(&mut *buf).map_err(|e| {
         write!(out, "Invalid superblock: {e}");
         BchError::from(Errcode::invalid_sb_too_big)
     })?;
     normalize(sb);
     if !flags.contains(ValidateFlags::write) {
-        repair(sb, out);
+        repair(buf, out);
     }
+    let sb = sb_in(buf);
     validate(sb, opts, read_offset, flags, out)?;
     Ok(unsafe { sb.assume_validated_mut() })
 }
@@ -2758,16 +2739,19 @@ pub(crate) fn sb_copy(sb: &DiskSb) -> DstRoomIn<Sb<Unvalidated>, Vec<u64>> {
 #[cfg(test)]
 pub(crate) fn validate_section<F: SbSection + ?Sized>(sb: &mut Sb<Unvalidated>, flags: ValidateFlags,
                                                     err: &mut Printbuf) -> Result<(), BchError> {
-    let off = field_offset(&*sb, F::Arm::FIELD_TYPE).expect("the section");
-    if let Some((len, end)) = partial_entry(sb, off).filter(|_| !flags.contains(ValidateFlags::write)) {
-        sb_field_drop_partial(sb, off, len, end, err);
+    fn section(sb: &Sb<Unvalidated>, ty: SbFieldType) -> &AnySbField<Unvalidated> {
+        Unvalidated::field_by_type(sb, ty).expect("the section")
     }
-    validate_at(sb, off, flags, err)
+    let ty = F::Arm::FIELD_TYPE;
+    if let Some((len, end)) = partial_entry(section(sb, ty)).filter(|_| !flags.contains(ValidateFlags::write)) {
+        sb_field_drop_partial(sb, field_offset(&*sb, ty).expect("the section"), len, end, err);
+    }
+    validate_at(sb, section(sb, ty), flags, err)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{sb_copy, sb_field_u64s, validate_section, SbResize, SbSection, SbState};
+    use super::{repair, sb_copy, sb_field_u64s, sb_in, validate_section, SbResize, SbSection, SbState};
     use crate::btree::bkey::ValidateFlags;
     use crate::util::vstructs::UnvalidatedWalk;
     use crate::data_structures::dst_room::DstRoomIn;
@@ -2965,5 +2949,22 @@ mod tests {
         let (_, ret, err) = validate_partial(ValidateFlags::write);
         assert!(ret != 0);
         assert_eq!(err.as_str(), "8 bytes past its last whole entry");
+    }
+
+    #[test]
+    fn repair_drops_partial_entry() {
+        let mut sb = SbHandle::default();
+        sb.sb_realloc(0).unwrap();
+        sb.field_resize::<SbFieldErrorsV2>(sb_field_u64s::<SbFieldErrorsV2>(0) + 1);
+        sb.field_resize::<SbFieldCounters>(sb_field_u64s::<SbFieldCounters>(3)).unwrap().d[2] = 102.into();
+        let mut s = sb_copy(&sb);
+        let len = s.as_bytes().len();
+
+        let mut err = Printbuf::new();
+        repair(plain_bytes_mut(&mut *s), &mut err);
+        let sb = sb_in(plain_bytes_mut(&mut *s));
+        assert_eq!(sb.as_bytes().len(), len - 8);
+        assert_eq!(Unvalidated::field::<SbFieldCounters>(sb).unwrap().d[2].get(), 102);
+        assert_eq!(err.as_str(), "Superblock section errors_v2: 8 bytes past its last whole entry, dropped\n");
     }
 }
