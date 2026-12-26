@@ -960,14 +960,9 @@ impl DiskSb {
     /// An older version's section may stop short of the newer fields:
     /// whole_mut() has them all, if it's whole.
     pub fn field_mut<F: SbSection + ?Sized>(&mut self) -> Option<&mut F::Arm> {
-        self.mark_dirty(F::Arm::FIELD_TYPE);
-        self.arm_mut::<F>()
-    }
-
-    fn mark_dirty(&mut self, ty: SbFieldType) {
-        if let Some(t) = SbFieldTypes::try_of(ty) {
-            self.dirty |= t;
-        }
+        self.sb_mut().start.iter_mut()
+            .find(|f| f.type_.get() == F::Arm::FIELD_TYPE.0)?
+            .arm_mut()
     }
 
     pub fn sb_bytes(&self) -> &[u8] {
@@ -1675,12 +1670,6 @@ impl DiskSb {
             .set_u64s(sb_u64s + new / size_of::<u64>() - old / size_of::<u64>());
         ret
     }
-
-    fn arm_mut<F: SbSection + ?Sized>(&mut self) -> Option<&mut F::Arm> {
-        self.sb_mut().start.iter_mut()
-            .find(|f| f.type_.get() == F::Arm::FIELD_TYPE.0)?
-            .arm_mut()
-    }
 }
 
 impl Drop for FsSb {
@@ -1698,7 +1687,6 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
 
     /// @u64s past its header; made if there's none. None if there's no room.
     fn field_resize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<usize> {
-        self.mark_dirty(ty);
         let u64s = (FIELD_HEAD / size_of::<u64>()) as u32 + u64s;
         let d = u64s as isize - (field_bytes(self.sb(), ty) / size_of::<u64>()) as isize;
         let new = (self.sb().u64s() as isize + d) as u32;
@@ -1711,7 +1699,6 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
     }
 
     fn field_get_minsize_id(&mut self, ty: SbFieldType, u64s: u32) -> Option<usize> {
-        self.mark_dirty(ty);
         if field_get_id(self.sb(), ty).is_some_and(|f| f.as_bytes().len() >= FIELD_HEAD + u64s as usize * size_of::<u64>()) {
             return field_offset(self.sb(), ty);
         }
@@ -1720,16 +1707,15 @@ pub trait SbResize: core::ops::DerefMut<Target = DiskSb> {
 
     fn field_resize<F: SbSection + ?Sized>(&mut self, u64s: u32) -> Option<&mut F::Arm> {
         self.field_resize_id(F::Arm::FIELD_TYPE, u64s)?;
-        self.arm_mut::<F>()
+        self.field_mut::<F>()
     }
 
     fn field_get_minsize<F: SbSection + ?Sized>(&mut self, min_u64s: u32) -> Option<&mut F::Arm> {
         self.field_get_minsize_id(F::Arm::FIELD_TYPE, min_u64s)?;
-        self.arm_mut::<F>()
+        self.field_mut::<F>()
     }
 
     fn field_delete(&mut self, ty: SbFieldType) {
-        self.mark_dirty(ty);
         if let Some(off) = field_offset(self.sb(), ty) {
             self.field_resize_at(ty, Some(off), 0);
         }
@@ -1843,7 +1829,7 @@ impl DevSbMut<'_> {
     pub fn field_resize<F: SbSection + ?Sized>(&mut self, u64s: u32) -> Option<&mut F::Arm> {
         const { assert!(F::Arm::SINGLE_DEVICE, "a section every device's superblock shares: the filesystem's to change") };
         self.resize().field_resize_id(F::Arm::FIELD_TYPE, u64s)?;
-        self.io.buf.arm_mut::<F>()
+        self.io.buf.field_mut::<F>()
     }
 
     pub fn field_delete<F: SbSection + ?Sized>(&mut self) {
@@ -2102,7 +2088,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
     s.set_big_endian(cfg!(target_endian = "big"));
 
     // sb_to_fs() made the sections whose from_cpu() would make them
-    for t in section_types(sb.sb(), |_| true) {
+    for t in section_types(sb.sb()) {
         AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::from_cpu(fs, sb), _ => Ok(()))?;
     }
     // failing doesn't stop the write
@@ -2286,35 +2272,15 @@ fn write_super_devs(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>,
                     flags: SbWriteFlags) -> Result<(), BchError> {
     let _timer = fs.time(TimeStat::sb_write).timer();
 
-    let dirty = core::mem::take(&mut sb.dirty);
     let ret = write_super_locked(fs, sb, devs, flags);
-    sb.dirty = SbFieldTypes::empty();
     sb_update(fs, sb);
-
-    // XXX enable after all sb access in Rust: C edits sections through raw
-    // pointers, which mark nothing, all over -
-    // so sb_update() reads members back after every write. Then the explicit
-    // rebuilds go - sb_update()'s members, dev_group_set()'s disk groups,
-    // journal_seq_blacklist_add()'s - and the replicas table's writes, and
-    // strip_alloc(), edit as from_cpu() does: marking nothing,
-    // replicas' to_cpu() being only for before the table has refs.
-    const TO_CPU_DIRTY: bool = false;
-    if TO_CPU_DIRTY { ret.and(sections_to_cpu(fs, sb, dirty)) } else { ret }
-}
-
-/// to_cpu() for each section the superblock has that @dirty names:
-/// each, whichever fails. XXX: not one deleted since the last write.
-fn sections_to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>, dirty: SbFieldTypes) -> Result<(), BchError> {
-    let types = section_types(sb.sb(), |f| dirty.has(SbFieldType(f.type_.get())));
-    types.into_iter().fold(Ok(()), |ret, t| {
-        ret.and(AnySbField_by_tag!(t, A => <A<Validated> as SbFieldOps>::to_cpu(fs, sb), _ => Ok(())))
-    })
+    ret
 }
 
 /// Collected: the walk borrows the superblock that each type's ops take.
-fn section_types(sb: &Sb, keep: impl Fn(&AnySbField) -> bool) -> ArrayVec<u32, FIELD_NR> {
+fn section_types(sb: &Sb) -> ArrayVec<u32, FIELD_NR> {
     // validated: one of each type at most
-    sb.start.iter().filter(|s| keep(s)).map(|s| s.type_.get()).filter(|&t| (t as usize) < FIELD_NR)
+    sb.start.iter().map(|s| s.type_.get()).filter(|&t| (t as usize) < FIELD_NR)
         .take(FIELD_NR).collect()
 }
 
@@ -2516,8 +2482,6 @@ pub fn sb_to_fs(fs: &Fs, sb: &mut SbLockGuard<'_>, src: &Sb) -> Result<(), BchEr
         fs.log().err(message!("error allocating superblock space for extent_type_u64s"));
         return fs.throw(Errcode::ENOSPC_sb_extent_type_u64s);
     }
-    // nothing to read back after the first write: init reads every section
-    sb.dirty = SbFieldTypes::empty();
 
     SbFieldReplicas::<Validated>::to_cpu(fs, sb)?;
     SbFieldDiskGroups::<Validated>::to_cpu(fs, sb)?;
