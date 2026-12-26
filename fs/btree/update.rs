@@ -364,10 +364,7 @@ where
 
     /// Its entries, for @f.
     pub fn with<R>(&self, f: impl FnOnce(&List<E, Validated>) -> R) -> R {
-        match &*self.list.borrow() {
-            Some(l) => f(l),
-            None    => f(List::empty()),
-        }
+        f(self.list.borrow().as_deref().unwrap_or(List::empty()))
     }
 
     /// @f on each entry and where it is, to edit it there - stopping at its
