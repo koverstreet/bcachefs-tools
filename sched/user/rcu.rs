@@ -48,13 +48,23 @@ impl Default for rcu_head {
 
 pub(super) struct RcuCpu {
     qs:           AtomicU64,
+    /// The grace period that began with it running: still waiting on it
+    /// while @qs is behind
+    wanted:       AtomicU64,
     eqs:          AtomicU64,
     eqs_at_start: AtomicU64,
 }
 
 impl RcuCpu {
     pub(super) const fn new() -> Self {
-        RcuCpu { qs: AtomicU64::new(0), eqs: AtomicU64::new(1), eqs_at_start: AtomicU64::new(0) }
+        RcuCpu { qs: AtomicU64::new(0), wanted: AtomicU64::new(0), eqs: AtomicU64::new(1),
+                 eqs_at_start: AtomicU64::new(0) }
+    }
+
+    /// Whether a grace period waits on it: its own words only, for
+    /// cond_resched() to check before reporting.
+    pub(super) fn wanted(&self) -> bool {
+        self.wanted.load(Relaxed) != self.qs.load(Relaxed)
     }
 
     pub(super) fn quiescent(&self) {
@@ -187,7 +197,11 @@ fn grace_period() {
     fence(SeqCst);
 
     for (_, c) in executor::rcu_cpus() {
-        c.eqs_at_start.store(c.eqs.load(SeqCst), Relaxed);
+        let eqs = c.eqs.load(SeqCst);
+        c.eqs_at_start.store(eqs, Relaxed);
+        if eqs & 1 != 0 {
+            c.wanted.store(s, Relaxed);
+        }
     }
     let start = Instant::<Coarse>::now();
     let mut warn_at = Deadline::after(STALL_WARN, Slack::Quarter);

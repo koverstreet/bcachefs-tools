@@ -222,6 +222,12 @@ pub(super) fn need_resched() -> bool {
     e.queued() && SWITCHED_IN.get().is_some_and(|t| t.elapsed() >= SLICE)
 }
 
+pub(super) fn quiescent() {
+    if let Some(e) = this() && e.rcu.wanted() {
+        e.rcu.quiescent();
+    }
+}
+
 fn executor_main(e: &'static Executor) {
     let mut set = CpuSet::new();
     set.set(e.cpu as usize);

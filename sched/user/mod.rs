@@ -112,9 +112,13 @@ pub fn need_resched() -> bool {
     executor::need_resched()
 }
 
+/// A quiescent state for RCU, switched or not, as the kernel's is through
+/// rcu_all_qs(): a kthread spinning on one may have its executor to itself.
 pub fn cond_resched() {
     if need_resched() {
         schedule();
+    } else {
+        executor::quiescent();
     }
 }
 
