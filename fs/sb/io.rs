@@ -190,7 +190,7 @@
 //! stays SbHandle's.
 
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicPtr, Ordering, Ordering::Relaxed};
+use core::sync::atomic::{AtomicPtr, Ordering};
 use crate::data_structures::sort::insertion_sort_by_key;
 use crate::alloc::disk_groups_format::SbFieldDiskGroups;
 use crate::alloc::replicas_format::{ReplicasEntryV0, ReplicasEntryV1, SbFieldReplicas};
@@ -2073,18 +2073,8 @@ impl DevSbMut<'_> {
 fn sb_io_result(fs: &Fs, ca: &Dev, rw: MemberErrorType, ret: Result<(), BchError>)
     -> Result<(), BchError>
 {
-    match ret {
-        Ok(()) => {
-            if rw == MemberErrorType::write {
-                ca.write_errors_start.store(None, Relaxed);
-            }
-            Ok(())
-        }
-        Err(e) => {
-            ca.io_error(rw);
-            Err(fs.err(e))
-        }
-    }
+    ca.account_io_status(rw, ret.err());
+    ret.map_err(|e| fs.err(e))
 }
 
 type WriteDevs = [members::DevIoRef<DevReadRefKind>];

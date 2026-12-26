@@ -211,7 +211,7 @@ impl NodeRead<'_> {
         if status.is_ok() {
             maybe_corrupt(buf, self.pick.ptr.dev() as i32);
         }
-        ca.account_io_completion(MemberErrorType::read, self.start_time, status.is_ok());
+        ca.account_io_completion(MemberErrorType::read, self.start_time, status.err());
         status.map_err(|e| fs.err(e))
     }
 

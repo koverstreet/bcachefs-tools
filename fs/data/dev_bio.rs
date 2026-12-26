@@ -88,7 +88,7 @@ impl<B: BioOwns> DevBio<B> {
         let status = this.bio.raw().bi_status;
         // by the op, not the ref's kind: a btree node write holds a read ref
         let ty = if is_write(this.bio.op()) { MemberErrorType::write } else { MemberErrorType::read };
-        ca.account_io_result(ty, status == 0);
+        ca.account_io_status(ty, this.bio.status().err());
         if *this.unflushed {
             ca.write_unflushed();
         }

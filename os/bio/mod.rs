@@ -324,6 +324,11 @@ impl<B: BioOwns> Bio<B> {
         &self.bio.0
     }
 
+    /// Its completed IO's result.
+    pub fn status(&self) -> Result<(), BlkStatus> {
+        NonZeroU8::new(self.bio.0.bi_status).map_or(Ok(()), |st| Err(BlkStatus(st)))
+    }
+
     /// For its own methods, and C's: bi_io_vec pointed at its bvecs, where
     /// they are now.
     pub(crate) fn raw_mut(&mut self) -> &mut c::bio {
@@ -550,11 +555,6 @@ impl Bio {
         assert!(usize::from(nr) <= self.data.vecs.len(), "truncating a bio to more bvecs than it has");
         self.data.vecs.truncate(nr.into());
         self.sync(0);
-    }
-
-    /// Its completed IO's result.
-    pub fn status(&self) -> Result<(), BlkStatus> {
-        NonZeroU8::new(self.bio.0.bi_status).map_or(Ok(()), |st| Err(BlkStatus(st)))
     }
 
     /// A clone's bvecs are its parent's, and its bi_vcnt 0.

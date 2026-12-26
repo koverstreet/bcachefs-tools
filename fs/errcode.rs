@@ -47,7 +47,6 @@ xmacro! {
         (ZONE_ACTIVE_RESOURCE, 15),
         (OFFLINE, 16),
         (DURATION_LIMIT, 17),
-        (INVAL, 18),
         (REMOVED, 19),
     }
 }
@@ -88,6 +87,7 @@ xmacro! {
     BCH_ERRCODES {
         (EIO, blockdev_io_error, 0),
         BLK_ERRS((n, nr) => (blockdev_io_error, concat(BLK_STS_, n), nr)),
+        (EINVAL, BLK_STS_INVAL, 18),
         (blockdev_io_error, BLK_STS_UNKNOWN, 20),
         (ERANGE, ERANGE_option_too_small, 21),
         (ERANGE, ERANGE_option_too_big, 22),
@@ -939,6 +939,7 @@ pub fn blk_status_to_bch_err(err: u8) -> Errcode {
         ($(($n:ident, $nr:tt)),* $(,)?) => { ::paste::paste! {
             match err {
                 $(sts::[<BLK_STS_ $n>] => Errcode::[<BLK_STS_ $n>],)*
+                sts::BLK_STS_INVAL => Errcode::BLK_STS_INVAL,
                 _ => Errcode::BLK_STS_UNKNOWN,
             }
         } };

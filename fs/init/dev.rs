@@ -785,7 +785,7 @@ fn dev_flush(fs: &Fs, ca: &Dev) -> Result<(), BchError> {
     let Some(ca) = fs.io_ref_tryget::<DevWriteRefKind>(ca) else { return Ok(()) };
 
     let ret = Bio::empty(c::req_op_REQ_OP_WRITE | c::REQ_PREFLUSH).submit_wait(ca.bdev(), 0);
-    ca.account_io_result(MemberErrorType::write, ret.is_ok());
+    ca.account_io_status(MemberErrorType::write, ret.err());
     Ok(ret?)
 }
 

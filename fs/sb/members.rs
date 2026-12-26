@@ -1332,12 +1332,13 @@ impl Dev {
     }
 
     /// From any context, an endio's included.
-    pub fn account_io_completion(&self, ty: MemberErrorType, submit_time: Instant<Local>, success: bool) {
+    pub fn account_io_completion(&self, ty: MemberErrorType, submit_time: Instant<Local>,
+                                 err: Option<impl Into<BchError>>) {
         if ty != MemberErrorType::checksum {
             // @ty is read or write: the rw it takes
             self.io_latency_acct(submit_time, ty.0 as usize);
         }
-        self.account_io_result(ty, success);
+        self.account_io_status(ty, err);
     }
 
     pub fn io_latency_acct(&self, submit_time: Instant<Local>, rw: usize) {
@@ -1349,6 +1350,14 @@ impl Dev {
 
     /// account_io_completion() but for the latency: what can wait till the
     /// IO's waiter has it.
+    pub fn account_io_status(&self, ty: MemberErrorType, err: Option<impl Into<BchError>>) {
+        match err.map(Into::into) {
+            None => self.account_io_result(ty, true),
+            Some(e) if e.matches(Errcode::blockdev_io_error) => self.account_io_result(ty, false),
+            Some(_) => {}
+        }
+    }
+
     pub fn account_io_result(&self, ty: MemberErrorType, success: bool) {
         if success {
             if ty == MemberErrorType::write && self.write_errors_start.load(Relaxed).is_some() {

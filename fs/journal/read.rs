@@ -719,7 +719,7 @@ impl<'a> DevReader<'a> {
         let submit_time = Instant::now();
         let ret = read_at(ca, &mut self.bio, offset, ca.bucket_bytes() as usize);
 
-        ca.account_io_completion(MemberErrorType::read, submit_time, ret.is_ok());
+        ca.account_io_completion(MemberErrorType::read, submit_time, ret.as_ref().err().copied());
 
         let Ok(buf) = ret else {
             ratelimit!(ca.log()).err(message!(

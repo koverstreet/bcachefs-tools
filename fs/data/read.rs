@@ -1644,7 +1644,7 @@ fn device_read_done(f: &Fragment<'_, '_>, submit_time: Instant<Local>, status: R
     -> Result<(), BchError>
 {
     if let Some(ca) = f.ca.as_deref() {
-        ca.account_io_completion(MemberErrorType::read, submit_time, status.is_ok());
+        ca.account_io_completion(MemberErrorType::read, submit_time, status.err());
     }
     status.map_err(|e| f.fs.err(e))
 }

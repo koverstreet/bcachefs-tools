@@ -207,7 +207,7 @@ impl<'f> DevScan<'f> {
         // remapped each read: read_done swaps the node's buffer
         let ret = buf.with_bytes(bytes, |b| bio.remap_read(b)
             .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset));
-        ca.account_io_completion(MemberErrorType::read, submit_time, ret.is_ok());
+        ca.account_io_completion(MemberErrorType::read, submit_time, ret.err());
         Ok(ret?)
     }
 
