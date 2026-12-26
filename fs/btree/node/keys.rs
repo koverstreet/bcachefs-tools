@@ -190,7 +190,7 @@ impl<'a> NodeContentsView<'a> {
         // XXX: bset positions, as key_at()'s
         let bset = unsafe { &*Bset::from_raw(extent.as_ptr().cast(), size_of_val(extent)) };
         ebug_assert!(bset.u64s() == t.u64s(), "set {set}'s bset has {} u64s, its set table entry {}", bset.u64s(), t.u64s());
-        BsetTree { meta: self.contents, set, bset, aux }
+        BsetTree { meta: self.contents, set, entry: t, bset, aux }
     }
 
     pub fn sets(&self) -> impl Iterator<Item = BsetTree<'a>> + use<'a> {
@@ -229,7 +229,7 @@ impl Deref for BsetTree<'_> {
     type Target = BsetTreeEntry;
 
     fn deref(&self) -> &BsetTreeEntry {
-        &self.meta.sets()[self.set]
+        self.entry
     }
 }
 
@@ -297,7 +297,7 @@ impl<'a> BsetTreeMut<'a> {
     }
 
     pub fn as_ref(&self) -> BsetTree<'_> {
-        BsetTree { meta: &*self.meta, set: self.set, bset: &self.bset, aux: self.aux.as_ref(self.entry().size.into()) }
+        BsetTree { meta: &*self.meta, set: self.set, entry: self.entry(), bset: &self.bset, aux: self.aux.as_ref(self.entry().size.into()) }
     }
 
     /// Its keys @keep says to, in order, moved down: Vec::retain(), its end

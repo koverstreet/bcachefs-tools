@@ -184,9 +184,10 @@ pub struct NodeContentsView<'a> {
 
 #[derive(Clone, Copy)]
 pub struct BsetTree<'a> {
-    meta: &'a NodeMeta,
-    set:  usize,
-    bset: &'a Bset,
+    meta:  &'a NodeMeta,
+    set:   usize,
+    entry: &'a BsetTreeEntry,
+    bset:  &'a Bset,
     aux:  AuxTree<'a>,
 }
 

@@ -609,7 +609,7 @@ impl BsetTreeMut<'_> {
         let mut t = meta.sets()[set];
         t.aux_data_offset = meta.aux_tree_start(set) as u16;
 
-        let keys = BsetTree { meta: &*meta, set, bset: &bset, aux: AuxTree::None };
+        let keys = BsetTree { meta: &*meta, set, entry: &meta.sets()[set], bset: &bset, aux: AuxTree::None };
         let t = if span.is_empty() {
             t
         } else if writeable {
@@ -629,7 +629,7 @@ impl LastBsetMut<'_> {
         let t = *s.entry();
         let size = t.size as usize;
 
-        let keys = BsetTree { meta: &*s.meta, set: s.set, bset: &s.bset, aux: AuxTree::None };
+        let keys = BsetTree { meta: &*s.meta, set: s.set, entry: &s.meta.sets()[s.set], bset: &s.bset, aux: AuxTree::None };
         let AuxTreeMut::Rw(rw) = &mut s.aux else { panic!("a rw lookup table to insert into") };
 
         ebug_assert!(idx != 0 && idx <= size);
@@ -653,7 +653,7 @@ impl LastBsetMut<'_> {
         let shift = new_u64s as i32 - clobber_u64s as i32;
         let s = &mut **self;
         let mut t = *s.entry();
-        let keys = BsetTree { meta: &*s.meta, set: s.set, bset: &s.bset, aux: AuxTree::None };
+        let keys = BsetTree { meta: &*s.meta, set: s.set, entry: &s.meta.sets()[s.set], bset: &s.bset, aux: AuxTree::None };
         let AuxTreeMut::Rw(rw) = &mut s.aux else { panic!("a rw lookup table to fix") };
 
         ebug_assert!(!t.has_ro_aux_tree());
