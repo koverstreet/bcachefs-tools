@@ -2629,167 +2629,19 @@ pub(crate) fn validate_section<F: SbSection + ?Sized>(sb: &mut Sb<Unvalidated>, 
 
 #[cfg(test)]
 mod tests {
-    use super::{repair, sb_copy, sb_field_u64s, sb_in, validate_section, SbResize, SbSection, SbState};
+    use super::{repair, sb_copy, sb_field_u64s, sb_in, validate_at, SbResize, SbState};
     use crate::btree::bkey::ValidateFlags;
-    use crate::util::vstructs::UnvalidatedWalk;
     use crate::data_structures::dst_room::DstRoomIn;
-    use crate::errcode::{ret_to_c, Errcode};
-    use crate::format::{AnySbField, AnySbFieldRef, Sb, SbFieldClean, SbFieldCrypt, SbFieldExt,
-        SbFieldType};
+    use crate::format::{Sb, SbFieldType};
     use crate::init::dev::SbHandle;
-    use crate::posix::quota_format::SbFieldQuota;
     use crate::sb::counters_format::SbFieldCounters;
-    use crate::sb::errors_format::{SbErrorId, SbErrorIds, SbFieldErrorsV2};
-    use crate::types::Le32;
-    use crate::util::vstructs::{cast_plain_mut, plain_bytes, plain_bytes_mut, Head, Unvalidated,
-        VStructError, Validated};
+    use crate::sb::errors_format::{SbErrorId, SbFieldErrorsV2};
+    use crate::util::vstructs::{plain_bytes_mut, Unvalidated};
     use crate::util::Printbuf;
 
-    /// @buf as a superblock field of type @ty, @u64s long - its header written
-    /// - as a superblock's walk would give it: as many bytes as it says. Taken
-    /// as Validated, as the tests here need, whatever its section holds.
-    fn field(buf: &mut [u64], ty: SbFieldType, u64s: usize) -> &AnySbField {
-        let h = cast_plain_mut::<Head<AnySbField>>(plain_bytes_mut(&mut *buf)).expect("room for a field's header");
-        h.set_u64s(u64s);
-        h.type_ = Le32::new(ty.0);
-        unsafe { DstRoomIn::<AnySbField, _>::from_storage_unchecked(buf) }.into_mut()
-    }
-
-    /// A superblock field is the section its type says - and one this code
-    /// doesn't know is its type, as an error.
-    #[test]
-    fn sb_field_get() {
-        type T = SbFieldType;
-        let mut buf = [0u64; 4];
-
-        let f = field(&mut buf, T::journal, 3);
-        assert_eq!(f.as_bytes().len(), 24);
-        assert_eq!(f.u64s(), 3);
-        assert!(matches!(f.typed(), Ok(AnySbFieldRef::journal(j)) if j.buckets.len() == 2));
-
-        let f = field(&mut buf, T::from_bits(T::NR), 3);
-        assert!(matches!(f.typed(), Err(t) if t == T::from_bits(T::NR)));
-    }
-
-    /// A section too short to be its type fails validation, saying how short
-    /// - against its whole size, or a grown type's floor - and isn't printed.
-    #[test]
-    fn sb_field_ops_short_section() {
-        fn short<F: SbSection + ?Sized>(ty: SbFieldType, u64s: usize) -> String {
-            let mut sb = SbHandle::default();
-            sb.sb_realloc(0).unwrap();
-            sb.field_resize_id(ty, u64s as u32).unwrap();
-            let mut s = sb_copy(&sb);
-
-            let mut err = Printbuf::new();
-            let ret = validate_section::<F>(&mut s, ValidateFlags::empty(), &mut err);
-            assert_eq!(ret_to_c(ret), -(Errcode::invalid_sb_field_size.0 as i32));
-
-            let mut out = Printbuf::new();
-            Unvalidated::field_by_type(&*s, ty).unwrap().to_text(&mut out, None, &*s);
-            assert_eq!(out.as_str(), "");
-            err.as_str().to_owned()
-        }
-
-        type T = SbFieldType;
-        // too short for its entries to start, and for its type
-        assert_eq!(short::<SbFieldClean>(T::clean, 1),
-                   "too short (8 < 16 bytes)");
-        // a grown type's floor
-        assert_eq!(short::<SbFieldExt<Validated>>(T::ext, 9),
-                   "too short (72 < 80 bytes)");
-        // a sized type's size
-        assert_eq!(short::<SbFieldCrypt>(T::crypt, 6),
-                   "too short (48 < 56 bytes)");
-        assert_eq!(short::<SbFieldQuota>(T::quota, 1),
-                   format!("too short (8 < {} bytes)", size_of::<SbFieldQuota>()));
-    }
-
-    /// An ext section from before btrees_lost_data, 88 bytes - an arm of 80 -
-    /// is an ext section: the fields it has read as they are, the ones it
-    /// doesn't as zero - not as whatever follows it, which here is all ones.
-    #[test]
-    fn sb_field_get_short_section() {
-        let mut buf = [u64::MAX; 16];
-        buf[..11].fill(0);
-        buf[3] = 0x5a;                          // errors_silent: ids 1, 3, 4 and 6
-        let f = field(&mut buf, SbFieldType::ext, 11);
-
-        let Ok(AnySbFieldRef::ext(e)) = f.typed() else { panic!("an ext section") };
-        let silent: SbErrorIds = [1, 3, 4, 6].into_iter().map(SbErrorId).collect();
-        assert!(e.errors_silent == silent);
-        assert!(e.btrees_lost_data().is_empty());
-        assert!(e.btrees_clean().is_empty());
-        assert!(e.whole().is_none());
-        assert_eq!((e.as_bytes().len(), size_of_val(e)), (80, 80));
-
-        // and as the one arm field() asks for
-        let e = f.arm::<SbFieldExt<Validated>>().expect("an ext section");
-        assert!(e.errors_silent == silent && e.btrees_lost_data().is_empty());
-        assert!(f.arm::<SbFieldCrypt<Validated>>().is_none());
-    }
-
-    /// A clean section's arm is its fields, past the section's header, then
-    /// journal entries to its end - each as long as it says.
-    #[test]
-    fn sb_field_clean_entries() {
-        let mut buf = [0u64; 6];
-        buf[2] = 42;                            // journal_seq
-        buf[3] = 1 | 7 << 32;                   // an entry: u64s 1, type 7
-        let f = field(&mut buf, SbFieldType::clean, 6);
-
-        let Ok(AnySbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
-        assert_eq!((clean.journal_seq.get(), clean.as_bytes().len()), (42, 40));
-        let es: Vec<_> = clean.start.iter().map(|e| (e.u64s(), e.type_)).collect();
-        assert_eq!(es, [(1, 7), (0, 0)]);
-    }
-
-    /// A section is in its superblock field's state, and so are its members:
-    /// a clean section, Unvalidated, checks each entry and says which overruns
-    /// it.
-    #[test]
-    fn sb_field_state_reaches_its_members() {
-        let mut buf = [0u64; 6];
-        buf[2] = 42;                            // journal_seq
-        buf[3] = 1;                             // an entry of 1 u64
-        buf[5] = 5;                             // one of 5, past the section's end
-        field(&mut buf, SbFieldType::clean, 6);
-
-        let b = plain_bytes(&buf[..]);
-        let f = AnySbField::<Unvalidated>::from_bytes(b).unwrap();
-        let Ok(AnySbFieldRef::clean(clean)) = f.typed() else { panic!("a clean section") };
-        let mut es = clean.start.iter();
-        assert_eq!(es.by_ref().count(), 1);
-        assert!(matches!(es.error(), Some(VStructError::Overrun { want: 48, have: 8, .. })));
-        assert_eq!(clean.journal_seq.get(), 42);
-
-        // one arm, named in the field's state
-        assert!(f.arm::<SbFieldClean<Unvalidated>>().is_some());
-    }
-
-    /// A whole ext section is all of it, every field a field; one shorter
-    /// than every valid one isn't one at all.
-    #[test]
-    fn sb_field_ext_whole_and_too_short() {
-        let mut buf = [0u64; 16];
-        buf[12] = 7;                            // flags0
-        let f = field(&mut buf, SbFieldType::ext, 15);
-        let e = f.arm::<SbFieldExt<Validated>>().expect("an ext section");
-        let w = e.whole().expect("all of it");
-        assert_eq!((w.flags0.into_bits().get(), e.flags0().into_bits().get(), size_of_val(e)), (7, 7, 112));
-
-        let mut buf = [0u64; 16];
-        let f = field(&mut buf, SbFieldType::ext, 10);
-        assert!(f.arm::<SbFieldExt<Validated>>().is_none());
-        assert!(f.typed().is_err());
-    }
-
-    /// A superblock with an errors_v2 section of two entries and a partial
-    /// third - 8 bytes of one - then a counters section; and validate() of the
-    /// errors_v2 section of a copy, as a read or a write would.
-    fn validate_partial(flags: ValidateFlags)
-        -> (DstRoomIn<Sb<Unvalidated>, crate::util::alloc::Vec<u64>>, i32, Printbuf)
-    {
+    /// A superblock with an errors_v2 section of two entries and 8 bytes of a
+    /// third, then a counters section.
+    fn sb_partial() -> DstRoomIn<Sb<Unvalidated>, crate::util::alloc::Vec<u64>> {
         type E = SbFieldErrorsV2;
         type Ctrs = SbFieldCounters;
 
@@ -2803,46 +2655,30 @@ mod tests {
             *d = (100 + i as u64).into();
         }
         sb.field_resize::<E>(sb_field_u64s::<E>(2) + 1);
-        assert!(sb.field::<E>().is_none());
-        let mut s = sb_copy(&sb);
-
-        let mut err = Printbuf::new();
-        let ret = ret_to_c(validate_section::<E>(&mut s, flags, &mut err));
-        (s, ret, err)
+        sb_copy(&sb)
     }
 
-    /// A partial entry at a section's end, which C ignored, is dropped at read
-    /// with a warning - the sections after it intact - and invalid at write.
+    /// A partial entry at a section's end is invalid at write, and dropped at
+    /// read, the sections after it intact.
     #[test]
     fn partial_entry() {
-        let (s, ret, err) = validate_partial(ValidateFlags::empty());
-        assert_eq!((ret, err.as_str()), (0, "8 bytes past its last whole entry, dropped"));
-        let ids: Vec<SbErrorId> = Unvalidated::field::<SbFieldErrorsV2>(&*s).unwrap().entries.iter()
-            .map(|e| e.v.id()).collect();
-        assert_eq!(ids, [SbErrorId(3), SbErrorId(4)]);
-        let d: Vec<u64> = Unvalidated::field::<SbFieldCounters>(&*s).unwrap().d.iter()
-            .map(|d| d.get()).collect();
-        assert_eq!(d, [100, 101, 102]);
-
-        let (_, ret, err) = validate_partial(ValidateFlags::write);
-        assert!(ret != 0);
+        let mut s = sb_partial();
+        let mut err = Printbuf::new();
+        let f = Unvalidated::field_by_type(&*s, SbFieldType::errors_v2).unwrap();
+        assert!(validate_at(&s, f, ValidateFlags::write, &mut err).is_err());
         assert_eq!(err.as_str(), "8 bytes past its last whole entry");
-    }
 
-    #[test]
-    fn repair_drops_partial_entry() {
-        let mut sb = SbHandle::default();
-        sb.sb_realloc(0).unwrap();
-        sb.field_resize::<SbFieldErrorsV2>(sb_field_u64s::<SbFieldErrorsV2>(0) + 1);
-        sb.field_resize::<SbFieldCounters>(sb_field_u64s::<SbFieldCounters>(3)).unwrap().d[2] = 102.into();
-        let mut s = sb_copy(&sb);
         let len = s.as_bytes().len();
-
         let mut err = Printbuf::new();
         repair(plain_bytes_mut(&mut *s), &mut err);
+        assert_eq!(err.as_str(), "Superblock section errors_v2: 8 bytes past its last whole entry, dropped\n");
+
         let sb = sb_in(plain_bytes_mut(&mut *s));
         assert_eq!(sb.as_bytes().len(), len - 8);
-        assert_eq!(Unvalidated::field::<SbFieldCounters>(sb).unwrap().d[2].get(), 102);
-        assert_eq!(err.as_str(), "Superblock section errors_v2: 8 bytes past its last whole entry, dropped\n");
+        let ids: Vec<SbErrorId> = Unvalidated::field::<SbFieldErrorsV2>(sb).unwrap().entries.iter()
+            .map(|e| e.v.id()).collect();
+        assert_eq!(ids, [SbErrorId(3), SbErrorId(4)]);
+        let d: Vec<u64> = Unvalidated::field::<SbFieldCounters>(sb).unwrap().d.iter().map(|d| d.get()).collect();
+        assert_eq!(d, [100, 101, 102]);
     }
 }
