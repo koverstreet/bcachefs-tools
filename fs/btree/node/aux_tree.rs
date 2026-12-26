@@ -303,20 +303,23 @@ impl NodeContentsView<'_> {
     pub(super) fn __bset_aux_tree_verify(&self) {
         let aux_u64s = self.aux.len();
 
-        for (i, t) in self.contents().sets().iter().enumerate() {
+        let mut without = None;
+        for t in self.sets() {
+            let i = t.set;
             if t.aux_data_offset == u16::MAX {
+                without.get_or_insert(i);
                 continue;
             }
 
-            assert!(i == 0 || self.contents().sets()[i - 1].aux_data_offset != u16::MAX,
-                    "set {i} has an aux tree, set {} doesn't", i - 1);
+            if let Some(j) = without {
+                panic!("set {i} has an aux tree, set {j} doesn't");
+            }
 
             let (offset, start, end) = (t.aux_data_offset as usize, self.contents().aux_tree_buf_start(i), t.aux_tree_buf_end());
             assert!(offset >= start, "set {i}'s aux tree at {offset}, before the end of the last at {start}");
             assert!(offset <= aux_u64s, "set {i}'s aux tree at {offset}, past the aux data's {aux_u64s} u64s");
             assert!(end <= aux_u64s, "set {i}'s aux tree ends at {end}, past the aux data's {aux_u64s} u64s");
 
-            let t = self.set(i);
             match t.aux {
                 AuxTree::Ro(f)  => t.__bset_aux_tree_verify_ro(f),
                 AuxTree::Rw(_)  => t.__bset_verify_rw_aux_tree(),

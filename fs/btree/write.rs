@@ -550,7 +550,7 @@ impl BsetWrite {
 
         let b = claim.0;
         let keys = claim.keys(contents);
-        let sets = usize::from(b.flags.nr_written_bsets(Relaxed))..contents.sets().len();
+        let written = usize::from(b.flags.nr_written_bsets(Relaxed));
         let whiteouts = b.unwritten_whiteouts();
         let mut runs = WriteSortRuns::default();
 
@@ -564,7 +564,7 @@ impl BsetWrite {
         bytes += whiteouts.len() * size_of::<u64>();
 
         let mut seq = 0;
-        for t in sets.map(|set| keys.set(set)) {
+        for t in keys.sets().skip(written) {
             let i = t.bset();
             bytes += i.u64s() * size_of::<u64>();
             runs.add(t.first_offset() as usize..t.end_offset as usize);

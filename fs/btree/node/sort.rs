@@ -447,7 +447,7 @@ pub fn btree_node_sort(fs: &Fs, b: &BtreeNode, contents: &mut NodeContents, star
     }
 
     /* Make sure we preserve bset journal_seq: */
-    let seq = (start_idx..end_idx).map(|i| keys.set(i).bset().journal_seq.get()).max().unwrap_or(0);
+    let seq = keys.sets().skip(start_idx).take(end_idx - start_idx).map(|t| t.bset().journal_seq.get()).max().unwrap_or(0);
     let first = sets[0].first_offset() as usize;
     b.set_mut(contents, start_idx).bset_mut().journal_seq = Le64::new(seq);
 

@@ -275,9 +275,9 @@ fn pr_err(args: fmt::Arguments<'_>) {
 
 impl NodeContentsView<'_> {
     #[cold]
-    pub fn bset_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, set: usize) {
+    fn bset_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, t: BsetTree<'_>) {
         let b = self.contents();
-        let t = &self.contents().sets()[set];
+        let set = t.set;
         let (start, last) = (t.first_offset(), t.end_offset);
         let mut k = start;
 
@@ -314,8 +314,8 @@ impl NodeContentsView<'_> {
 
     #[cold]
     pub fn btree_node_bsets_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>) {
-        for set in 0..self.contents().sets().len() {
-            self.bset_to_text(out, fs, set);
+        for t in self.sets() {
+            self.bset_to_text(out, fs, t);
         }
     }
 
