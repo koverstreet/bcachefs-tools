@@ -199,7 +199,7 @@ use crate::btree::bkey::ValidateFlags;
 use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
-use crate::data_structures::{array_vec::ArrayVec, dst_room::{collect, CopyOf, Cursor, DstRoomIn}};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::{collect, CopyBulk, CopyOf, Cursor, DstRoomIn}};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -2519,7 +2519,7 @@ impl SbBuf<Unvalidated> {
 #[cfg(feature = "std")]
 impl SbBuf<Validated> {
     pub fn from_sb(sb: &Sb) -> Self {
-        SbBuf(DstRoomIn::new_with(Vec::new(), CopyOf(sb)).expect("a superblock's copy"))
+        SbBuf(DstRoomIn::new_with(Vec::new(), CopyBulk(sb)).expect("a superblock's copy"))
     }
 }
 

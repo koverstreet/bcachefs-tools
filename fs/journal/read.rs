@@ -72,7 +72,7 @@ use crate::os::time::Instant;
 use crate::os::workqueue::Queue;
 use crate::sb::{members::{DevIoRef, DevReadRefKind}, members_format::MemberErrorType};
 use crate::types::{GenRadix, Le32};
-use crate::data_structures::dst_room::CopyOf;
+use crate::data_structures::dst_room::CopyBulk;
 use crate::util::alloc::{AllocError, Flags, Vec};
 use crate::util::par::{self, Backend};
 use crate::util::thin::{ThinBox, ThinRef};
@@ -154,7 +154,7 @@ pub struct JournalReplay {
 impl JournalReplay {
     fn alloc(fs: &Fs, j: &Jset<Unvalidated>, csum_good: bool) -> Result<Replay, BchError> {
         ThinBox::init(JournalReplayInit { ptrs: Vec::new(), csum_good, ignore_blacklisted: false,
-                                          ignore_not_dirty: false, j: CopyOf(j) })
+                                          ignore_not_dirty: false, j: CopyBulk(j) })
             .map_err(|_| fs.err(Errcode::ENOMEM_journal_entry_add))
     }
 

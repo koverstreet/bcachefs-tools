@@ -19,7 +19,10 @@
 //! constructor, the head written last, once its length is known; entries_by()
 //! is a List of entries one after another, each checked in debug builds
 //! against how the List's walk will measure it; CopyOf is a copy of an
-//! existing value; an iterator of plain values makes a slice. What's made of
+//! existing value, by a loop - an entry or a key is a few words, where the
+//! kernel build's memcpy, a rep movsb, is mostly its startup - and CopyBulk one
+//! its caller expects to be big, by memcpy; an iterator of plain values makes
+//! a slice. What's made of
 //! parts makes each in its part of the slot. Saying that bytes are a T -
 //! assemble(), copy_of(), assume_init() - or that a T has a part at an offset
 //! - part() - is unsafe, and the constructors here are what do it.
@@ -158,6 +161,23 @@ impl<'a, T: ?Sized + Unsized> Slot<'a, T> {
     pub unsafe fn copy_of<V: ?Sized>(self, v: &V) -> &'a mut T {
         let n = size_of_val(v);
         crate::invariant!(n <= self.room());
+        let src = (v as *const V).cast::<u8>();
+        unsafe {
+            for i in (0..n / 8).map(|i| i * 8) {
+                self.p.add(i).cast::<u64>().write_unaligned(src.add(i).cast::<u64>().read_unaligned());
+            }
+            for i in n / 8 * 8..n {
+                *self.p.add(i) = *src.add(i);
+            }
+            self.assume_made(n)
+        }
+    }
+
+    /// # Safety
+    /// As copy_of()'s.
+    pub unsafe fn copy_bulk<V: ?Sized>(self, v: &V) -> &'a mut T {
+        let n = size_of_val(v);
+        crate::invariant!(n <= self.room());
         unsafe {
             core::ptr::copy_nonoverlapping((v as *const V).cast::<u8>(), self.p, n);
             self.assume_made(n)
@@ -218,6 +238,19 @@ unsafe impl<T: ?Sized + Unsized> DstInit<T> for CopyOf<'_, T> {
     #[inline]
     fn init(self, slot: Slot<'_, T>) -> usize {
         size_of_val(unsafe { slot.copy_of(self.0) })
+    }
+}
+
+pub struct CopyBulk<'a, T: ?Sized>(pub &'a T);
+
+unsafe impl<T: ?Sized + Unsized> DstInit<T> for CopyBulk<'_, T> {
+    fn size(&self) -> usize {
+        size_of_val(self.0)
+    }
+
+    #[inline]
+    fn init(self, slot: Slot<'_, T>) -> usize {
+        size_of_val(unsafe { slot.copy_bulk(self.0) })
     }
 }
 

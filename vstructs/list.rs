@@ -40,7 +40,7 @@ use core::alloc::AllocError;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::ops::Deref;
-use crate::dst_room::{fits_in, CopyOf, Cursor, DstInit, DstRoom, NoRoom, Slot, Storage};
+use crate::dst_room::{fits_in, CopyBulk, CopyOf, Cursor, DstInit, DstRoom, NoRoom, Slot, Storage};
 use crate::{cast, cast_mut, cast_plain_mut, fits, from_bytes, from_bytes_mut, overrun, plain_bytes,
     plain_bytes_mut, Plain, SelfSized, SetLen, State, Unit, Unsized, Unvalidated, Validated, VStructError};
 
@@ -875,7 +875,7 @@ impl<E: SelfSized + Unsized + ?Sized, B: VecStorage<Elem = u64>> ListBuf<E, B> {
     }
 
     fn move_u64s(&mut self, src: &mut Self, u64s: usize) {
-        self.extend::<[u64]>(CopyOf(&src.buf.elems()[..u64s]));
+        self.extend::<[u64]>(CopyBulk(&src.buf.elems()[..u64s]));
         src.remove_u64s(0, u64s);
     }
 
