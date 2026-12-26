@@ -142,6 +142,7 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
     /// Panics past its end.
     pub fn advance(&mut self, mut bytes: u32) {
         assert!(bytes <= self.len(), "advancing a bio range of {} bytes by {bytes}", self.len());
+        self.iter.bi_sector += u64::from(bytes >> 9);
         while bytes != 0 {
             let n = bytes.min(self.mp_len());
             self.advance_in_bvec(n);
@@ -291,12 +292,11 @@ impl<'a, V: Borrow<c::bio_vec>> BioRange<'a, V> {
         self.len().min(self.bvec().bv_len - bi_offset!(self.iter))
     }
 
-    /// bio_advance_iter_single(): @bytes within the bvec
+    /// bvec_iter_advance_single(): @bytes within the bvec
     #[inline]
     fn advance_in_bvec(&mut self, bytes: u32) {
         debug_assert!(bytes <= self.mp_len());
         let bv_len = self.bvec().bv_len;
-        self.iter.bi_sector += u64::from(bytes >> 9);
         self.iter.bi_size -= bytes;
         bi_offset!(self.iter) += bytes;
         if bi_offset!(self.iter) == bv_len {
