@@ -112,6 +112,19 @@ fn entry_keys<'e>(e: &'e JsetEntry<Validated>) -> impl Iterator<Item = &'e BkeyI
     }.into_iter().flatten()
 }
 
+/*
+ * fsck repairs accounting directly, not as a consequence of another key
+ * changing: not derived, and not ours to drop.
+ */
+#[cold]
+#[inline(never)]
+fn only_derived_entries(t: &TransAttempt<'_>) -> bool {
+    journal_entries(t, |mut entries| entries.all(|i| {
+        JsetEntryType(i.type_.into()) == JsetEntryType::write_buffer_keys &&
+            !entry_keys(i).any(|k| k.is::<Accounting>())
+    }))
+}
+
 impl BtreeTrans<'_> {
     #[inline(never)]
     fn lock_write_fail(&self, pu: &mut PathsUpdates<'_, '_>, end: usize) {
@@ -649,18 +662,7 @@ impl BtreeTrans<'_> {
      * buffered write, and reissues the identical commit forever.
      */
     fn commit_became_noop(&self, t: &TransAttempt<'_>, dropped_noops: bool) -> bool {
-        if !dropped_noops || self.nr_updates.get() != 0 || !self.accounting.is_empty() {
-            return false;
-        }
-
-        /*
-         * fsck repairs accounting directly, not as a consequence of
-         * another key changing: not derived, and not ours to drop.
-         */
-        journal_entries(t, |mut entries| entries.all(|i| {
-            JsetEntryType(i.type_.into()) == JsetEntryType::write_buffer_keys &&
-                !entry_keys(i).any(|k| k.is::<Accounting>())
-        }))
+        dropped_noops && self.nr_updates.get() == 0 && self.accounting.is_empty() && only_derived_entries(t)
     }
 
     #[inline]
