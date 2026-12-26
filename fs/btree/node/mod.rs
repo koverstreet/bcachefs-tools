@@ -553,7 +553,9 @@ impl NodeMeta {
     }
 
     pub fn last_set(&self) -> &BsetTreeEntry {
-        self.sets().last().expect("a btree node with no bsets")
+        let sets = self.sets();
+        invariant!(!sets.is_empty());
+        &sets[sets.len() - 1]
     }
 
     /*

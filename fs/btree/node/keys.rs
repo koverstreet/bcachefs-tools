@@ -56,7 +56,7 @@ impl BtreeNode {
     pub fn last_set_mut<'a>(&'a self, contents: &'a mut NodeContents) -> LastBsetMut<'a> {
         ebug_assert!(!self.last_bset_written(contents), "inserting into a written bset");
         let nsets = contents.sets().len();
-        assert!(nsets != 0, "a btree node with no bsets");
+        invariant!(nsets != 0);
         LastBsetMut(self.set_mut(contents, nsets - 1))
     }
 }
@@ -202,7 +202,7 @@ impl<'a> NodeContentsView<'a> {
 
     pub fn last_set(&self) -> BsetTree<'a> {
         let nsets = self.contents.sets().len();
-        assert!(nsets != 0, "a btree node with no bsets");
+        invariant!(nsets != 0);
         self.set(nsets - 1)
     }
 
