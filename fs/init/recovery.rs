@@ -162,7 +162,8 @@
  *     replay: journal-order pass}, with done/total keys. The two passes
  *     alternate, each starting its count over what's left. The kernel log has
  *     the same lines, unless \texttt{bcachefs mount} is drawing the progress
- *     itself. \\
+ *     itself, and at the end, how many keys were replayed in journal order,
+ *     in how many rounds. \\
  * Journal watermark
  *   & \texttt{internal/journal\_debug}: \texttt{watermark}. Anything but
  *     \texttt{stripe} and the sorted pass is leaving keys. \texttt{flags} says
@@ -208,6 +209,7 @@
  */
 
 use core::cmp::Ordering;
+use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::data_structures::dst_room::Cursor;
 use crate::alloc::accounting;
@@ -614,40 +616,33 @@ fn replay_memory_short(fs: &Fs) -> bool {
         fs.time(TimeStat::btree_node_mem_alloc).recent_duration_ns() > REPLAY_NODE_ALLOC_SLOW_NS
 }
 
-/// A sorted-pass thread's keys, by index: those in [next, end) are left.
-struct SortedSlice {
-    next: usize,
-    end:  usize,
-}
-
-fn replay_sorted_slice(fs: &Fs, s: &mut SortedSlice, replay_flags: CommitFlags) {
+/// A sorted-pass thread: replays @keys, a range of indices, in order, advancing
+/// its start past each done.
+fn replay_sorted(fs: &Fs, keys: &mut Range<usize>, replay_flags: CommitFlags) {
     let jk = fs.journal_keys_get().expect("journal replay after recovery was done with the journal keys");
     let jk = jk.value();
     let trans = btree_trans!(fs);
-    let keys = jk.keys();
-    let mut checked = 0u32;
 
-    while s.next < s.end {
+    while keys.start < keys.end {
         cond_resched();
 
-        let k = &keys[s.next];
+        let idx = keys.start;
+        let k = &jk.keys()[idx];
         if !k.is_overwritten() {
             if replay_journal_short(fs) ||
-               (checked % 64 == 0 && replay_memory_short(fs)) ||
+               (idx % 64 == 0 && replay_memory_short(fs)) ||
                (cfg!(CONFIG_BCACHEFS_DEBUG) && random_u64() % 8 == 0) {
                 break;
             }
-            checked = checked.wrapping_add(1);
 
-            let idx = s.next;
             let flags = replay_flags | CommitFlags::JOURNAL_RECLAIM |
                 if !k.allocated() { CommitFlags::NO_JOURNAL_RES } else { CommitFlags::empty() };
             if trans.commit_do(None, flags, |t| journal_replay_key(t, jk, idx)).is_err() {
                 break;
             }
-            fs.recovery.progress.update_count(fs);
         }
-        s.next += 1;
+        fs.recovery.progress.update_count(fs);
+        keys.start += 1;
     }
 }
 
@@ -716,40 +711,48 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
      * enough in journal order to relieve it - unpinning old journal entries -
      * then go back to the threads.
      */
-    let nr_threads = (num_online_cpus() as usize).clamp(1, keys.len().max(1));
-    let per_thread = keys.len().div_ceil(nr_threads);
-    let mut slices = Vec::new();
-    for i in 0..nr_threads {
-        slices.push(SortedSlice { next: i * per_thread, end: ((i + 1) * per_thread).min(keys.len()) })?;
-    }
+    let per_thread = keys.len().div_ceil(num_online_cpus() as usize).max(1);
+    let mut ranges: Vec<_> = Vec::try_from_iter((0..keys.len()).step_by(per_thread)
+                                        .map(|i| i..(i + per_thread).min(keys.len())))?;
+
+    /*
+     * Journal order only moves forward - every key left after a journal-order
+     * round is from an entry it hasn't released - so it's one sort, and a
+     * cursor across rounds. A key is done if it's overwritten, or its thread
+     * is past it.
+     */
+    let mut by_seq: Vec<_> = Vec::try_from_iter(0..keys.len())?;
+    sort_nonatomic(&mut by_seq, |&l, &r| journal_sort_seq_cmp(&keys[l], &keys[r]));
+    let mut by_seq = by_seq.iter().copied();
+    let (mut nr_journal_order, mut nr_rounds) = (0, 0);
 
     loop {
-        let left = slices.iter()
-            .map(|s| (s.next..s.end).filter(|&i| !keys[i].is_overwritten()).count())
-            .sum::<usize>();
-        fs.recovery.progress.init_count(Some(c"journal replay: sorted pass"), Units::keys, left as u64);
+        fs.recovery.progress.init_count(Some(c"journal replay: sorted pass"), Units::keys,
+                                        ranges.iter().map(|r| r.len() as u64).sum());
 
         par::scope::<BchError, _>(Backend::Workqueue(Queue::system_dfl()), fs.tasks(), |sc| {
-            for s in slices.iter_mut() {
+            for r in ranges.iter_mut() {
                 sc.spawn(format_args!("journal replay"), move || {
-                    replay_sorted_slice(fs, s, replay_flags);
+                    replay_sorted(fs, r, replay_flags);
                     Ok(())
                 })?;
             }
             Ok(())
         })?;
 
-        let mut keys_sorted = Vec::new();
-        for s in slices.iter() {
-            for idx in s.next..s.end {
-                if !keys[idx].is_overwritten() {
-                    keys_sorted.push(idx)?;
-                }
-            }
-        }
-        if keys_sorted.is_empty() {
+        if ranges.iter().all(|r| r.is_empty()) {
             break;
         }
+
+        let why = if replay_journal_short(fs) {
+            "journal short"
+        } else if replay_memory_short(fs) {
+            "memory short"
+        } else {
+            "a commit blocked"
+        };
+        fs.log().info(message!("journal replay: to journal order at entry {}, {why}",
+                               fs.journal.replay_journal_seq.get()));
 
         /*
          * Now, replay remaining keys in the order in which they appear in
@@ -757,17 +760,21 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
          * neither the journal nor memory is short, and two entries past that
          * for a cushion:
          */
-        sort_nonatomic(&mut keys_sorted, |&l, &r| journal_sort_seq_cmp(&keys[l], &keys[r]));
-
         fs.recovery.progress.init_count(Some(c"journal replay: journal-order pass"), Units::keys,
-                                        keys_sorted.len() as u64);
+                                        by_seq.len() as u64);
 
         let mut relieved_at = None;
-        for &idx in keys_sorted.iter() {
+        let nr_before = nr_journal_order;
+        nr_rounds += 1;
+        for idx in by_seq.by_ref() {
             cond_resched();
             fs.recovery.progress.update_count(fs);
 
             let k = &keys[idx];
+            if k.is_overwritten() || idx < ranges[idx / per_thread].start {
+                continue;
+            }
+            nr_journal_order += 1;
 
             fs.journal.replay_pins_put(jk.key_seq(k).unwrap_or(fs.journal.lock.replay_journal_seq_end.get()));
 
@@ -789,12 +796,19 @@ fn journal_replay(fs: &Fs) -> Result<(), BchError> {
             if !replay_journal_short(fs) && !replay_memory_short(fs) {
                 let seq = fs.journal.replay_journal_seq.get();
                 if seq >= *relieved_at.get_or_insert(seq) + 2 {
+                    fs.log().info(message!("journal replay: back to sorted order at entry {seq}, after {} keys in journal order",
+                                           nr_journal_order - nr_before));
                     break;
                 }
             }
         }
 
         trans.unlock_long();
+    }
+
+    if nr_rounds != 0 {
+        fs.log().info(message!("journal replay: {nr_journal_order} of {} keys replayed in journal order, in {nr_rounds} rounds",
+                               keys.len()));
     }
 
     if !fs.opts.retain_recovery_info.get() &&
