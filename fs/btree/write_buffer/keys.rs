@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use core::marker::PhantomData;
-use core::ops::Range;
 use core::ptr::NonNull;
 use crate::btree::bkey::{BKEY_U64S, BkeyI};
 use crate::btree::write_buffer::{BtreeWriteBufferedKey, SEQ_U64S, WbKeyRef};
@@ -161,7 +160,6 @@ impl WbKeys {
 /// shard has it one at a time.
 pub(super) struct Shard<'a> {
     refs:  &'a [WbKeyRef],
-    range: Range<usize>,
     keys:  NonNull<u64>,
     len:   usize,
     _keys: PhantomData<&'a mut WbKeys>,
@@ -178,20 +176,21 @@ impl<'a> Shard<'a> {
     pub(super) unsafe fn new(keys: &'a mut WbKeys, refs: &'a [WbKeyRef]) -> Self {
         let len = keys.len();
         let keys = NonNull::new(keys.0.as_mut_ptr()).expect("a list's words' pointer");
-        Shard { refs, range: 0..refs.len(), keys, len, _keys: PhantomData }
+        Shard { refs, keys, len, _keys: PhantomData }
     }
 
     /// @n shards, each of an even share of these refs, in order.
     pub(super) fn split(&mut self, n: usize) -> impl Iterator<Item = Shard<'_>> {
-        let (refs, keys, len, start, nr) = (self.refs, self.keys, self.len, self.range.start, self.range.len());
+        let (refs, keys, len) = (self.refs, self.keys, self.len);
+        let nr = refs.len();
         (0..n).map(move |i| {
-            let range = start + (nr * i) / n..start + (nr * (i + 1)) / n;
-            Shard { refs, range, keys, len, _keys: PhantomData }
+            let refs = &refs[(nr * i) / n..(nr * (i + 1)) / n];
+            Shard { refs, keys, len, _keys: PhantomData }
         })
     }
 
-    pub(super) fn range(&self) -> Range<usize> {
-        self.range.clone()
+    pub(super) fn len(&self) -> usize {
+        self.refs.len()
     }
 
     pub(super) fn idx(&self, i: usize) -> usize {
@@ -204,7 +203,6 @@ impl<'a> Shard<'a> {
 
     /// The key of the shard's @i'th ref.
     pub(super) fn key(&mut self, i: usize) -> &mut BtreeWriteBufferedKey {
-        assert!(self.range.contains(&i));
         let idx = self.idx(i);
         if idx + BKEY_U64S > self.len {
             panic!("at {}/{} of wb->sorted got idx {}/{}", i, self.refs.len(), idx, self.len);

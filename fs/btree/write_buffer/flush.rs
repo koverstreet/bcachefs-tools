@@ -247,9 +247,8 @@ fn flush_sorted_range(
 
     let mut iter = BtreeIter::new(t, btree, POS_MIN, BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
 
-    let range = shard.range();
-    for i in range.clone() {
-        for n in i + 1..(i + 4).min(range.end) {
+    for i in 0..shard.len() {
+        for n in i + 1..(i + 4).min(shard.len()) {
             shard.prefetch(n);
         }
 
@@ -350,7 +349,7 @@ fn flush_sorted_sharded(
     cnt:                    &mut FlushCounters,
 ) -> Result<(), BchError> {
     let fs = trans.fs();
-    let n_shards = flush_n_shards(sorted.range().len());
+    let n_shards = flush_n_shards(sorted.len());
 
     *shards_total.place() += n_shards as u64;
 
