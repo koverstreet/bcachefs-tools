@@ -327,7 +327,7 @@ pub(crate) async fn nocow_write(st: &mut WriteState<'_>, res: &mut DiskReservati
     }
 
     if unlikely(!errs.is_empty()) {
-        written.ret = Err(fs.err(Errcode::data_write_io));
+        written.ret = Err(errs.request_err().unwrap_or_else(|| fs.err(Errcode::data_write_io)));
     } else if unlikely(!keys.is_empty()) {
         // with the write's end, its journal flush
         let flush = flush.filter(|_| matches!(end, NocowEnd::Last));

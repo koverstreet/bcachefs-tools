@@ -1132,7 +1132,7 @@ fn replicas_failed(st: &WriteState<'_>, buckets: &OpenBuckets, keys: &mut WriteK
             p.drop_ptrs_noerror(fs, |p| errs.contains(p.p.ptr.dev()));
 
             if k.as_sc().durability_safe(fs).nr_ptrs == 0 {
-                return Err(fs.err(Errcode::data_write_io));
+                return Err(errs.request_err().unwrap_or_else(|| fs.err(Errcode::data_write_io)));
             }
         }
         Ok(())

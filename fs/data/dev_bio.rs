@@ -154,6 +154,11 @@ impl<const N: usize> DevErrs<N> {
         BchError::from(blk_status_to_bch_err(status))
     }
 
+    /// The first failure that's the request's, not its device's.
+    pub fn request_err(&self) -> Option<BchError> {
+        self.errs().map(|(_, e)| e).find(|e| !e.matches(Errcode::blockdev_io_error))
+    }
+
     /// Whether every device that failed had been removed.
     pub fn all_dev_removed(&self) -> bool {
         self.0.iter().all(|&(_, status)| Self::err(status).matches(Errcode::BLK_STS_REMOVED))
