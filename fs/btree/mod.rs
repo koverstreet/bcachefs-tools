@@ -60,7 +60,7 @@ use crate::journal::journal::JournalEntryRes;
 use crate::new_lock;
 use crate::opts::Opts;
 use crate::os::kernel::SetOnce;
-use crate::os::workqueue::{Workqueue, WqFlags};
+use crate::os::workqueue::{FreezeInPlaceWorkqueue, Workqueue, WqFlags};
 use crate::util::alloc::Vec;
 use crate::util::errno::Errno;
 use crate::util::futex::EventCount;
@@ -134,20 +134,18 @@ pub struct FsBtree {
      * share a wq. WQ_MEM_RECLAIM on both because the flush sits in the
      * journal-reclaim path.
      *
-     * write_buffer_wq is freezable: a flush does btree commits, and those
-     * submit btree node writes from the flushing context - after a
-     * hibernate snapshot that is a write the image doesn't know about.
-     * The shard wq must NOT be: a flush in progress when the freeze starts
-     * waits on its shards, and freeze_workqueues_busy() waits on the
-     * flush. Shards are only queued by a running flush, so once the outer
-     * wq is frozen no new ones appear.
+     * Both freeze in place: a flush does btree commits, and those submit
+     * btree node writes from the flushing context - after a hibernate
+     * snapshot that is a write the image doesn't know about - and a flush or
+     * a shard in progress when the freeze starts may be waiting on frozen
+     * work, a journal write, which a WQ_FREEZABLE queue would wait on.
      */
-    #[late(Workqueue::new(c"bcachefs_wb_flush",
-                          WqFlags::UNBOUND | WqFlags::MEM_RECLAIM | WqFlags::FREEZABLE, 0),
+    #[late(FreezeInPlaceWorkqueue::new(c"bcachefs_wb_flush", WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 0),
            ENOMEM_fs_other_alloc)]
-    pub write_buffer_wq: Late<Workqueue, StateLock>,
-    #[late(Workqueue::new(c"bcachefs_wb_flush_shard", WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 0), ENOMEM_fs_other_alloc)]
-    pub write_buffer_shard_wq: Late<Workqueue, StateLock>,
+    pub write_buffer_wq: Late<FreezeInPlaceWorkqueue, StateLock>,
+    #[late(FreezeInPlaceWorkqueue::new(c"bcachefs_wb_flush_shard", WqFlags::UNBOUND | WqFlags::MEM_RECLAIM, 0),
+           ENOMEM_fs_other_alloc)]
+    pub write_buffer_shard_wq: Late<FreezeInPlaceWorkqueue, StateLock>,
     /*
      * Sync flushers (btree_write_buffer_flush_seq) wake the per-btree
      * flush_works and then wait here for the worker to drain pins past
