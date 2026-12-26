@@ -790,8 +790,8 @@ impl BtreeTrans<'_> {
 
         if cfg!(CONFIG_BCACHEFS_DEBUG) && !no_journal_res {
             let seq = res.seq;
-            for idx in 0..paths.updates().len() {
-                let k = &mut paths.update_mut(idx).key_mut().k;
+            for i in paths.paths_and_updates().updates.iter_mut() {
+                let k = &mut i.key_mut().k;
                 if journal_seq_verify() {
                     k.bversion.lo = seq;
                 } else if inject_invalid_keys() {
