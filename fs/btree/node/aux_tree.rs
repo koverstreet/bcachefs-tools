@@ -78,24 +78,27 @@
  * easily over an order of magnitude faster.
  */
 
+/*
+ * The rw table's length is its set table entry's size: what changes the table
+ * writes size back from its len().
+ */
+
 use core::ops::{Range, RangeInclusive};
 use crate::btree::bkey::{BkeyP, PackedPos, HIGH_BIT_OFFSET};
 use crate::btree::node::bset::{AuxTreeType, BSET_CACHELINE, BSET_NO_AUX_TREE_VAL,
     BSET_RW_AUX_TREE_VAL, BsetTreeEntry};
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, LastBsetMut, NodeContentsView, NodeMeta};
-use crate::data_structures::eytzinger::Eytzinger1;
+use crate::data_structures::{array_vec::{ArrayBuf, RoomVec}, eytzinger::Eytzinger1, vector::{Cursor, Vector}};
 use crate::format::{Bkey, Bpos, DiskBpos, KEY_PACKED_BITS_START};
 use crate::os::kernel::{likely, prefetch, unlikely};
 use crate::types::{L1_CACHE_BYTES, SMP_CACHE_BYTES};
 use crate::util::thin::ThinRef;
-use crate::util::vstructs::{cast_words, cast_words_mut, Plain};
-use cstruct_macros::Plain;
 
 const BFLOAT_FAILED_UNPACKED: u8 = u8::MAX;
 pub(super) const BFLOAT_FAILED: u8 = u8::MAX;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Plain)]
+#[derive(Clone, Copy, Default)]
 pub struct BkeyFloat {
     pub(super) exponent:   u8,
     pub(super) key_offset: u8,
@@ -104,7 +107,7 @@ pub struct BkeyFloat {
 const BKEY_MANTISSA_BITS: u32 = 16;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, Plain)]
+#[derive(Clone, Copy, Default)]
 pub struct RwAuxEntry {
     pub(super) offset: u16,
     _pad:              u16,
@@ -122,10 +125,11 @@ pub enum AuxTree<'a> {
 impl<'a> AuxTree<'a> {
     /// Set @t's table, in the node's aux data @aux.
     pub(super) fn new(t: &BsetTreeEntry, aux: &'a [u64]) -> Self {
+        let (off, size) = (usize::from(t.aux_data_offset), usize::from(t.size));
         match t.aux_tree_type() {
             AuxTreeType::BSET_NO_AUX_TREE => Self::None,
-            AuxTreeType::BSET_RO_AUX_TREE => Self::Ro(aux_slice(aux, t)),
-            AuxTreeType::BSET_RW_AUX_TREE => Self::Rw(aux_slice(aux, t)),
+            AuxTreeType::BSET_RO_AUX_TREE => Self::Ro(unsafe { table(aux, off, size) }),
+            AuxTreeType::BSET_RW_AUX_TREE => Self::Rw(unsafe { table(aux, off, size) }),
         }
     }
 }
@@ -134,42 +138,64 @@ impl<'a> AuxTree<'a> {
 /// data, to where the next set's table starts. A table is built only where
 /// there's none, from its span.
 pub enum AuxTreeMut<'a> {
-    None(&'a mut [u64]),
-    Ro(&'a mut [BkeyFloat]),
-    Rw(&'a mut [RwAuxEntry]),
+    None(Room<'a>),
+    Ro(&'a [BkeyFloat]),
+    Rw(RoomVec<'a, RwAuxEntry, u16>),
 }
 
 impl<'a> AuxTreeMut<'a> {
     /// Set @t's table, constructed in @span.
     pub(super) fn new(t: &BsetTreeEntry, span: &'a mut [u64]) -> Self {
+        let size = usize::from(t.size);
         match t.aux_tree_type() {
-            AuxTreeType::BSET_NO_AUX_TREE => Self::None(span),
-            AuxTreeType::BSET_RO_AUX_TREE => Self::Ro(cast_words_mut(span)),
-            AuxTreeType::BSET_RW_AUX_TREE => Self::Rw(cast_words_mut(span)),
+            AuxTreeType::BSET_NO_AUX_TREE => Self::None(Room(span)),
+            AuxTreeType::BSET_RO_AUX_TREE => Self::Ro(unsafe { table(span, 0, size) }),
+            AuxTreeType::BSET_RW_AUX_TREE => Self::Rw(Room(span).rw(size)),
         }
     }
 
-    pub(super) fn as_ref(&self, size: usize) -> AuxTree<'_> {
+    pub(super) fn as_ref(&self) -> AuxTree<'_> {
         match self {
             AuxTreeMut::None(_) => AuxTree::None,
-            AuxTreeMut::Ro(f)   => AuxTree::Ro(&f[..size]),
-            AuxTreeMut::Rw(rw)  => AuxTree::Rw(&rw[..size]),
+            AuxTreeMut::Ro(f)   => AuxTree::Ro(f),
+            AuxTreeMut::Rw(rw)  => AuxTree::Rw(rw.as_slice()),
         }
     }
+}
+
+pub struct Room<'a>(&'a mut [u64]);
+
+impl<'a> Room<'a> {
+    fn ro(self) -> &'a mut [BkeyFloat] {
+        unsafe { entries_mut(self.0) }
+    }
+
+    fn rw(self, len: usize) -> RoomVec<'a, RwAuxEntry, u16> {
+        let room = unsafe { entries_mut(self.0) };
+        invariant!(len <= room.len());
+        Vector::in_room(room, len)
+    }
+}
+
+/// # Safety
+/// @words hold @len Ts at @off.
+unsafe fn table<T>(words: &[u64], off: usize, len: usize) -> &[T] {
+    const { assert!(align_of::<T>() <= align_of::<u64>()) };
+    invariant!(off <= words.len());
+    let words = &words[off..];
+    invariant!(len * size_of::<T>() <= size_of_val(words));
+    unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), len) }
+}
+
+/// # Safety
+/// @words are room to build a table of Ts in.
+unsafe fn entries_mut<T>(words: &mut [u64]) -> &mut [T] {
+    const { assert!(align_of::<T>() <= align_of::<u64>()) };
+    unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words) / size_of::<T>()) }
 }
 
 const L1_CACHE_U64S: usize = L1_CACHE_BYTES / size_of::<u64>();
 const BSET_CACHELINE_U64S: usize = BSET_CACHELINE / size_of::<u64>();
-
-/// Set @t's table in @aux, t.size entries.
-pub(super) fn aux_slice<'a, T: Plain>(aux: &'a [u64], t: &BsetTreeEntry) -> &'a [T] {
-    let off = t.aux_data_offset as usize;
-    invariant!(off <= aux.len());
-
-    let table = cast_words(&aux[off..]);
-    invariant!(t.size as usize <= table.len());
-    &table[..t.size as usize]
-}
 
 impl BsetTreeEntry {
     pub(super) fn eytzinger(&self) -> Eytzinger1<usize> {
@@ -374,31 +400,6 @@ impl BsetTree<'_> {
     }
 }
 
-/* returns idx of first entry >= offset: */
-pub(super) fn rw_aux_tree_bsearch(t: &BsetTreeEntry, rw: &[RwAuxEntry], offset: u16) -> usize {
-    let bset_offs = (offset - t.first_offset()) as usize;
-    let bset_u64s = (t.end_offset - t.first_offset()) as usize;
-    let mut idx = if bset_u64s != 0 { bset_offs * rw.len() / bset_u64s } else { 0 };
-
-    ebug_assert!(t.aux_tree_type() == AuxTreeType::BSET_RW_AUX_TREE);
-    ebug_assert!(!rw.is_empty());
-    ebug_assert!(idx <= rw.len());
-
-    while idx < rw.len() && rw[idx].offset < offset {
-        idx += 1;
-    }
-
-    while idx > 0 && rw[idx - 1].offset >= offset {
-        idx -= 1;
-    }
-
-    ebug_assert!(idx == rw.len() || rw[idx].offset >= offset);
-    ebug_assert!(idx == 0 || rw[idx - 1].offset < offset);
-    ebug_assert!(idx + 1 >= rw.len() || rw[idx].offset != rw[idx + 1].offset);
-
-    idx
-}
-
 /*
  * In little endian, we're shifting off low bits (and then the bits we
  * want are at the low end), in big endian we're shifting off high bits
@@ -522,27 +523,27 @@ impl BsetTree<'_> {
 }
 
 impl BsetTree<'_> {
-    /// Its rw table, built in @rw: @t, its set table entry, with it.
     #[inline(never)]
-    fn build_rw_aux_tree(&self, mut t: BsetTreeEntry, rw: &mut [RwAuxEntry]) -> BsetTreeEntry {
-        t.size = 1;
-        t.extra = BSET_RW_AUX_TREE_VAL;
-        rw[0].offset = t.first_offset();
+    fn build_rw_aux_tree(&self, mut t: BsetTreeEntry, mut rw: RoomVec<'_, RwAuxEntry, u16>) -> BsetTreeEntry {
+        let mut prev = t.first_offset();
+        if rw.try_push(RwAuxEntry { offset: prev, ..Default::default() }).is_err() {
+            return t;
+        }
 
         for (k, _) in self.keys() {
-            if t.size as usize == rw.len() {
-                break;
-            }
-
-            if (k - rw[t.size as usize - 1].offset) as usize * size_of::<u64>() > L1_CACHE_BYTES {
-                rw[t.size as usize] = rw_aux_tree_entry(self, k);
-                t.size += 1;
+            if (k - prev) as usize * size_of::<u64>() > L1_CACHE_BYTES {
+                if rw.try_push(rw_aux_tree_entry(self, k)).is_err() {
+                    break;
+                }
+                prev = k;
             }
         }
+
+        t.size = rw.len() as u16;
+        t.extra = BSET_RW_AUX_TREE_VAL;
         t
     }
 
-    /// Its ro table, built in @f: @t, its set table entry, with it.
     #[inline(never)]
     fn build_ro_aux_tree(&self, mut t: BsetTreeEntry, f: &mut [BkeyFloat], bounds: RangeInclusive<Bpos>)
         -> BsetTreeEntry
@@ -591,15 +592,11 @@ impl BsetTree<'_> {
 }
 
 impl BsetTreeMut<'_> {
-    /// Its lookup table, rw if @writeable, built in its span: it has none -
-    /// the node clears it and those of the sets after it first, as C's
-    /// bset_alloc_tree() does. A ro table's first and last nodes are against
-    /// the node's @bounds.
+    /// A set with a table keeps it: the node clears it, and the later sets',
+    /// first. A ro table's first and last nodes are against @bounds.
     pub fn bset_build_aux_tree(self, writeable: bool, bounds: RangeInclusive<Bpos>) {
         let BsetTreeMut { meta, set, bset, aux } = self;
-        let AuxTreeMut::None(span) = aux else {
-            panic!("set {set}'s lookup table, built over the one it has");
-        };
+        let AuxTreeMut::None(room) = aux else { return };
         if cfg!(CONFIG_BCACHEFS_DEBUG) {
             for (i, t) in meta.sets()[..set].iter().enumerate() {
                 assert!(!t.has_rw_aux_tree(), "set {i} has a rw aux tree, before set {set}'s");
@@ -610,12 +607,10 @@ impl BsetTreeMut<'_> {
         t.aux_data_offset = meta.aux_tree_start(set) as u16;
 
         let keys = BsetTree { meta: &*meta, set, entry: &meta.sets()[set], bset: &bset, aux: AuxTree::None };
-        let t = if span.is_empty() {
-            t
-        } else if writeable {
-            keys.build_rw_aux_tree(t, cast_words_mut(span))
+        let t = if writeable {
+            keys.build_rw_aux_tree(t, room.rw(0))
         } else {
-            keys.build_ro_aux_tree(t, cast_words_mut(span), bounds)
+            keys.build_ro_aux_tree(t, room.ro(), bounds)
         };
         meta.sets_mut()[set] = t;
     }
@@ -623,86 +618,66 @@ impl BsetTreeMut<'_> {
 
 /* Insert */
 
-impl LastBsetMut<'_> {
-    fn rw_aux_tree_insert_entry(&mut self, idx: usize) {
-        let s = &mut **self;
-        let t = *s.entry();
-        let size = t.size as usize;
-
-        let keys = BsetTree { meta: &*s.meta, set: s.set, entry: &s.meta.sets()[s.set], bset: &s.bset, aux: AuxTree::None };
-        let AuxTreeMut::Rw(rw) = &mut s.aux else { panic!("a rw lookup table to insert into") };
-
-        ebug_assert!(idx != 0 && idx <= size);
-        let start = rw[idx - 1].offset;
-        let end = if idx < size { rw[idx].offset } else { t.end_offset };
-
-        if size < rw.len() &&
-           (end - start) as usize * size_of::<u64>() > L1_CACHE_BYTES {
-            let k = keys.keys_between(start, end).skip(1)
-                .find(|&(k, _)| (k - start) as usize * size_of::<u64>() >= L1_CACHE_BYTES);
-
-            if let Some((k, _)) = k {
-                rw.copy_within(idx..size, idx + 1);
-                rw[idx] = rw_aux_tree_entry(&keys, k);
-                s.meta.sets_mut()[s.set].size += 1;
-            }
-        }
-    }
-
-    fn __bset_fix_lookup_table(&mut self, where_: u16, clobber_u64s: u16, new_u64s: u16) {
-        let shift = new_u64s as i32 - clobber_u64s as i32;
-        let s = &mut **self;
-        let mut t = *s.entry();
-        let keys = BsetTree { meta: &*s.meta, set: s.set, entry: &s.meta.sets()[s.set], bset: &s.bset, aux: AuxTree::None };
-        let AuxTreeMut::Rw(rw) = &mut s.aux else { panic!("a rw lookup table to fix") };
-
-        ebug_assert!(!t.has_ro_aux_tree());
-
-        if where_ > rw[t.size as usize - 1].offset {
-            let size = t.size as usize;
-            self.rw_aux_tree_insert_entry(size);
+impl BsetTree<'_> {
+    fn rw_aux_tree_insert_entry(&self, c: &mut Cursor<'_, ArrayBuf<&mut [RwAuxEntry], u16>>) {
+        let Some(start) = c.prev().map(|e| e.offset) else { return };
+        let end = c.next().map_or(self.end_offset, |e| e.offset);
+        if c.is_full() || (end - start) as usize * size_of::<u64>() <= L1_CACHE_BYTES {
             return;
         }
 
-        /* returns first entry >= where */
-        let mut idx = rw_aux_tree_bsearch(&t, &rw[..t.size as usize], where_);
+        if let Some((k, _)) = self.keys_between(start, end).skip(1)
+            .find(|&(k, _)| (k - start) as usize * size_of::<u64>() >= L1_CACHE_BYTES) {
+            let _ = c.try_insert(rw_aux_tree_entry(self, k));
+        }
+    }
 
-        if rw[idx].offset == where_ {
-            if idx == 0 { /* never delete first entry */
-                idx += 1;
-            } else if where_ < t.end_offset {
-                rw[idx] = rw_aux_tree_entry(&keys, where_);
-                idx += 1;
+    fn rw_aux_tree_fix(&self, rw: &mut RoomVec<'_, RwAuxEntry, u16>, where_: u16, clobber_u64s: u16, new_u64s: u16) {
+        let shift = new_u64s as i32 - clobber_u64s as i32;
+        let mut c = rw.cursor_at_partition_point(|e| e.offset < where_);
+
+        if c.next().is_some_and(|e| e.offset == where_) {
+            if c.prev().is_none() {
+                /* never delete first entry */
+            } else if where_ < self.end_offset {
+                if let Some(e) = c.next_mut() {
+                    *e = rw_aux_tree_entry(self, where_);
+                }
             } else {
-                ebug_assert!(where_ == t.end_offset);
-                t.size -= 1;
-                s.meta.sets_mut()[s.set] = t;
-                let size = t.size as usize;
-                self.rw_aux_tree_insert_entry(size);
+                ebug_assert!(where_ == self.end_offset);
+                c.remove_next();
+                self.rw_aux_tree_insert_entry(&mut c);
                 return;
             }
+            c.advance();
         }
 
-        ebug_assert!(idx == t.size as usize || rw[idx].offset > where_);
-        if idx < t.size as usize &&
-           rw[idx].offset as i32 + shift == rw[idx - 1].offset as i32 {
-            rw.copy_within(idx + 1..t.size as usize, idx);
-            t.size -= 1;
+        ebug_assert!(c.next().is_none_or(|e| e.offset > where_));
+        if let (Some(prev), Some(e)) = (c.prev(), c.next()) &&
+           e.offset as i32 + shift == prev.offset as i32 {
+            c.remove_next();
         }
 
-        for e in &mut rw[idx..t.size as usize] {
+        for e in c.rest_mut() {
             e.offset = (e.offset as i32 + shift) as u16;
         }
 
-        ebug_assert!(idx == t.size as usize || rw[idx].offset != rw[idx - 1].offset);
+        ebug_assert!(c.next().is_none_or(|e| c.prev().is_none_or(|p| p.offset != e.offset)));
 
-        s.meta.sets_mut()[s.set] = t;
-        self.rw_aux_tree_insert_entry(idx);
+        self.rw_aux_tree_insert_entry(&mut c);
     }
+}
 
+impl LastBsetMut<'_> {
     pub(super) fn bset_fix_lookup_table(&mut self, where_: u16, clobber_u64s: u16, new_u64s: u16) {
-        if self.entry().has_rw_aux_tree() {
-            self.__bset_fix_lookup_table(where_, clobber_u64s, new_u64s);
+        let s = &mut **self;
+        let AuxTreeMut::Rw(rw) = &mut s.aux else { return };
+        let Some(entry) = s.meta.sets().last() else { return };
+        let keys = BsetTree { meta: &*s.meta, set: s.set, entry, bset: &s.bset, aux: AuxTree::None };
+
+        keys.rw_aux_tree_fix(rw, where_, clobber_u64s, new_u64s);
+        if let Some(t) = s.meta.sets_mut().last_mut() {
+            t.size = rw.len() as u16;
         }
     }
 }
@@ -752,12 +727,11 @@ fn bkey_mantissa_bits_dropped(b: &NodeMeta, f: &BkeyFloat) -> bool {
 }
 
 impl BsetTree<'_> {
-    pub(super) fn bset_search_tree(&self, f: &[BkeyFloat], search: &Bpos, packed_search: &PackedPos) -> u16 {
+    pub(super) fn bset_search_tree(&self, base: &[BkeyFloat], search: &Bpos, packed_search: &PackedPos) -> u16 {
         let b = self.meta;
         let packed = packed_search.key();
-        /* t.size bounds it, so n * 2 can't overflow: the optimizer sees that */
-        let base = &f[..self.size as usize];
         /* a ro tree has at least two nodes: the loop runs at least once, as C's do-while */
+        invariant!(base.len() >= 2);
         let mut f = &base[1];
         let mut n = 1;
 

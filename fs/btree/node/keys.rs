@@ -45,6 +45,7 @@ impl BtreeNode {
         let (buf, aux) = bufs.data_aux_mut();
         Self::buf_aligned(buf.as_ptr());
         let span = meta.aux_span(set, aux.len());
+        invariant!(span.start <= span.end, span.end <= aux.len());
 
         // XXX: bset positions, as key_at()'s
         let bset = unsafe { DstRoomIn::from_storage_unchecked(&mut buf[t.data_offset as usize..end]) };
@@ -297,7 +298,7 @@ impl<'a> BsetTreeMut<'a> {
     }
 
     pub fn as_ref(&self) -> BsetTree<'_> {
-        BsetTree { meta: &*self.meta, set: self.set, entry: self.entry(), bset: &self.bset, aux: self.aux.as_ref(self.entry().size.into()) }
+        BsetTree { meta: &*self.meta, set: self.set, entry: self.entry(), bset: &self.bset, aux: self.aux.as_ref() }
     }
 
     /// Its keys @keep says to, in order, moved down: Vec::retain(), its end
