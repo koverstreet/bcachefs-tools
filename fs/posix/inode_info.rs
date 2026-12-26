@@ -88,7 +88,7 @@ use {crate::data_structures::fast_list::{Listed, Slot},
      crate::os::vfs_inode::{Live, New, VfsInode},
      crate::os::workqueue::{run_raw, RawDelayedWork},
      crate::util::place::Placed,
-     crate::vfs::{inode::VfsInodeInfo, pagecache::FolioSectorState, super_block::SuperBlock}};
+     crate::vfs::{folio_state::FolioSectorState, inode::VfsInodeInfo, super_block::SuperBlock}};
 use crate::util::alloc::{flags, AllocError, Flags};
 use crate::util::refcount::{RefGuard, RefSlot, TryRefcount};
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;

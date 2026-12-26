@@ -31,7 +31,7 @@ use crate::alloc::{foreground::{OPEN_BUCKETS_COUNT, Watermark}, write_point::Wri
 use crate::opts::IoOpts;
 use crate::util::time_stats::TimeStat;
 use crate::posix::inode_info::InodeInfoFlag;
-use crate::vfs::pagecache::{FolioSector, FolioSectorState as SectorState};
+use crate::vfs::folio_state::{FolioSector, FolioSectorState as SectorState};
 use crate::data::in_flight::Limit;
 use crate::debug::params as debug_params;
 use crate::alloc::capacity::{DiskReservation, DiskReserved};

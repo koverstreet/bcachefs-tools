@@ -7,44 +7,17 @@
 //! them.
 
 use core::cmp::min;
-use core::ops::Range;
 
 use crate::alloc::capacity::{DiskReservation, ReservationFlags};
-use crate::vfs::pagecache::FolioSectorState as SectorState;
+use crate::vfs::folio_state::FolioSectorState as SectorState;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 
-use super::folio::{FolioStateGuard, Folio, FolioSpan};
+use super::folio::{Folio, FolioSpan};
 use crate::os::folio::FsMapping;
 use crate::posix::inode_info::InodeInfo;
 use crate::posix::io::QuotaReservation;
 use super::pagecache::{blocks_in, blocks_out};
-
-impl FolioStateGuard<'_> {
-    /*
-     * Raise the count the folio's reservation is held at, carrying what it holds
-     * across. The inode's count can change under dirty folios, so whatever charges
-     * next has to land in the slot the rest is already in.
-     */
-    fn raise_reserved_at(&mut self, fs: &Fs, nr_replicas: u32) {
-        let at = u32::from(self.replicas_reserved_at);
-        if nr_replicas <= at {
-            return;
-        }
-
-        let reserved = self.sectors().iter().map(|s| u64::from(s.bits.replicas_reserved())).sum();
-        fs.reserved_move_slot(reserved, at, nr_replicas);
-        self.replicas_reserved_at = nr_replicas as u8;
-    }
-
-    fn sectors_short(&mut self, sectors: Range<usize>, nr_replicas: u32) -> bool {
-        self.sectors()[sectors].iter().any(|s| s.replicas_to_reserve(nr_replicas) != 0)
-    }
-
-    fn sectors_unallocated(&mut self, sectors: Range<usize>) -> u64 {
-        self.sectors()[sectors].iter().filter(|s| s.state == SectorState::unallocated).count() as u64
-    }
-}
 
 #[cstruct_macros::incoherent]
 impl Folio {

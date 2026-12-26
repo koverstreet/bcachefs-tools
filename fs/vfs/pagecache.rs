@@ -1,156 +1,41 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! bcachefs's state for a folio of the page cache - each sector's allocation
-//! state and replicas - and what reads and sets it: made, set from the btree
-//! and from a read, marked by walks over the page cache, read by its seeks,
-//! and freed by the aops. Reserving and dirtying are folio_reservation.rs's.
-
-#![allow(non_camel_case_types)]
+//! What reads and sets bcachefs's state for a folio of the page cache -
+//! folio_state.rs's: made, set from the btree and from a read, marked by walks
+//! over the page cache, read by its seeks, and freed by the aops. Reserving
+//! and dirtying are folio_reservation.rs's.
 
 use core::cmp::{max, min};
 use core::borrow::Borrow;
 use core::ffi::c_void;
 use core::ops::{ControlFlow, Range};
-use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 use pin_init::init;
 
-use cstruct_macros::{bitfield, stable_enum, vtable, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
+use cstruct_macros::vtable;
 use kernel::page::PAGE_SHIFT;
-use nestify::nest;
 
 use crate::btree::{bkey::{pos, BkeySC}, iter::{BtreeIter, BtreeIterFlags}};
 use crate::c;
-use self::FolioSectorState as SectorState;
-use crate::data::{durability::BkeyVDurability, extents::{Allocation, BkeyVExtents}, reflink_format::ReflinkV};
+use crate::data::{durability::BkeyVDurability, reflink_format::ReflinkV};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, BkeyType};
 use crate::fs::Fs;
-use crate::new_lock;
 use crate::snapshots::subvolume;
-use crate::locking::{Locked, MemallocFlags, SpinLockIrq};
-use crate::data_structures::{dst_array::DstArray, inline_vec::InlineVec};
+use crate::locking::{Locked, MemallocFlags};
+use crate::data_structures::inline_vec::InlineVec;
 use crate::types::CStatic;
-use crate::util::alloc::{AllocError, KBox};
+use crate::util::alloc::KBox;
 use crate::util::errno::Errno;
-use crate::util::thin::ThinBox;
-use crate::util::refcount::SharedHold;
-use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioPrivate, FolioRef, FolioWriteback, FsMapping, VfsWriter, Wbc};
+use crate::os::folio::{AddressSpaceOps, AopsVTable, FolioRef, FsMapping, VfsWriter, Wbc};
 use crate::os::kernel::PAGE_SECTORS_SHIFT;
 
 use super::{buffered, writeback};
 use super::buffered_write::{self, WriteBegun};
-use super::folio::{Folio, FolioGuard, FolioLocked, FolioSpan, FolioStateGuard, HeldFolio, LockedFolio, Mapping,
-                   Readahead};
+use super::folio::{Folio, FolioGuard, FolioLocked, FolioSpan, HeldFolio, LockedFolio, Mapping, Readahead};
+use super::folio_state::{FolioSectors, FolioSectorState as SectorState};
 use super::folio_reservation::FolioReservation;
 use crate::posix::inode_info::InodeInfo;
 use sum_refinements::Form;
-
-#[stable_enum(closed)]
-#[repr(u8)]
-pub enum FolioSectorState {
-    unallocated,
-    reserved,
-    dirty,
-    dirty_reserved,
-    allocated,
-}
-
-impl Default for FolioSectorState {
-    fn default() -> Self {
-        Self::unallocated
-    }
-}
-
-impl FolioSectorState {
-    pub fn dirty(self) -> Self {
-        match self {
-            Self::unallocated => Self::dirty,
-            Self::reserved    => Self::dirty_reserved,
-            s                 => s,
-        }
-    }
-
-    pub fn undirty(self) -> Self {
-        match self {
-            Self::dirty          => Self::unallocated,
-            Self::dirty_reserved => Self::reserved,
-            s                    => s,
-        }
-    }
-
-    pub fn reserve(self) -> Self {
-        match self {
-            Self::unallocated => Self::reserved,
-            Self::dirty       => Self::dirty_reserved,
-            s                 => s,
-        }
-    }
-}
-
-nest! {
-    #[repr(C)]
-    #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers, TypeInfo)]
-    pub struct FolioSector {
-        #[members]
-        #>[bitfield(u8)]
-        pub bits: pub struct FolioSectorBits {
-            /* Uncompressed, fully allocated replicas (or on disk reservation): */
-            nr_replicas:       u4,
-            /* Owns PAGE_SECTORS * replicas_reserved sized in memory reservation: */
-            replicas_reserved: u4,
-        },
-        pub state: SectorState,
-    }
-}
-
-/*
- * Worst-case bytes for a per-folio FolioSector snapshot: a folio can be up
- * to MAX_PAGECACHE_ORDER pages, each contributing PAGE_SECTORS sector entries.
- * Used to size the writepage_buf_pool reserve.
- */
-pub const WRITEPAGE_BUF_BYTES: usize =
-    ((crate::os::kernel::PAGE_SIZE >> 9) << crate::c::MAX_PAGECACHE_ORDER) * core::mem::size_of::<FolioSector>();
-
-/// A folio's sector state, under its FolioSectors' lock: written by writeback
-/// completion with the folio unlocked, so the folio lock doesn't cover it.
-/// The head of its sectors, a sector of the folio each.
-#[derive(MaybeZeroable, TypeInfo)]
-pub struct FolioState {
-    /* are the sectors up to date with the btree? says nothing about the data */
-    pub state_uptodate: bool,
-    /* the count the sectors' replicas_reserved is charged at, and released at */
-    pub replicas_reserved_at: u8,
-    /*
-     * A foreground reservation fell back: writeback shouldn't insist on the
-     * inode's count - see Folio::reserve_writeback().
-     */
-    pub reserved_degraded: bool,
-}
-
-/// A folio's bcachefs state: what's published, its holds and its read's,
-/// then its sectors', under the lock - as long as the folio, a sector each.
-pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
-
-/// What of a folio's state is read and written with its lock not held.
-#[derive(Fields)]
-pub struct FolioShared {
-    pub writeback: SharedHold<FolioWriteback<InodeInfo>>,
-    pub reads: SharedHold<FolioGuard<'static>>,
-    /* the read's window handed out all of the folio from read_from on */
-    pub read_covered: AtomicBool,
-    pub read_failed: AtomicBool,
-    /*
-     * The data: sectors [0, partially_uptodate) are read but the folio
-     * isn't uptodate. One offset suffices because reads start at the front
-     * of the folio; 0 means nothing partial. Set by a read's window as it
-     * stops inside the folio; cleared by the read's last count if it failed,
-     * or read the rest.
-     */
-    pub partially_uptodate: AtomicU16,
-}
-
-// holds and atomics: itself to anyone and to its lock's holder
-crate::publish_itself!(FolioShared);
 
 #[cstruct_macros::incoherent]
 impl Mapping {
@@ -248,46 +133,6 @@ impl ContigFolios {
     }
 }
 
-impl FolioSector {
-    /// Whether it has data: dirty, or written.
-    pub(crate) fn has_data(&self) -> bool {
-        self.state >= SectorState::dirty
-    }
-
-    pub(super) fn replicas(&self) -> u32 {
-        u32::from(self.bits.nr_replicas()) + u32::from(self.bits.replicas_reserved())
-    }
-
-    pub(super) fn replicas_to_reserve(&self, nr_replicas: u32) -> u32 {
-        nr_replicas.saturating_sub(self.replicas())
-    }
-}
-
-impl FolioPrivate for FolioSectors {
-    fn alloc(size: usize) -> Option<ThinBox<Self>> {
-        let shared = FolioShared {
-            writeback:          SharedHold::new(),
-            reads:              SharedHold::new(),
-            read_covered:       AtomicBool::new(false),
-            read_failed:        AtomicBool::new(false),
-            partially_uptodate: AtomicU16::new(0),
-        };
-        let state = init!(FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false }? AllocError);
-        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "FolioSectors")).ok()
-    }
-
-    /// Uptodate if the window covered it and no extent's read of it failed.
-    fn read_ended(&self) -> bool {
-        let failed = self.read_failed.swap(false, Relaxed);
-        let uptodate = self.read_covered.swap(false, Relaxed) && !failed;
-        /* what partially_uptodate says was read may be what failed: */
-        if uptodate || failed {
-            self.partially_uptodate.store(0, Relaxed);
-        }
-        uptodate
-    }
-}
-
 #[cstruct_macros::incoherent]
 impl FolioLocked {
     /// Its bcachefs state brought up to date with the btree.
@@ -329,18 +174,6 @@ pub(super) fn blocks_out(fs: &Fs, offset: usize, len: usize) -> Range<usize> {
 pub(super) fn blocks_in(fs: &Fs, offset: usize, len: usize) -> Range<usize> {
     let mask = fs.block_bytes() as usize - 1;
     ((offset + mask) & !mask) >> 9..((offset + len) & !mask) >> 9
-}
-
-impl SectorState {
-    fn of_key(fs: &Fs, k: BkeySC<'_>) -> Self {
-        if k.extent_is_reservation(fs) {
-            SectorState::reserved
-        } else if k.is::<Allocation>() {
-            SectorState::allocated
-        } else {
-            SectorState::unallocated
-        }
-    }
 }
 
 impl InodeInfo {
@@ -517,22 +350,6 @@ impl Mapping {
 
         inode.i_sectors_acct(None, i_sectors_delta);
         ret.map(|_| ())
-    }
-}
-
-impl FolioStateGuard<'_> {
-    fn set_sectors(&mut self, sectors: Range<usize>, nr_ptrs: u32, state: SectorState) {
-        assert!(sectors.start < self.sectors().len());
-        let uptodate = sectors.end == self.sectors().len();
-
-        for x in &mut self.sectors()[sectors] {
-            x.bits.set_nr_replicas(nr_ptrs as u8);
-            x.state = state;
-        }
-
-        if uptodate {
-            self.state_uptodate = true;
-        }
     }
 }
 

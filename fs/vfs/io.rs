@@ -148,7 +148,7 @@ impl InodeInfo {
     /// Whether writeback writes the folio back, and with it i_size: if not,
     /// the caller updates i_size.
     fn truncate_folio(&self, index: u64, start: u64, end: u64) -> Result<bool, BchError> {
-        use crate::vfs::pagecache::FolioSectorState as SectorState;
+        use crate::vfs::folio_state::FolioSectorState as SectorState;
 
         let fs = self.fs();
         let mapping = self.mapping();
