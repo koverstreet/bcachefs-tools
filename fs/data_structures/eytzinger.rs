@@ -353,6 +353,13 @@ impl Eytzinger1<usize> {
         Self::new(v.len().saturating_sub(1))
     }
 
+    /// @v's nodes, slot 0 aside, in order, each with its index.
+    pub fn iter_mut<'a, T>(v: &'a mut [T]) -> impl Iterator<Item = (usize, &'a mut T)> + use<'a, T> {
+        let p = v.as_mut_ptr();
+        // iter() is each of 1..v.len() once: no two of these alias
+        Self::of(v).iter().map(move |i| (i, unsafe { &mut *p.add(i) }))
+    }
+
     /// The node of @v that @f says is the one searched for (Equal), if any.
     pub fn find_by<T>(v: &[T], mut f: impl FnMut(&T) -> Ordering) -> Option<usize> {
         find_impl(Self::of(v).size, 0, |i| f(&v[i]))
@@ -497,6 +504,9 @@ mod tests {
             assert_eq!(order.last().copied().unwrap_or(0), e.last());
             assert!(e32.iter().map(|i| i as usize).eq(order.iter().copied()));
             assert!(e16.iter().map(|i| i as usize).eq(order.iter().copied()));
+
+            let mut slots: Vec<usize> = (0..=n).collect();
+            assert!(Eytzinger1::iter_mut(&mut slots).map(|(i, s)| (i, *s)).eq(order.iter().map(|&i| (i, i))));
 
             let mut v = vec![u32::MAX];
             v.extend(shuffled(n, n as u64));
