@@ -557,6 +557,12 @@ impl NodeMeta {
         &sets[sets.len() - 1]
     }
 
+    /// The set whose bset holds the key at @k, and its entry.
+    pub fn set_of(&self, k: u16) -> (usize, &BsetTreeEntry) {
+        self.sets().iter().enumerate().find(|(_, t)| k <= t.end_offset)
+            .unwrap_or_else(|| panic!("key at {k}, past the end of the node's last set"))
+    }
+
     /*
      * If we have MAX_BSETS (3) bsets, should we sort them all down to just one?
      *

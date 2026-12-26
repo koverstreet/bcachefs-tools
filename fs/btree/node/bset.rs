@@ -449,9 +449,7 @@ impl BtreeNode {
 
 impl<'a> NodeContentsView<'a> {
     pub fn bkey_to_bset(&self, k: u16) -> BsetTree<'a> {
-        let (set, t) = self.contents().sets().iter().enumerate().find(|(_, t)| k <= t.end_offset)
-            .unwrap_or_else(|| panic!("key at {k}, past the end of the node's last set"));
-
+        let (set, t) = self.contents().set_of(k);
         ebug_assert!(k >= t.first_offset());
         self.bset_tree(set, t)
     }

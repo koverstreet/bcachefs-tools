@@ -657,7 +657,7 @@ impl KeyIter {
         prt!(&mut buf, "btree node iter with {}/{} sets:\n", self.__used(), keys.contents().sets().len());
 
         for set in self.sets() {
-            let t = keys.bkey_to_bset(set.k).set;
+            let t = b.set_of(set.k).0;
             let Ok(u) = keys.key_at(set.k).unpack(b);
             prt!(&mut buf, "set {t} key {}: {u}\n", set.k);
         }

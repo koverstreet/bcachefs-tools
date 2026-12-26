@@ -119,7 +119,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
 
     if let Some(k) = k {
         let needs_whiteout = {
-            let set = b.keys(b.contents()).bkey_to_bset(k).set;
+            let set = b.contents().set_of(k).0;
             let mut t = b.set_mut(set);
 
             let key = t.set_deleted(k);
