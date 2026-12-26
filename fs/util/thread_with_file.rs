@@ -45,6 +45,7 @@ use crate::os::kthread::Daemon;
 use crate::os::sched::may_sleep;
 use crate::util::alloc::{kbox_pin_init, Arc, KBox, Vec};
 use crate::util::errno::Errno;
+use crate::util::task::{Spawn, TASKS};
 use crate::util::ffi::{c_long, c_ulong};
 use crate::util::futex::EventCount;
 use crate::util::rcu::{FreeAnytime, NothingToDetach};
@@ -120,8 +121,8 @@ impl<T: ThreadFile> ThreadWithFile<T> {
     {
         let file = NewFile::new(self.0)?;
         let shared = file.data().data.clone();
-        file.data().data.thread.start(format_args!("{}", current_comm()),
-                                      move || f(&shared.data, &shared.thread))?;
+        file.data().data.thread.start(Spawn::Thread(format_args!("{}", current_comm())), &TASKS,
+                                      async move |_| f(&shared.data, &shared.thread))?;
         Ok(file.install())
     }
 }

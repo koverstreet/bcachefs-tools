@@ -697,6 +697,11 @@ unsafe impl Send for TaskRef {}
 unsafe impl Sync for TaskRef {}
 
 impl TaskRef {
+    /// Its kthread's, if it has one of its own.
+    pub fn thread(&self) -> Option<crate::os::sched::ThreadRef> {
+        unsafe { self.0.as_ref() }.thread.as_ref().map(KthreadRef::thread)
+    }
+
     pub fn to_text(&self, out: &mut Printbuf) {
         let h = unsafe { self.0.as_ref() };
         let waiting = h.waiting.load(Ordering::Relaxed);

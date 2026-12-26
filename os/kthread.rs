@@ -1,134 +1,95 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A Daemon is a long-lived thread, from its start to its stop: the
-//! reconcile thread, copygc, journal reclaim, a ThreadWithFile's job. Jobs
+//! A Daemon is a long-lived task, from its start to its stop, run where its
+//! Spawn says: on a kthread of its own - the reconcile thread, copygc,
+//! journal reclaim, a ThreadWithFile's job - which may block, and sleeps with
+//! sleep_until(); or on a workqueue, awaiting sleep_until_async(). Jobs
 //! fanned out and joined are util::par's.
 //!
-//! Its thread is a Kthread: a thread, as std's - spawn()ed running, join()ed
-//! - over the port's KthreadRef. The thread's closure is in an allocation the
-//! Kthread owns, freed once the thread's joined - not the thread's to free:
-//! joined before it first ran, the kernel's kthread() never calls its
-//! function.
+//! The task's in a box the Daemon keeps till it's stopped. Its done - on its
+//! kthread, which then exits - completes @exited, which stop() waits for
+//! before it drops the box. So the box is 'static, and its home's BackRef to
+//! @exited sound: the Daemon's owner stops it before the queue and task list
+//! it runs on go, and the Daemon stops it as it drops.
 //!
 //! A daemon is kicked when there's work for it - kick(): an EventCount's
-//! wake. Its thread notes the count before a pass and sleeps after it until
+//! wake. Its task notes the count before a pass and sleeps after it until
 //! the count's moved - or a timer, or a stop: a Select of each. The stop's an
-//! Attachable, completed before the kthread_stop() that waits for the thread,
-//! which its sleeps attach to - the thread's, and those of the threads it
-//! fans its work out to, reconcile's phys threads. Both are the Daemon's,
-//! not the thread's: the thread, and what it calls into, find them by the
-//! filesystem. C's daemons kept the count themselves, next to an RCU pointer
-//! to the thread to wake.
+//! Attachable, completed before stop() waits for the task, which its sleeps
+//! attach to - the task's, and those of the threads it fans its work out to,
+//! reconcile's phys threads. Both are the Daemon's, not the task's: the task,
+//! and what it calls into, find them by the filesystem. C's daemons kept the
+//! count themselves, next to an RCU pointer to the thread to wake.
 //!
 //! Both ports have them alike, over each one's KthreadRef: its kthread.rs
 //! brings this in beside its own.
 
 use super::KthreadRef;
 use crate::os::sched::ThreadRef;
+use crate::util::backref::BackRef;
 use crate::util::errno::Errno;
 use crate::locking::{Locked, Mutex, SpinLockIrq};
-use crate::util::alloc::{kbox_pin_init, AllocError, KBox};
-use crate::util::rcu::{FreeAnytime, NothingToDetach};
 use crate::util::futex::EventCount;
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, Attachable, DynComplete, DynDone, Select, WaitLlistCompletion, WaitSync};
-use core::cell::UnsafeCell;
-use core::fmt;
-use core::mem::ManuallyDrop;
+use crate::util::task::{waiter, Attachable, DynComplete, DynDone, OwnerDone, Resumable, Resume, Select, Spawn, TaskBox,
+    TaskList, TaskSlot, WaitLlistCompletion, WaitSync};
 use core::pin::{pin, Pin};
+use core::ptr::NonNull;
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
-/// What the thread runs, until it takes it - an Option<F>, erased in the
-/// Kthread.
-struct Thread<T: ?Sized> {
-    f: UnsafeCell<T>,
-}
-
-// SAFETY: @f is touched by the thread, once, and otherwise only by its drop,
-// after the thread's stopped
-unsafe impl<T: ?Sized + Send> Sync for Thread<T> {}
-
-/// A thread, as std's: spawn()ed running, then join()ed - or joined as it
-/// drops, not detached, as it owns what the thread runs.
-pub struct Kthread {
-    task:    ManuallyDrop<KthreadRef>,
-    /// Dropped after the join, and never moved out of: the thread holds a
-    /// reference into it. Not a Pin<KBox>: the kernel's Box coerces to the
-    /// dyn, but not in a Pin - it has no PinCoerceUnsized
-    _thread: KBox<Thread<dyn Send + FreeAnytime + NothingToDetach>>,
-}
-
-impl Kthread {
-    /// Thread @name, running @f: thread::Builder::new().name().spawn().
-    pub fn spawn<F: FnOnce() + Send + FreeAnytime + NothingToDetach + 'static>(name: fmt::Arguments<'_>, f: F)
-        -> Result<Self, Errno>
-    {
-        let thread = kbox_pin_init::<_, AllocError>(Ok(Thread { f: UnsafeCell::new(Some(f)) }))?;
-        // SAFETY: in a KBox the Kthread never moves it out of
-        let thread = unsafe { Pin::into_inner_unchecked(thread) };
-        let t: &Thread<Option<F>> = &thread;
-        let run = move || {
-            // SAFETY: the thread's, once
-            let f = unsafe { (*t.f.get()).take() }.expect("a kthread's closure run twice");
-            f();
-        };
-        // SAFETY: @thread outlives it: it's dropped after the join
-        let task = unsafe { KthreadRef::create(name, run) }?;
-        task.wake();
-        Ok(Kthread { task: ManuallyDrop::new(task), _thread: thread })
-    }
-
-    /// Wait for it to return: kthread_stop(), which in the kernel also sets
-    /// its flag, which nothing reads.
-    pub fn join(self) {}
-
-    /// Its thread, for a backtrace: JoinHandle::thread().
+impl KthreadRef {
     pub fn thread(&self) -> ThreadRef {
-        self.task.0.clone()
+        self.0.clone()
     }
 }
 
-impl Drop for Kthread {
-    fn drop(&mut self) {
-        // SAFETY: taken once, here; @_thread's dropped after
-        unsafe { ManuallyDrop::take(&mut self.task) }.stop();
+/// A daemon's task's home: the Daemon's @exited, which its done completes.
+pub struct Home(BackRef<Attachable>);
+
+struct Exited;
+
+impl OwnerDone<Home> for Exited {
+    unsafe fn done(home: NonNull<Home>) {
+        unsafe { home.as_ref() }.0.complete();
     }
 }
 
-/// A daemon's thread, from its start to its stop, and what its sleeps wait
-/// on: its kicks, and its stop - the thread's, and what it calls into, which
-/// find the Daemon by the filesystem. Started and stopped under @lifecycle,
-/// which a stop holds till the thread's gone: so the stop a start rearms has
-/// nothing attached. @thread's for looking at it, which a thread being
-/// stopped may itself do - a backtrace in a message.
+/// Started and stopped under @lifecycle, which a stop holds till the task's
+/// gone: so the stop and exit a start rearms have nothing attached. @task's
+/// for looking at it, which a task being stopped may itself do - a backtrace
+/// in a message.
 #[pin_data(PinnedDrop)]
 pub struct Daemon {
     #[pin]
     lifecycle: Locked<Mutex, ()>,
     #[pin]
-    thread:    Locked<SpinLockIrq, Option<Kthread>>,
+    task:      Locked<SpinLockIrq, Option<TaskBox<'static, Home>>>,
     kicks:     EventCount,
     stop:      Attachable,
+    exited:    Attachable,
 }
 
 impl Daemon {
     pub fn new() -> impl PinInit<Self> {
         pin_init!(Self {
             lifecycle <- crate::new_lock!((), "daemon lifecycle"),
-            thread    <- crate::new_lock!(None, "daemon thread"),
+            task      <- crate::new_lock!(None, "daemon task"),
             kicks:    EventCount::new(),
             stop:     Attachable::new(),
+            exited:   Attachable::new(),
         })
     }
 
     /// Started, and not yet stopped - though it may have returned.
     pub fn started(&self) -> bool {
-        self.thread.lock().is_some()
+        self.task.lock().is_some()
     }
 
-    /// Start it, unless it's started: Kthread::spawn().
-    pub fn start<F: FnOnce() + Send + FreeAnytime + NothingToDetach + 'static>(
-        &self, name: fmt::Arguments<'_>, f: F) -> Result<(), Errno>
+    /// Start it, unless it's started.
+    pub fn start<M>(&self, at: Spawn<'_, '_>, list: &TaskList, make: M) -> Result<(), Errno>
+    where
+        M: for<'h> AsyncFnOnce<(&'h Home,), Output = ()> + 'static,
+        for<'h> <M as AsyncFnOnce<(&'h Home,)>>::CallOnceFuture: Send,
     {
         let _l = self.lifecycle.lock();
         if self.started() {
@@ -136,18 +97,28 @@ impl Daemon {
         }
 
         self.stop.rearm();
-        let t = Kthread::spawn(name, f)?;
-        *self.thread.lock() = Some(t);
+        self.exited.rearm();
+        let home = Home(unsafe { BackRef::new(&self.exited) });
+        let task = TaskSlot::alloc::<_, Errno>(home)?.init::<Exited>(at, list, make)?;
+        let task = unsafe { core::mem::transmute::<TaskBox<'_, Home>, TaskBox<'static, Home>>(task) };
+        unsafe { task.task().start() };
+        *self.task.lock() = Some(task);
         Ok(())
     }
 
-    /// Stop it, and wait for it to: its sleeps end, and kthread_stop() waits.
+    /// Stop it, and wait for it to: its sleeps end, and its done runs.
     pub fn stop(&self) {
         let _l = self.lifecycle.lock();
-        let t = self.thread.lock().take();
-        if let Some(t) = t {
+        let task = self.task.lock().take();
+        if let Some(task) = task {
             self.stop.complete();
-            t.join();
+
+            let mut select = pin!(None);
+            let (mut wait, [exited]) = Select::new(select.as_mut(), waiter::Sync::current());
+            let mut slot = pin!(None);
+            self.exited.attach(slot.as_mut(), exited);
+            (&mut wait).wait_sync(Sleep::UNINTERRUPTIBLE);
+            drop(task);
         }
     }
 
@@ -170,8 +141,7 @@ impl Daemon {
         self.kick_snapshot() != seen
     }
 
-    /// Whether its thread's been told to stop: before kthread_stop() waits
-    /// for it.
+    /// Whether its task's been told to stop: before stop() waits for it.
     pub fn should_stop(&self) -> bool {
         self.stop.done()
     }
@@ -184,7 +154,7 @@ impl Daemon {
         self.kicks.input(slot, seen, done);
     }
 
-    /// A Select's input, @done, completed by its thread's stop: held in @slot
+    /// A Select's input, @done, completed by its task's stop: held in @slot
     /// till it drops.
     pub fn on_stop<'s>(&'s self, slot: Pin<&mut Option<WaitLlistCompletion<'s, DynComplete<'s>>>>,
                        done: DynDone<'s>)
@@ -192,7 +162,7 @@ impl Daemon {
         self.stop.attach(slot, done);
     }
 
-    /// Sleep till @cond, checked after every kick - or till its thread's told
+    /// Sleep till @cond, checked after every kick - or till its task's told
     /// to stop.
     pub fn sleep_until(&self, cond: impl FnMut() -> bool) {
         self.sleep_until_on(&self.kicks, cond);
@@ -235,9 +205,27 @@ impl Daemon {
         }
     }
 
-    /// Its thread, for a backtrace: printed outside the lock, as that allocates.
+    /// sleep_until(), for a task on a workqueue: resumed @at.
+    pub async fn sleep_until_async(&self, mut cond: impl FnMut() -> bool, at: Resume<'_>) {
+        loop {
+            let seen = self.kicks.snapshot();
+            if cond() || self.should_stop() {
+                return;
+            }
+
+            let mut select = pin!(None);
+            let (mut first, [woken, stopped]) = Select::new(select.as_mut(), waiter::Async::current().await);
+            let (mut wake, mut stop) = (pin!(None), pin!(None));
+            self.kicks.input(wake.as_mut(), seen, woken);
+            self.on_stop(stop.as_mut(), stopped);
+            first.next().resume_on(at).await;
+        }
+    }
+
+    /// Its thread, if it's on a kthread of its own, for a backtrace: printed
+    /// outside the lock, as that allocates.
     pub fn thread(&self) -> Option<ThreadRef> {
-        self.thread.lock().as_ref().map(Kthread::thread)
+        self.task.lock().as_ref().and_then(|t| t.task().thread())
     }
 }
 

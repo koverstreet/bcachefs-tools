@@ -28,7 +28,7 @@ use crate::util::backtrace::prt_thread_backtrace;
 use crate::util::place::Contained;
 use crate::util::rcu::read_lock;
 use crate::util::sleep::{Sleep, SleepError};
-use crate::util::task::{waiter, Select};
+use crate::util::task::{waiter, Select, Spawn};
 use core::pin::pin;
 use crate::util::regulator::{pressure, Regulator};
 use crate::util::time_stats::{TimeStat, TimeStats};
@@ -683,8 +683,10 @@ impl Journal {
 
         // the thread's stopped before the journal goes - reclaim_stop()
         let fs_ref = unsafe { BackRef::new(fs) };
-        let ret = self.reclaim_thread.start(format_args!("bch-reclaim/{}", fs.name().to_str().unwrap_or("?")),
-                                            move || reclaim_thread(&fs_ref.journal, &fs_ref.journal.reclaim_thread));
+        let name = format_args!("bch-reclaim/{}", fs.name().to_str().unwrap_or("?"));
+        let ret = self.reclaim_thread.start(Spawn::Thread(name), fs.tasks(), async move |_| {
+            reclaim_thread(&fs_ref.journal, &fs_ref.journal.reclaim_thread)
+        });
         Ok(fs.log().err_msg(ret, message!("creating journal reclaim thread"))?)
     }
 

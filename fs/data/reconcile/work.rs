@@ -1086,8 +1086,8 @@ impl Fs {
         // the thread's stopped before the filesystem goes - reconcile_stop(),
         // on the way to read-only
         let fs = unsafe { BackRef::new(self) };
-        r.thread.start(format_args!("bch-reconcile/{}", self.name().to_str().unwrap_or("?")),
-                       move || {
+        let name = format_args!("bch-reconcile/{}", self.name().to_str().unwrap_or("?"));
+        r.thread.start(Spawn::Thread(name), self.tasks(), async move |_| {
             if let Err(e) = thread(&fs, &fs.reconcile.thread) {
                 // going read-only isn't an error, as do_reconcile() has it
                 if !e.matches(Errno::EROFS) {

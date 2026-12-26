@@ -74,6 +74,7 @@ use crate::errcode::{Errcode, BchError};
 use crate::data::ec::stripe::{StripeK, STRIPE_LRU_POS_EMPTY};
 use crate::data::moving::{BucketMoves, MoveStats, MovingCtxt, MoveBucketKey};
 use crate::util::gather::Gather;
+use crate::util::task::Spawn;
 use crate::debug::trace::events;
 use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::{prt, message, fs_fatal_error};
@@ -874,8 +875,10 @@ impl Fs {
         // the thread's stopped before the filesystem goes - copygc_stop(), on
         // the way to read-only
         let fs = unsafe { BackRef::new(self) };
-        let ret = self.copygc.thread.start(format_args!("bch-copygc/{}", self.name().to_str().unwrap_or("?")),
-                                           move || { let _ = thread(&fs, &fs.copygc.thread); });
+        let name = format_args!("bch-copygc/{}", self.name().to_str().unwrap_or("?"));
+        let ret = self.copygc.thread.start(Spawn::Thread(name), self.tasks(), async move |_| {
+            let _ = thread(&fs, &fs.copygc.thread);
+        });
         Ok(self.log().err_msg(ret, message!("creating copygc thread"))?)
     }
 
