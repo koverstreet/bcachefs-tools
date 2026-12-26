@@ -232,6 +232,7 @@ impl BsetTreeEntry {
 
     /// Its keys' u64s.
     pub fn u64s(&self) -> usize {
+        invariant!(self.end_offset >= self.first_offset());
         (self.end_offset - self.first_offset()) as usize
     }
 

@@ -187,6 +187,7 @@ impl<'a> NodeContentsView<'a> {
     pub(super) fn bset_tree(&self, set: usize, t: &'a BsetTreeEntry) -> BsetTree<'a> {
         let aux = AuxTree::new(t, self.aux);
         /* its extent the set table's, as C's bset_tree's: its end isn't a load of its u64s */
+        invariant!(t.data_offset <= t.end_offset, t.end_offset as usize <= self.buf.len());
         let extent = &self.buf[t.data_offset as usize..t.end_offset as usize];
         // XXX: bset positions, as key_at()'s
         let bset = unsafe { &*Bset::from_raw(extent.as_ptr().cast(), size_of_val(extent)) };
@@ -294,7 +295,13 @@ impl DerefMut for LastBsetMut<'_> {
 
 impl<'a> BsetTreeMut<'a> {
     pub fn entry(&self) -> &BsetTreeEntry {
+        invariant!(self.set < self.meta.sets().len());
         &self.meta.sets()[self.set]
+    }
+
+    fn entry_mut(&mut self) -> &mut BsetTreeEntry {
+        invariant!(self.set < self.meta.sets().len());
+        &mut self.meta.sets_mut()[self.set]
     }
 
     pub fn as_ref(&self) -> BsetTree<'_> {
@@ -307,7 +314,7 @@ impl<'a> BsetTreeMut<'a> {
         self.bset.retain(|k| keep(k.into()));
         let u64s = self.bset.u64s();
 
-        self.meta.sets_mut()[self.set].set_u64s(u64s);
+        self.entry_mut().set_u64s(u64s);
         self.meta.set_no_aux_tree(self.set);
     }
 
@@ -331,7 +338,7 @@ impl<'a> BsetTreeMut<'a> {
 
     /// Its bset @u64s long, in its room, and its end with it.
     pub fn set_u64s(&mut self, u64s: usize) {
-        self.meta.sets_mut()[self.set].set_u64s(u64s);
+        self.entry_mut().set_u64s(u64s);
         self.bset.set_u64s(u64s);
     }
 

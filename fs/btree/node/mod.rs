@@ -535,7 +535,8 @@ impl NodeMeta {
     }
 
     pub fn push_set(&mut self, data_offset: u16) -> usize {
-        let mut t = BsetTreeEntry { data_offset, end_offset: data_offset, ..Default::default() };
+        let mut t = BsetTreeEntry { data_offset, ..Default::default() };
+        t.set_u64s(0);
         t.set_no_aux_tree();
         self.sets.push(t);
         self.sets.len() - 1
