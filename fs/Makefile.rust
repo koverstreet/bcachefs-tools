@@ -379,7 +379,8 @@ bch-cargo-rustflags = $(filter-out --target=% --edition=% -W% -A% -D% -F%,$(_rus
 	$(modkern_rustflags) $(bch-core-cfgs) @$(bch-rustc-cfg) -Zunstable-options \
 	--sysroot=/dev/null $(bch-rust-L) -Zcrate-attr=no_std \
 	-Zcrate-attr='feature($(rust_allowed_features))' $(bch-rust-externs) $(bch-rust-extern-cfgs) \
-	$(bch-rust-allow-features) $(if $(bch-g2pk-hf),--cfg g2p_extern)
+	$(bch-rust-allow-features) $(if $(bch-g2pk-hf),--cfg g2p_extern) \
+	$(if $(call bch-rustc-min,110100),--cfg bch_abort_immediate)
 
 # Where cargo puts what it builds for the target: under its name - a target
 # spec's file name, or the builtin target's.

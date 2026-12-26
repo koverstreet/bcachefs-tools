@@ -5,6 +5,7 @@
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(debug_invariants)");
+    println!("cargo::rustc-check-cfg=cfg(bch_abort_immediate)");
     println!("cargo:rerun-if-env-changed=BCACHEFS_CONFIG");
 
     let debug = std::env::var("BCACHEFS_CONFIG")

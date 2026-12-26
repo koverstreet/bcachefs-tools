@@ -85,9 +85,10 @@ pub const fn trap() -> ! {
     const fn in_const() -> ! {
         ::core::panic!("BUG")
     }
-    fn at_rt() -> ! {
-        core::intrinsics::abort()
-    }
+    #[cfg(bch_abort_immediate)]
+    fn at_rt() -> ! { core::intrinsics::abort_immediate() }
+    #[cfg(not(bch_abort_immediate))]
+    fn at_rt() -> ! { core::intrinsics::abort() }
     core::intrinsics::const_eval_select((), in_const, at_rt)
 }
 
