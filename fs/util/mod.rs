@@ -56,6 +56,11 @@ pub fn max_of<T: funty::Integral>(_x: &T) -> T {
     T::MAX
 }
 
+/// util.h's ewma_add().
+pub fn ewma_add(ewma: u64, val: u64, weight: u32) -> u64 {
+    ((ewma << weight).wrapping_sub(ewma).wrapping_add(val)) >> weight
+}
+
 // memzero_explicit(): volatile writes + a compiler fence, so the store
 // can't be optimized away as dead - the wipe is the point (the technique
 // the `zeroize` crate uses internally). The keys' Drop in-kernel, which

@@ -1909,7 +1909,7 @@ impl Dev {
                 break;
             }
 
-            let new = ewma_add(old, ns, 5);
+            let new = crate::util::ewma_add(old, ns, 5);
             match latency.compare_exchange(old as i64, new as i64, SeqCst, Relaxed) {
                 Ok(_)  => break,
                 Err(v) => old = v as u64,
@@ -1926,12 +1926,6 @@ impl Dev {
 
         self.io_latency.get(rw).update_at(submit_time, now);
     }
-}
-
-/// util.h's ewma_add().
-#[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
-fn ewma_add(ewma: u64, val: u64, weight: u32) -> u64 {
-    ((ewma << weight).wrapping_sub(ewma).wrapping_add(val)) >> weight
 }
 
 #[cfg(not(CONFIG_BCACHEFS_NO_LATENCY_ACCT))]
