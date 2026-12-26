@@ -484,6 +484,11 @@ fn inode_opt_set(
         inode::set_casefold(t, inum, bi, v == Some(OptValue::casefold(true)))?;
     }
 
+    if opt.id() == InodeOptId::tmpdir {
+        let v = v.or_else(|| parent.and_then(|p| opt.get(p)));
+        inode::set_tmpdir(t, inum, bi, v == Some(OptValue::tmpdir(true)))?;
+    }
+
     if opt.id() == InodeOptId::inodes_32bit &&
        fs.request_incompat_feature(
            MetadataVersion::dirent_offset_31bit).is_ok() {

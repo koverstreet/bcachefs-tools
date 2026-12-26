@@ -1281,6 +1281,10 @@ pub enum MetadataVersion {
     /// parity blocks
     #[date("2026-11")]
     inline_data_csum = BCH_VERSION(1, 40),
+    /// Directories that get wiped on mounts and whose contents
+    /// aren't made durable
+    #[date("2026-12")]
+    tmpdir = BCH_VERSION(1, 41),
 }
 
 impl MetadataVersion {
@@ -1593,6 +1597,7 @@ pub enum SbFeature {
     no_alloc_info = 21,
     small_image = 22,
     no_default_sb = 23,
+    tmpdir = 24,
 }
 
 #[stable_enum(open)]
