@@ -223,7 +223,8 @@ macro_rules! new_delayed_work {
 
 #[path = "../work.rs"]
 mod work;
-pub use work::{CancelledWork, DelayedWork, OnQueue, Own, ReffedWork, WorkFunc};
+pub use work::{CancelledWork, DelayedWork, FreezeInPlace, FreezeInPlaceQueue, FreezeInPlaceWorkqueue, OnQueue, Own,
+               ReffedWork, WorkFunc};
 
 #[repr(transparent)]
 pub struct RawWork {

@@ -8,6 +8,18 @@
 //! into it. Its drop only puts the ref, as a thread that exits by itself - a
 //! task's, util::task - may be the one dropping it.
 //!
+//! A FreezableScope is set_freezable() till it drops, for a work item: the
+//! freezer never freezes a workqueue's worker, and a freezable workqueue
+//! waits for its running items to finish - so an item waiting on frozen work
+//! holds up suspend. In the scope, its worker is frozen in place in its
+//! freezable sleeps, as a freezable kthread is; then PF_NOFREEZE is put back,
+//! as the worker goes on to run other queues' items, and idles in a sleep
+//! that isn't freezable. Only on a queue of ours that isn't WQ_FREEZABLE: a
+//! frozen item keeps a freezable queue busy, and what flushes its queue
+//! waits on it. Taken first thing, as set_freezable() freezes at once if the
+//! freezer's running - so nothing the item does reaches the disk once the
+//! system's freezing.
+//!
 //! Over the kernel's API, through shim.c's wrappers of its macros.
 
 use crate::c;
@@ -81,6 +93,25 @@ impl KthreadRef {
 pub fn set_freezable() {
     // SAFETY: of the current task
     let _ = unsafe { c::set_freezable() };
+}
+
+#[must_use]
+pub struct FreezableScope(bool);
+
+pub fn freezable_scope() -> FreezableScope {
+    // SAFETY: of the current task
+    let nofreeze = unsafe { c::rust_current_nofreeze() };
+    set_freezable();
+    FreezableScope(nofreeze)
+}
+
+impl Drop for FreezableScope {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: of the current task
+            unsafe { c::rust_set_current_nofreeze() };
+        }
+    }
 }
 
 /// Whether the freezer wants the current thread: freezing(current). A

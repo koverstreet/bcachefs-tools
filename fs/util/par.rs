@@ -42,7 +42,7 @@ use core::fmt;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use crate::os::kthread;
-use crate::os::workqueue::{set_worker_desc, Queue};
+use crate::os::workqueue::{set_worker_desc, FreezeInPlaceQueue, Queue};
 use crate::util::alloc::{AllocError, Vec};
 use crate::util::errno::Errno;
 use crate::util::gather::{Gather, GatherRef};
@@ -58,6 +58,8 @@ pub enum Backend<'a> {
     Kthreads,
     /// On a workqueue.
     Workqueue(&'a Queue),
+    /// On a workqueue whose work freezes in place.
+    FreezeInPlace(&'a FreezeInPlaceQueue),
 }
 
 /// What a scope's jobs, and its body, fail with: their own error, which what
@@ -172,6 +174,7 @@ impl<'scope, 'env, E: JobError> Scope<'scope, 'env, E> {
             Backend::Kthreads => (Spawn::Thread(name), None, self.freezable),
             // a worker's freezable as its queue is
             Backend::Workqueue(wq) => (Spawn::Queue(wq), Some(worker_desc(name)), false),
+            Backend::FreezeInPlace(wq) => (Spawn::FreezeInPlace(wq), Some(worker_desc(name)), false),
         };
         let home = init!(JobHome { ret: UnsafeCell::new(None), join: UnsafeCell::new(None) });
         let job = TaskSlot::alloc::<_, E>(home)?

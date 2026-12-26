@@ -223,6 +223,16 @@ static inline struct folio *rust_page_folio(struct page *page)
 	return page_folio(page);
 }
 
+static inline bool rust_current_nofreeze(void)
+{
+	return current->flags & PF_NOFREEZE;
+}
+
+static inline void rust_set_current_nofreeze(void)
+{
+	current->flags |= PF_NOFREEZE;
+}
+
 /* a macro before 6.18 */
 static inline unsigned long rust_folio_page_idx(struct folio *folio, struct page *page)
 {

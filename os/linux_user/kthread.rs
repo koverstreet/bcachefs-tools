@@ -79,6 +79,13 @@ impl KthreadRef {
 /// The kernel port's: there's no freezer here.
 pub fn set_freezable() {}
 
+#[must_use]
+pub struct FreezableScope;
+
+pub fn freezable_scope() -> FreezableScope {
+    FreezableScope
+}
+
 pub fn freezing() -> bool {
     false
 }

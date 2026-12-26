@@ -32,6 +32,8 @@
 //! resume_on():
 //! - Queue(q): on workqueue q - or with resume_on_cpu(q, cpu), on q on cpu,
 //!   for the part of a task that wants it there.
+//! - FreezeInPlace(q): as Queue, each run in a FreezableScope (os/work.rs):
+//!   for a task that may wait on work the freezer stops.
 //! - SingleThreadQueue(q): on q, by its owner's run() - a thread's, or a worked
 //!   one's work.
 //! - Inline: in the completer's context, an endio, where everything up to the
@@ -139,8 +141,8 @@ use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use crate::data_structures::{fast_list::Listed, llist::LlistNode};
-use crate::os::kthread::KthreadRef;
-use crate::os::workqueue::{run_raw, Queue, WorkAt, WorkFn};
+use crate::os::kthread::{self, KthreadRef};
+use crate::os::workqueue::{run_raw, FreezeInPlaceQueue, Queue, WorkAt, WorkFn};
 use crate::util::errno::Errno;
 use crate::util::{alloc::init_at, place::Placed};
 use crate::util::rcu::{self, HasRcuHead, RcuHead, RcuMember, RcuWorkHead};
@@ -163,12 +165,14 @@ unsafe impl Sync for Resume<'_> {}
 pub enum ResumeAt<'a> {
     Inline,
     Queue(&'a Queue),
+    FreezeInPlace(&'a FreezeInPlaceQueue),
     SingleThreadQueue(Pin<&'a SingleThreadQueue>),
     Caller(&'a CallerQueue),
 }
 
 const TAG_SINGLE_THREAD_QUEUE: usize = 1;
 const TAG_CALLER: usize = 2;
+const TAG_FREEZE_IN_PLACE: usize = 3;
 const TAGS: usize = 3;
 
 impl<'a> Resume<'a> {
@@ -185,6 +189,10 @@ impl<'a> Resume<'a> {
 
     pub const fn queue(q: &'a Queue) -> Self {
         Resume(unsafe { NonNull::new_unchecked(core::ptr::from_ref(q).cast_mut()) }, PhantomData)
+    }
+
+    pub fn freeze_in_place(q: &'a FreezeInPlaceQueue) -> Self {
+        Self::tagged(NonNull::from(q), TAG_FREEZE_IN_PLACE)
     }
 
     pub fn single_thread_queue(q: Pin<&'a SingleThreadQueue>) -> Self {
@@ -210,6 +218,7 @@ impl<'a> Resume<'a> {
         match p.addr() & TAGS {
             TAG_SINGLE_THREAD_QUEUE => ResumeAt::SingleThreadQueue(unsafe { Pin::new_unchecked(&*q.cast()) }),
             TAG_CALLER              => ResumeAt::Caller(unsafe { &*q.cast() }),
+            TAG_FREEZE_IN_PLACE     => ResumeAt::FreezeInPlace(unsafe { &*q.cast() }),
             _                       => ResumeAt::Queue(unsafe { self.0.as_ref() }),
         }
     }
@@ -218,6 +227,12 @@ impl<'a> Resume<'a> {
 impl<'a> From<&'a Queue> for Resume<'a> {
     fn from(q: &'a Queue) -> Self {
         Resume::queue(q)
+    }
+}
+
+impl<'a> From<&'a FreezeInPlaceQueue> for Resume<'a> {
+    fn from(q: &'a FreezeInPlaceQueue) -> Self {
+        Resume::freeze_in_place(q)
     }
 }
 
@@ -397,6 +412,7 @@ pub enum Spawn<'q, 'n> {
     /// Its first poll run by start(), in the caller's context.
     Inline,
     Queue(&'q Queue),
+    FreezeInPlace(&'q FreezeInPlaceQueue),
     SingleThreadQueue(Pin<&'q SingleThreadQueue>),
     Thread(fmt::Arguments<'n>),
     /// On the lease's CallerQueue, its first poll and every resume, till it
@@ -521,6 +537,7 @@ impl<'q, F: Future + Send> Task<'q, F> {
         let target = match spawn {
             Spawn::Inline               => Target::INLINE,
             Spawn::Queue(wq)            => Target::of(Resume::queue(wq).erased()),
+            Spawn::FreezeInPlace(wq)    => Target::of(Resume::freeze_in_place(wq).erased()),
             Spawn::SingleThreadQueue(q) => Target::of(Resume::single_thread_queue(q).erased()),
             Spawn::Thread(_)            => Target::INLINE,
             Spawn::Leased(l)            => Target::of(Resume::caller(l.into_raw())),
@@ -562,6 +579,7 @@ impl<'q, F: Future + Send> Task<'q, F> {
         let h = unsafe { header.as_ref() };
         debug_assert!(h.waiting.load(Ordering::Relaxed).is_null() && !h.finished.load(Ordering::Relaxed));
         let running_on = h.target.get();
+        let _freezable = matches!(running_on.at.get(), ResumeAt::FreezeInPlace(_)).then(kthread::freezable_scope);
         let mut polled = Polled { task: TaskRef(header), parks_on: None };
 
         loop {
@@ -713,6 +731,13 @@ impl TaskRef {
         match target.at.get() {
             ResumeAt::Inline => unsafe { self.run() },
             ResumeAt::Queue(wq) => {
+                match target.cpu {
+                    Some(cpu) => unsafe { header.work.work().queue_on(wq, cpu) },
+                    None      => unsafe { header.work.work().queue(wq) },
+                };
+            }
+            ResumeAt::FreezeInPlace(wq) => {
+                let wq = wq.queue();
                 match target.cpu {
                     Some(cpu) => unsafe { header.work.work().queue_on(wq, cpu) },
                     None      => unsafe { header.work.work().queue(wq) },

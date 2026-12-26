@@ -230,6 +230,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     // os/linux_kernel/kernel.rs, time.rs, kthread.rs, workqueue.rs and sched.rs
     "mem_alloc_profiling_enabled", "local_clock", "ktime_get_ns", "get_random_u64", "rust_in_interrupt",
     "queue_work", "queue_delayed_work", "kthread_stop", "cpumask_local_spread",
+    "rust_current_nofreeze", "rust_set_current_nofreeze",
     // vfs/vfs_inode.rs, for the inode cache: static inlines
     "inode_fake_hash", "inode_sb_list_add",
     // vfs/vfs_inode.rs, a new inode's: a static inline, and the exports

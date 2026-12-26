@@ -3,13 +3,27 @@
 //! ReffedWork, CancelledWork and DelayedWork, the same in both builds, over
 //! each one's workqueue - but their classes, in-kernel a lockdep class per
 //! field.
+//!
+//! A FreezeInPlaceQueue is a workqueue whose work freezes in place: work that
+//! may wait on work the freezer stops - a btree commit, on a journal write.
+//! A WQ_FREEZABLE queue stops starting work, then waits for what's running
+//! to finish, which that can't; and the freezer never freezes a worker. So
+//! it isn't WQ_FREEZABLE, and its work runs in a FreezableScope (kthread.rs):
+//! frozen in its freezable sleeps, as a freezable kthread is - or at once, if
+//! it starts while the system's freezing. A work queued on one says so in its
+//! type - FreezeInPlace<R>, its refs - and a task, in its Resume's tag. It
+//! isn't a Queue, so it can't be handed where one is: a plain run on it
+//! wouldn't freeze.
 
-use super::{Queue, RawDelayedWork, RawWork, WorkFn, Workqueue};
+use super::{Queue, RawDelayedWork, RawWork, WorkFn, WqFlags, Workqueue};
+use crate::os::kthread::{freezable_scope, FreezableScope};
+use crate::util::alloc::AllocError;
+use core::ffi::CStr;
 use crate::c;
 use crate::util::late::{Late, LateLock};
 use crate::util::place::{Contained, Enclosing, OnePath, Path, Place, Within};
 use crate::util::refcount::{RefGuard, TryRefcount};
-use cstruct_macros::Fields;
+use cstruct_macros::{Fields, MaybeZeroable};
 use crate::os::time::{Coarse, Deadline};
 use core::marker::PhantomData;
 use pin_init::{pin_data, pin_init, pinned_drop};
@@ -114,6 +128,8 @@ pub trait WorkRefs<P> {
     /// What queue() is handed: the queue to run on - but OnQueue's, Own.
     type On<'a> where P: 'a;
 
+    const FREEZE_IN_PLACE: bool = false;
+
     fn queue_of<'a>(p: &'a P, on: Self::On<'a>) -> &'a Queue;
 
     fn tryget(p: &P) -> Option<Self::Held>;
@@ -178,12 +194,22 @@ pub struct Own;
 
 /// What an OnQueue's Q is: a workqueue, made late.
 pub(crate) trait OwnQueue {
+    const FREEZE_IN_PLACE: bool = false;
+
     fn queue(&self) -> &Queue;
 }
 
 impl<L: LateLock> OwnQueue for Late<Workqueue, L> {
     fn queue(&self) -> &Queue {
         self
+    }
+}
+
+impl<L: LateLock> OwnQueue for Late<FreezeInPlaceWorkqueue, L> {
+    const FREEZE_IN_PLACE: bool = true;
+
+    fn queue(&self) -> &Queue {
+        (**self).queue()
     }
 }
 
@@ -194,6 +220,8 @@ where
     type Held = ();
     type On<'a> = Own where P: 'a;
 
+    const FREEZE_IN_PLACE: bool = <Q::To as OwnQueue>::FREEZE_IN_PLACE;
+
     fn queue_of<'a>(p: &'a P, _: Own) -> &'a Queue {
         Q::get(p).queue()
     }
@@ -203,6 +231,82 @@ where
     }
 
     unsafe fn adopt(_: &P) {}
+}
+
+/// A workqueue whose work freezes in place, by reference.
+#[repr(transparent)]
+pub struct FreezeInPlaceQueue(Queue);
+
+impl FreezeInPlaceQueue {
+    pub(crate) fn queue(&self) -> &Queue {
+        &self.0
+    }
+
+    /// Everything queued run, and what that queues: drain_workqueue().
+    pub fn drain(&self) {
+        self.0.drain()
+    }
+}
+
+/// A FreezeInPlaceQueue owned: a Workqueue that isn't WQ_FREEZABLE.
+#[derive(MaybeZeroable)]
+pub struct FreezeInPlaceWorkqueue(Workqueue);
+
+impl FreezeInPlaceWorkqueue {
+    pub fn new(name: &CStr, flags: WqFlags, max_active: i32) -> Result<Self, AllocError> {
+        assert!(!flags.contains(WqFlags::FREEZABLE), "a freeze in place workqueue that's WQ_FREEZABLE");
+        Ok(Self(Workqueue::new(name, flags, max_active)?))
+    }
+}
+
+impl core::ops::Deref for FreezeInPlaceWorkqueue {
+    type Target = FreezeInPlaceQueue;
+
+    fn deref(&self) -> &FreezeInPlaceQueue {
+        let q: &Queue = &self.0;
+        // SAFETY: repr(transparent)
+        unsafe { &*core::ptr::from_ref(q).cast() }
+    }
+}
+
+impl crate::util::late::LateInit for FreezeInPlaceWorkqueue {
+    fn is_made(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl crate::util::late::LateStop for FreezeInPlaceWorkqueue {
+    fn stop(&self) {
+        crate::util::late::LateStop::stop(&self.0)
+    }
+}
+
+/// R's refs, for a work queued on a FreezeInPlaceQueue - handed it, as a
+/// plain R is its Queue - whose runs freeze in place.
+pub struct FreezeInPlace<R>(PhantomData<R>);
+
+impl<P, R: WorkRefs<P>> WorkRefs<P> for FreezeInPlace<R> {
+    type Held = R::Held;
+    type On<'a> = &'a FreezeInPlaceQueue where P: 'a;
+
+    const FREEZE_IN_PLACE: bool = true;
+
+    fn queue_of<'a>(_: &'a P, on: &'a FreezeInPlaceQueue) -> &'a Queue {
+        on.queue()
+    }
+
+    fn tryget(p: &P) -> Option<Self::Held> {
+        R::tryget(p)
+    }
+
+    unsafe fn adopt(p: &P) -> Self::Held {
+        unsafe { R::adopt(p) }
+    }
+}
+
+/// The scope a run of R's work runs in.
+fn run_scope<P, R: WorkRefs<P>>() -> Option<FreezableScope> {
+    R::FREEZE_IN_PLACE.then(freezable_scope)
 }
 
 impl<F: WorkFunc, R: WorkRefs<Parent<F>>> ReffedWork<F, R>
@@ -250,6 +354,7 @@ where
     /// # Safety
     /// @work is a ReffedWork<F, R>'s, queued by queue(), holding its refs.
     unsafe extern "C" fn work_fn(work: *mut c::work_struct) {
+        let _freezable = run_scope::<Parent<F>, R>();
         // SAFETY: only a ReffedWork<F, R> runs its work_fn - its work_struct
         // first - and the refs it holds keep its parent
         let p = unsafe { (*work.cast::<Self>()).container() };
@@ -432,6 +537,7 @@ where
     /// @work is a DelayedWork<F, Refs>'s, queued by queue() or modify(), holding
     /// its refs.
     unsafe extern "C" fn work_fn(work: *mut c::work_struct) {
+        let _freezable = run_scope::<Parent<F>, Refs>();
         // SAFETY: only a DelayedWork<F, Refs> runs its work_fn - its delayed_work
         // first, and that's work_struct first - and the refs it holds keep
         // its parent
