@@ -29,7 +29,7 @@ use crate::util::rcu_pending::RcuPool;
 use crate::util::task::{requeue, CallerQueue, Exclusive, Resume, Spawn, TaskPool, TaskSlot};
 use crate::os::iov_iter::{HeldIovIter, IovIter};
 use crate::os::user_pages::{Callers, Pinned, UserPage};
-use crate::os::kernel::{current_id, likely, outline_cold, task_io_account_write, unlikely};
+use crate::os::kernel::{current_id, likely, outline_cold, prefetch, task_io_account_write, unlikely};
 use crate::os::module::{Quiesced, ThisModule};
 use crate::util::late::{Late, ModuleInit};
 use crate::os::workqueue::Queue;
@@ -363,6 +363,11 @@ fn direct_write_of<'k, P: DioPool>(k: &'k mut Kiocb<'_, InodeFile>, it: &mut Iov
     let mapping = k.file().mapping();
     let inode = k.inode();
     let fs = inode.fs();
+
+    prefetch(&fs.opts);
+    prefetch((&raw const fs.opts).cast::<u8>().wrapping_add(64));
+    prefetch(&inode.ei_inode);
+    prefetch((&raw const inode.ei_inode).cast::<u8>().wrapping_add(64));
 
     let Some(write_ref) = fs.writes.tryget() else {
         return Err(Errno::EROFS.into());
