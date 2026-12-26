@@ -562,9 +562,8 @@ impl BsetTree<'_> {
 
             /* First we figure out where the first key in each cacheline is */
             let mut k = t.first_offset();
-            let mut cacheline = 1;
 
-            for j in t.eytzinger().iter() {
+            for ((j, e), cacheline) in Eytzinger1::iter_mut(&mut f[..t.size as usize]).zip(1..) {
                 while t.bkey_to_cacheline(k) < cacheline {
                     k = self.bkey_p_next(k);
                 }
@@ -575,10 +574,10 @@ impl BsetTree<'_> {
                     continue 'retry;
                 }
 
-                f[j].key_offset = t.bkey_to_cacheline_offset(cacheline, k);
-                cacheline += 1;
+                e.key_offset = t.bkey_to_cacheline_offset(cacheline, k);
 
-                ebug_assert!(t.tree_to_bkey(f, j) == k);
+                ebug_assert!(t.eytzinger().to_inorder(j) == cacheline &&
+                             t.cacheline_to_bkey(cacheline, e.key_offset) == k);
             }
 
             /* Then we build the tree */
