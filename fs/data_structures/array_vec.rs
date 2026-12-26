@@ -142,20 +142,54 @@ impl<T, const N: usize> MakeMaybeUninit<T, N> {
 ///
 /// It offers a simple API but also dereferences to a slice, so that the full slice API is
 /// available. The ArrayVec can be converted into a by value iterator.
-pub type ArrayVec<T, const CAP: usize, L = u32> = Vector<ArrayBuf<T, CAP, L>>;
+pub type ArrayVec<T, const CAP: usize, L = u32> = Vector<ArrayBuf<[MaybeUninit<T>; CAP], L>>;
 
-/// An ArrayVec's buffer.
+/// An ArrayBuf in slots it borrows - a table in a node's buffer - its length
+/// the owner's, given back by len(). It drops nothing: its elements are Copy,
+/// and the room's, so it has no destructor to hold its borrow of the room to
+/// the end of its scope.
+pub type RoomVec<'a, T, L = u32> = ManuallyDrop<Vector<ArrayBuf<&'a mut [T], L>>>;
+
+/// Where an ArrayBuf's elements are: an array of its own, or slots it borrows.
+///
+/// # Safety
+/// as_ptr() and as_mut_ptr() point to len() slots.
+pub unsafe trait Slots {
+    type Elem;
+
+    fn len(&self) -> usize;
+    fn as_ptr(&self) -> *const Self::Elem;
+    fn as_mut_ptr(&mut self) -> *mut Self::Elem;
+}
+
+unsafe impl<T, const N: usize> Slots for [MaybeUninit<T>; N] {
+    type Elem = T;
+
+    fn len(&self) -> usize { N }
+    fn as_ptr(&self) -> *const T { <[_]>::as_ptr(self).cast() }
+    fn as_mut_ptr(&mut self) -> *mut T { <[_]>::as_mut_ptr(self).cast() }
+}
+
+unsafe impl<T: Copy> Slots for &mut [T] {
+    type Elem = T;
+
+    fn len(&self) -> usize { <[T]>::len(self) }
+    fn as_ptr(&self) -> *const T { <[T]>::as_ptr(self) }
+    fn as_mut_ptr(&mut self) -> *mut T { <[T]>::as_mut_ptr(self) }
+}
+
+/// An ArrayVec's buffer, or a RoomVec's.
 #[repr(C)]
-pub struct ArrayBuf<T, const CAP: usize, L: LenUint = u32> {
+pub struct ArrayBuf<S, L: LenUint = u32> {
     len: L,
     // the `len` first elements of the array are initialized
-    xs: [MaybeUninit<T>; CAP],
+    xs: S,
 }
 
 // zeroed is empty
-unsafe impl<T, const CAP: usize, L: LenUint + Zeroable> Zeroable for ArrayBuf<T, CAP, L> {}
+unsafe impl<T, const CAP: usize, L: LenUint + Zeroable> Zeroable for ArrayBuf<[MaybeUninit<T>; CAP], L> {}
 
-impl<T, const CAP: usize, L: LenUint> ArrayBuf<T, CAP, L> {
+impl<T, const CAP: usize, L: LenUint> ArrayBuf<[MaybeUninit<T>; CAP], L> {
     const CAPACITY_FITS: () = assert!(CAP <= L::MAX, "ArrayVec: capacity doesn't fit its length type");
 
     const fn new() -> Self {
@@ -164,45 +198,55 @@ impl<T, const CAP: usize, L: LenUint> ArrayBuf<T, CAP, L> {
     }
 }
 
-impl<T, const CAP: usize, L: LenUint> Default for ArrayBuf<T, CAP, L> {
+impl<T, const CAP: usize, L: LenUint> Default for ArrayBuf<[MaybeUninit<T>; CAP], L> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-// SAFETY: xs is CAP slots, the first len initialized
-unsafe impl<T, const CAP: usize, L: LenUint> Buf for ArrayBuf<T, CAP, L> {
-    type Elem = T;
+// SAFETY: xs is capacity() slots, the first len initialized
+unsafe impl<S: Slots, L: LenUint> Buf for ArrayBuf<S, L> {
+    type Elem = S::Elem;
     type Error = CapacityError;
 
     #[inline(always)]
     fn len(&self) -> usize {
         let len = self.len.to_usize();
-        invariant!(len <= CAP);
+        invariant!(len <= self.capacity());
         len
     }
 
     unsafe fn set_len(&mut self, length: usize) {
-        debug_assert!(length <= CAP);
+        debug_assert!(length <= self.capacity());
         self.len = L::from_usize(length);
     }
 
     #[inline(always)]
-    fn capacity(&self) -> usize { CAP }
-
-    fn as_ptr(&self) -> *const T {
-        self.xs.as_ptr() as _
+    fn capacity(&self) -> usize {
+        self.xs.len().min(L::MAX)
     }
 
-    fn as_mut_ptr(&mut self) -> *mut T {
-        self.xs.as_mut_ptr() as _
+    fn as_ptr(&self) -> *const S::Elem {
+        self.xs.as_ptr()
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut S::Elem {
+        self.xs.as_mut_ptr()
     }
 
     fn reserve(&mut self, additional: usize) -> Result<(), CapacityError> {
-        match additional <= CAP - self.len() {
+        match additional <= self.capacity() - self.len() {
             true  => Ok(()),
             false => Err(CapacityError::new(())),
         }
+    }
+}
+
+impl<'a, T: Copy, L: LenUint> Vector<ArrayBuf<&'a mut [T], L>> {
+    /// A length past the room is the room's.
+    pub fn in_room(room: &'a mut [T], len: usize) -> RoomVec<'a, T, L> {
+        let len = len.min(room.len()).min(L::MAX);
+        ManuallyDrop::new(Vector(ArrayBuf { len: L::from_usize(len), xs: room }))
     }
 }
 
@@ -253,39 +297,6 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
         self.try_push(element).unwrap()
     }
 
-    /// Push `element` to the end of the vector.
-    ///
-    /// Return `Ok` if the push succeeds, or return an error if the vector
-    /// is already full.
-    ///
-    /// ```
-    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
-    ///
-    /// let mut array = ArrayVec::<_, 2>::new();
-    ///
-    /// let push1 = array.try_push(1);
-    /// let push2 = array.try_push(2);
-    ///
-    /// assert!(push1.is_ok());
-    /// assert!(push2.is_ok());
-    ///
-    /// assert_eq!(&array[..], &[1, 2]);
-    ///
-    /// let overflow = array.try_push(3);
-    ///
-    /// assert!(overflow.is_err());
-    /// ```
-    pub fn try_push(&mut self, element: T) -> Result<(), CapacityError<T>> {
-        if self.len() < CAP {
-            unsafe {
-                self.push_unchecked(element);
-            }
-            Ok(())
-        } else {
-            Err(CapacityError::new(element))
-        }
-    }
-
     /// Insert `element` at position `index`.
     ///
     /// Shift up all elements after `index`.
@@ -310,6 +321,41 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     pub fn insert(&mut self, index: usize, element: T) {
         self.try_insert(index, element).unwrap()
     }
+}
+
+impl<B: Buf<Error = CapacityError>> Vector<B> {
+    /// Push `element` to the end of the vector.
+    ///
+    /// Return `Ok` if the push succeeds, or return an error if the vector
+    /// is already full.
+    ///
+    /// ```
+    /// use bcachefs_kernel::data_structures::array_vec::ArrayVec;
+    ///
+    /// let mut array = ArrayVec::<_, 2>::new();
+    ///
+    /// let push1 = array.try_push(1);
+    /// let push2 = array.try_push(2);
+    ///
+    /// assert!(push1.is_ok());
+    /// assert!(push2.is_ok());
+    ///
+    /// assert_eq!(&array[..], &[1, 2]);
+    ///
+    /// let overflow = array.try_push(3);
+    ///
+    /// assert!(overflow.is_err());
+    /// ```
+    pub fn try_push(&mut self, element: B::Elem) -> Result<(), CapacityError<B::Elem>> {
+        if self.len() < self.capacity() {
+            unsafe {
+                self.push_unchecked(element);
+            }
+            Ok(())
+        } else {
+            Err(CapacityError::new(element))
+        }
+    }
 
     /// Insert `element` at position `index`.
     ///
@@ -331,7 +377,7 @@ impl<T, const CAP: usize, L: LenUint> ArrayVec<T, CAP, L> {
     /// assert_eq!(&array[..], &["y", "x"]);
     ///
     /// ```
-    pub fn try_insert(&mut self, index: usize, element: T) -> Result<(), CapacityError<T>> {
+    pub fn try_insert(&mut self, index: usize, element: B::Elem) -> Result<(), CapacityError<B::Elem>> {
         if index > self.len() {
             panic_oob!("try_insert", index, self.len())
         }
@@ -448,5 +494,22 @@ impl<T, const CAP: usize, L: LenUint> Clone for ArrayVec<T, CAP, L>
         } else {
             self.extend(rhs[self.len()..].iter().cloned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArrayBuf, Vector};
+
+    #[test]
+    fn room_vec() {
+        let mut room = [0u32; 4];
+        let mut v = Vector::<ArrayBuf<&mut [_], u8>>::in_room(&mut room, 1);
+        v.try_insert(0, 1).unwrap();
+        v.try_push(2).unwrap();
+        v.try_push(3).unwrap();
+        assert!(v.try_push(4).is_err());
+        assert_eq!(v.pop_at(1), Some(0));
+        assert_eq!(room, [1, 2, 3, 3]);
     }
 }
