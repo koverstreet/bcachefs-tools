@@ -449,15 +449,14 @@ impl KeyIter {
         }
     }
 
-    /// Fixed for a change of @clobber_u64s to @new_u64s at @where_ in bset @t -
-    /// and for @modified, a key in a written bset marked deleted in place
-    /// before it, as fix_key_modified() would have been first. Its advance is
-    /// decided on the entries as they were, and nothing reads an entry the
-    /// change moved until the one sort, a full sort over a total order, after
-    /// both.
-    pub fn fix(&mut self, keys: &NodeContentsView<'_>, level: u8, t: usize, where_: u16, clobber_u64s: u16, new_u64s: u16,
+    /// Fixed for a change of @clobber_u64s to @new_u64s at @where_ in the bset
+    /// that now ends at @end - and for @modified, a key in a written bset marked
+    /// deleted in place before it, as fix_key_modified() would have been first.
+    /// Its advance is decided on the entries as they were, and nothing reads an
+    /// entry the change moved until the one sort, a full sort over a total
+    /// order, after both.
+    pub fn fix(&mut self, keys: &NodeContentsView<'_>, level: u8, end: u16, where_: u16, clobber_u64s: u16, new_u64s: u16,
                modified: Option<u16>, pos: &Bpos) {
-        let end = keys.contents().sets()[t].end_offset;
         let offset = where_;
         let shift = i32::from(new_u64s) - i32::from(clobber_u64s);
         let old_end = (i32::from(end) - shift) as u16;
@@ -468,6 +467,8 @@ impl KeyIter {
                 self.advance_unsorted(keys);
             }
         }
+
+        let at_or_after = new_u64s != 0 && keys.bkey_iter_pos_cmp(where_, pos).is_ge();
 
         match self.set_find(old_end) {
             None => {
@@ -480,7 +481,7 @@ impl KeyIter {
                  * whiteout in another bset that the iter is currently parked
                  * on), and the rewind is what catches that.
                  */
-                if new_u64s != 0 && keys.bkey_iter_pos_cmp(where_, pos).is_ge() {
+                if at_or_after {
                     self.__push(keys, where_, end);
                     sort = true;
                 }
@@ -496,7 +497,7 @@ impl KeyIter {
                  * against another bset this iter tracks.
                  */
                 if self.data[i].k >= offset {
-                    if new_u64s != 0 && keys.bkey_iter_pos_cmp(where_, pos).is_ge() {
+                    if at_or_after {
                         self.data[i].k = offset;
                     } else if self.data[i].k < offset + clobber_u64s {
                         self.data[i].k = offset + new_u64s;
@@ -517,43 +518,48 @@ impl KeyIter {
             self.sort(keys);
         }
 
-        /*
-         * Inserts/removes in interior nodes can leave a btree_node_iter
-         * inconsistent: the modified key may now sit between the iter's
-         * current key and a passed key in another bset. Multiple paths
-         * can share an interior node, so the path doing the modification
-         * isn't the only iter that needs adjusting. Always rewind to catch
-         * passed keys (in any bset) that should now come after the iter's
-         * current key — otherwise bch2_btree_node_iter_prev_all() breaks.
-         */
         if !self.end() && level != 0 {
-            let b = keys.contents();
-            let k = keys.key_at(self.__peek_all());
-
-            for t in keys.sets() {
-                if self.data[0].end == t.end_offset {
-                    continue;
-                }
-
-                let mut k2 = self.bset_pos(&t);
-                let mut set_pos = false;
-
-                loop {
-                    let Some(p) = t.bkey_prev_all(k2) else { break };
-                    if b.bkey_iter_cmp(k, keys.key_at(p)).is_ge() {
-                        break;
-                    }
-                    k2 = p;
-                    set_pos = true;
-                }
-
-                if set_pos {
-                    self.set_set_pos(keys, t.end_offset, k2);
-                }
-            }
+            self.rewind_passed_keys(keys);
         }
 
         self.verify(keys);
+    }
+
+    /*
+     * Inserts/removes in interior nodes can leave a btree_node_iter
+     * inconsistent: the modified key may now sit between the iter's
+     * current key and a passed key in another bset. Multiple paths
+     * can share an interior node, so the path doing the modification
+     * isn't the only iter that needs adjusting. Always rewind to catch
+     * passed keys (in any bset) that should now come after the iter's
+     * current key — otherwise bch2_btree_node_iter_prev_all() breaks.
+     */
+    #[inline(never)]
+    fn rewind_passed_keys(&mut self, keys: &NodeContentsView<'_>) {
+        let b = keys.contents();
+        let k = keys.key_at(self.__peek_all());
+
+        for t in keys.sets() {
+            if self.data[0].end == t.end_offset {
+                continue;
+            }
+
+            let mut k2 = self.bset_pos(&t);
+            let mut set_pos = false;
+
+            loop {
+                let Some(p) = t.bkey_prev_all(k2) else { break };
+                if b.bkey_iter_cmp(k, keys.key_at(p)).is_ge() {
+                    break;
+                }
+                k2 = p;
+                set_pos = true;
+            }
+
+            if set_pos {
+                self.set_set_pos(keys, t.end_offset, k2);
+            }
+        }
     }
 
     fn __next_check(&self, keys: &NodeContentsView<'_>) {

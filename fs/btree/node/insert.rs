@@ -74,7 +74,7 @@ impl KeyInsert {
     /// @iter, a path's at @keys' node, which is at @pos, fixed for the insert.
     pub(crate) fn fix(&self, iter: &mut KeyIter, keys: &NodeContentsView<'_>, pos: &Bpos) {
         if self.moved() {
-            iter.fix(keys, keys.node().c.level.get(), keys.bkey_to_bset(self.where_).set, self.where_,
+            iter.fix(keys, keys.node().c.level.get(), keys.contents().last_set().end_offset, self.where_,
                      self.clobber_u64s, self.new_u64s, self.modified, pos);
         } else if let Some(k) = self.modified {
             iter.fix_key_modified(keys, k, pos);
@@ -290,7 +290,7 @@ impl BtreeTrans<'_> {
         if ins.moved() {
             let keys = b.keys(b.contents());
             /* as in C, the caller's iterator isn't fixed for the key modified */
-            node_iter.fix(&keys, level, keys.bkey_to_bset(ins.where_).set, ins.where_, ins.clobber_u64s, ins.new_u64s,
+            node_iter.fix(&keys, level, keys.contents().last_set().end_offset, ins.where_, ins.clobber_u64s, ins.new_u64s,
                           None, pos);
 
             if self.verify_iterators() {
