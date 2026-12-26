@@ -157,6 +157,7 @@ impl InteriorUpdate<'_> {
         b.flags.set_need_write(false, Relaxed);
         b.flags.set_write_blocked(false, Relaxed);
         b.flags.set_prev_write_blocked(false, Relaxed);
+        b.flags.set_prev_write_pending(false, Relaxed);
         drop(fs.btree.interior_updates.take_pending_write(&b));
 
         /*
