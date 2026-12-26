@@ -534,7 +534,6 @@ impl NodeMeta {
         &mut self.sets
     }
 
-    /// A new set, at the end, of the bset at @data_offset: its index.
     pub fn push_set(&mut self, data_offset: u16) -> usize {
         let mut t = BsetTreeEntry { data_offset, end_offset: data_offset, ..Default::default() };
         t.set_no_aux_tree();
@@ -546,7 +545,6 @@ impl NodeMeta {
         self.sets.clear();
     }
 
-    /// Sets @from on: none has an aux tree.
     pub fn set_no_aux_tree(&mut self, from: usize) {
         for t in self.sets.iter_mut().skip(from) {
             t.set_no_aux_tree();

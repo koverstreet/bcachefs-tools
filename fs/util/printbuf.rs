@@ -517,8 +517,7 @@ impl Printbuf {
         self.buf.split_last_mut().map_or(&mut [], |(_, text)| text)
     }
 
-    /// Up to @n bytes more, zeroed: as many as there's room for, after
-    /// make_room().
+    /// Fewer than @n if the buffer couldn't grow.
     fn append_zeroed(&mut self, n: usize) -> &mut [u8] {
         self.make_room(n);
 

@@ -353,10 +353,8 @@ impl Eytzinger1<usize> {
         Self::new(v.len().saturating_sub(1))
     }
 
-    /// @v's nodes, slot 0 aside, in order, each with its index.
     pub fn iter_mut<'a, T>(v: &'a mut [T]) -> impl Iterator<Item = (usize, &'a mut T)> + use<'a, T> {
         let p = v.as_mut_ptr();
-        // iter() is each of 1..v.len() once: no two of these alias
         Self::of(v).iter().map(move |i| (i, unsafe { &mut *p.add(i) }))
     }
 
