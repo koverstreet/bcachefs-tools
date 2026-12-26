@@ -1977,7 +1977,7 @@ pub struct JsetEntryLog {
 impl JsetEntryLog<Validated> {
     /// @msg, zero padded to a u64.
     pub fn new(msg: &[u8]) -> impl DstInit<Self> + '_ {
-        collect::<Self, _, _>(Default::default(), msg.iter().copied())
+        collect::<Self, _, _>(Default::default(), CopyOf(msg))
     }
 }
 
