@@ -724,17 +724,16 @@ impl<'a, 't> TransAttempt<'t> {
         // makes one - is edited in place; one queued shorter is replaced
         let whole = k.arm::<AllocV4>()
             .filter(|a| a.k.bytes() >= size_of::<BkeyI<AllocV4>>());
-        if let Some(a) = whole && self.in_mem(k.val_ptr().as_ptr().cast()) {
+        let mut a = if let Some(a) = whole && self.in_mem(k.val_ptr().as_ptr().cast()) {
             // the key, found from its value: the header @k has may be a copy
             let key = k.val_ptr().as_ptr().cast::<u8>().wrapping_sub(size_of::<Bkey>());
             let a = unsafe { TransBkey::from_raw_room(self, key.cast(), a.k.u64s.into()) };
-            return edit(&mut unsafe { a.whole_unchecked() });
-        }
-
-        let mut a = self.alloc_to_v4_mut(k)?.leak();
-        let r = edit(&mut a)?;
-        self.update(&iter, a, flags)?;
-        Ok(r)
+            unsafe { a.whole_unchecked() }
+        } else {
+            let a = self.alloc_to_v4_mut(k)?;
+            self.update_lent(&iter, a, flags)?
+        };
+        edit(&mut a)
     }
 }
 
