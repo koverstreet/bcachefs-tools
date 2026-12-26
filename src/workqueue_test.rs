@@ -37,7 +37,7 @@ use std::time::Duration;
 /// @f as a task on @q, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(q: &'static Queue, f: F) {
     bcachefs_kernel::os::sched::run_in_kthread(c"test", || {
-        task::spawn((), |_| (q, &TASKS), async move |_: &()| f.await).unwrap()
+        task::spawn((), |_| (task::Spawn::Queue(q), &TASKS), async move |_: &()| f.await).unwrap()
     });
 }
 

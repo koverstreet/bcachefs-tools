@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 /// @f as a task on the system queue, nothing joining it.
 fn spawn<F: Future<Output = ()> + Send + 'static>(f: F) {
     run_in_kthread(c"test", || {
-        task::spawn((), |_| (Queue::system_dfl(), &TASKS), async move |_: &()| f.await).unwrap()
+        task::spawn((), |_| (task::Spawn::Queue(Queue::system_dfl()), &TASKS), async move |_: &()| f.await).unwrap()
     });
 }
 
