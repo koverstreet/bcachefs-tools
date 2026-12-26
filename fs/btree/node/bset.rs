@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::mem::offset_of;
 use crate::btree::bkey::{BKEY_U64S, BkeyI, BkeyP, BkeyV, PackedPos};
-use crate::btree::node::aux_tree::{bset_search_write_set, AuxTree, BFLOAT_FAILED};
+use crate::btree::node::aux_tree::{bset_search_write_set, rw_aux_tree_bsearch, AuxTree, BFLOAT_FAILED};
 use crate::btree::node::{check_lookups, BsetTree, BsetTreeMut, BtreeNode, BtreeNrKeys, LastBsetMut, NodeContents,
     NodeContentsView, NodeMeta};
 use crate::debug::params::debug_check_btree_accounting;
@@ -487,8 +487,7 @@ impl BsetTree<'_> {
                 }
             }
             AuxTree::Rw(rw) => {
-                let i = rw.partition_point(|e| e.offset < k);
-                invariant!(i <= rw.len());
+                let i = rw_aux_tree_bsearch(self, rw, k);
                 rw[..i].last().map_or(self.first_offset(), |e| e.offset)
             }
         })

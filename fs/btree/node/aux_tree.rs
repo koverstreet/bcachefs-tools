@@ -400,6 +400,32 @@ impl BsetTree<'_> {
     }
 }
 
+/* returns idx of first entry >= offset: */
+pub(super) fn rw_aux_tree_bsearch(t: &BsetTreeEntry, rw: &[RwAuxEntry], offset: u16) -> usize {
+    let bset_offs = (offset - t.first_offset()) as usize;
+    let bset_u64s = (t.end_offset - t.first_offset()) as usize;
+    let mut idx = if bset_u64s != 0 { bset_offs * rw.len() / bset_u64s } else { 0 };
+
+    ebug_assert!(t.aux_tree_type() == AuxTreeType::BSET_RW_AUX_TREE);
+    ebug_assert!(!rw.is_empty());
+    ebug_assert!(idx <= rw.len());
+    idx = idx.min(rw.len());
+
+    while idx < rw.len() && rw[idx].offset < offset {
+        idx += 1;
+    }
+
+    while idx > 0 && rw[idx - 1].offset >= offset {
+        idx -= 1;
+    }
+
+    ebug_assert!(idx == rw.len() || rw[idx].offset >= offset);
+    ebug_assert!(idx == 0 || rw[idx - 1].offset < offset);
+    ebug_assert!(idx + 1 >= rw.len() || rw[idx].offset != rw[idx + 1].offset);
+
+    idx
+}
+
 /*
  * In little endian, we're shifting off low bits (and then the bits we
  * want are at the low end), in big endian we're shifting off high bits
@@ -634,7 +660,15 @@ impl BsetTree<'_> {
 
     fn rw_aux_tree_fix(&self, rw: &mut RoomVec<'_, RwAuxEntry, u16>, where_: u16, clobber_u64s: u16, new_u64s: u16) {
         let shift = new_u64s as i32 - clobber_u64s as i32;
-        let mut c = rw.cursor_at_partition_point(|e| e.offset < where_);
+        if rw.last().is_some_and(|e| where_ > e.offset) {
+            let end = rw.len();
+            self.rw_aux_tree_insert_entry(&mut rw.cursor_at(end));
+            return;
+        }
+
+        /* returns first entry >= where */
+        let idx = rw_aux_tree_bsearch(self, rw, where_);
+        let mut c = rw.cursor_at(idx);
 
         if c.next().is_some_and(|e| e.offset == where_) {
             if c.prev().is_none() {

@@ -240,8 +240,8 @@ impl<B: Buf> Vector<B> {
         }
     }
 
-    pub fn cursor_at_partition_point(&mut self, pred: impl FnMut(&B::Elem) -> bool) -> Cursor<'_, B> {
-        let at = self.partition_point(pred);
+    pub fn cursor_at(&mut self, at: usize) -> Cursor<'_, B> {
+        let at = at.min(self.len());
         Cursor { vec: self, at }
     }
 
