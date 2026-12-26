@@ -357,7 +357,7 @@ pub struct BtreeCacheLists {
     pub freed_nonpcpu: BtreeNodeList,
 
     pub nr_vmalloc: usize,
-    pub nr_by_btree: EnumArray<Btree, usize>,
+    pub nr_by_btree: EnumArray<Btree, BtreeCacheLiveNr>,
 
     pub pinned_nodes_start: Bbpos,
     pub pinned_nodes_end: Bbpos,
@@ -821,8 +821,12 @@ pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &NodeContentsView<'
     prt!(out, "    failed unpacked {}\n", stats.failed);
 }
 
+fn nodes_size(fs: &Fs, nr: usize) -> HumanReadable {
+    HumanReadable(nr as u64 * u64::from(fs.opts.btree_node_size.get()))
+}
+
 fn prt_btree_cache_line(out: &mut Printbuf, fs: &Fs, label: impl Display, nr: usize) {
-    prt!(out, "{label}\t{} ({nr})\n", HumanReadable(nr as u64 * u64::from(fs.opts.btree_node_size.get())));
+    prt!(out, "{label}\t{} ({nr})\n", nodes_size(fs, nr));
 }
 
 impl ToText for FsBtreeCache {
@@ -835,6 +839,8 @@ impl ToText for FsBtreeCache {
 
         if out.nr_tabstops() == 0 {
             out.tabstop_push(32);
+            out.tabstop_push(20);
+            out.tabstop_push(20);
         }
 
         prt_btree_cache_line(out, fs, "live:",      live[0].nr_clean.get() + live[0].nr_dirty.get());
@@ -847,8 +853,11 @@ impl ToText for FsBtreeCache {
         prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.get().is_none() { "not held" } else { "held" });
         out.newline();
 
-        for (id, &nr) in l.nr_by_btree.iter() {
-            prt_btree_cache_line(out, fs, id, nr);
+        prt!(out, "btree\tcached\rdirty\r\n");
+        for (id, nr) in l.nr_by_btree.iter() {
+            let live = nr.nr_clean + nr.nr_dirty;
+            prt!(out, "{id}\t{} ({live})\r{} ({})\r\n",
+                 nodes_size(fs, live), nodes_size(fs, nr.nr_dirty), nr.nr_dirty);
         }
 
         out.newline();

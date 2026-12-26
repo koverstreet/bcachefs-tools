@@ -78,6 +78,16 @@ impl BtreeCacheGuard<'_> {
         }
     }
 
+    /// The count of @b's btree's nodes in @state: none unhashed.
+    fn nr_in_btree(&mut self, b: &BtreeNode, state: State) -> Option<&mut usize> {
+        let nr = self.nr_by_btree.get_mut(b.c.btree())?;
+        match state {
+            State::CLEAN => Some(&mut nr.nr_clean),
+            State::DIRTY => Some(&mut nr.nr_dirty),
+            _            => None,
+        }
+    }
+
     /// @b in @to, pinned or not: off the list its state and pinned flag had
     /// it on, onto that one's - the counts with it.
     pub(crate) fn set_node_state(&mut self, b: &BtreeNode, to: State, pinned: bool) {
@@ -90,6 +100,12 @@ impl BtreeCacheGuard<'_> {
         }
         if let Some(nr) = self.nr(to, pinned) {
             nr.set(nr.get() + 1);
+        }
+        if let Some(nr) = self.nr_in_btree(b, from) {
+            *nr -= 1;
+        }
+        if let Some(nr) = self.nr_in_btree(b, to) {
+            *nr += 1;
         }
 
         let pcpu = b.c.lock.six().readers.allocated();
@@ -167,9 +183,6 @@ impl Fs {
             pinned = node_pinned(lists, b);
 
             lists.nr_vmalloc += is_vmalloc_addr(data) as usize;
-            if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
-                *nr += 1;
-            }
         }
         if hashed_delta < 0 {
             assert!(bc.table.remove_entry(&b.hash_val(), NonNull::from(b)),
@@ -194,9 +207,6 @@ impl Fs {
             fence(SeqCst);
             six_lock_wakeup_all(b.c.lock.six());
 
-            if let Some(nr) = lists.nr_by_btree.get_mut(b.c.btree()) {
-                *nr -= 1;
-            }
             lists.nr_vmalloc -= is_vmalloc_addr(data) as usize;
         }
 

@@ -165,8 +165,9 @@ impl PlacedDrop for FsBtreeCache {
                 }
             }
 
-            for (id, &nr) in lists.nr_by_btree.iter() {
-                assert!(nr == 0, "{nr} nodes of btree {id} at cache exit");
+            for (id, nr) in lists.nr_by_btree.iter() {
+                assert!(nr.nr_clean == 0 && nr.nr_dirty == 0,
+                        "{} clean and {} dirty nodes of btree {id} at cache exit", nr.nr_clean, nr.nr_dirty);
             }
             let live = &bc.lock.live_nr;
             crate::warn_on!(live[0].nr_clean.get() != 0);
