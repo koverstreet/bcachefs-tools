@@ -425,8 +425,9 @@ fn bkey_mantissa(k: ThinRef<'_, BkeyP>, f: &BkeyFloat) -> u16 {
     ebug_assert!(k.is_packed());
 
     let w = k.as_slice();
+    let word = |i: usize| w.get(i).copied().unwrap_or(0) as u128;
     let (i, bit) = ((f.exponent / 64) as usize, f.exponent % 64);
-    let (lo, hi) = (w[i] as u128, w.get(i + 1).copied().unwrap_or(0) as u128);
+    let (lo, hi) = (word(i), word(i + 1));
 
     if cfg!(target_endian = "little") {
         ((lo | hi << 64) >> bit) as u16
