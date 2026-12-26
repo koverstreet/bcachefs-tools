@@ -2,24 +2,20 @@ use core::ffi::CStr;
 use core::fmt::{self, Write as _};
 use core::num::Wrapping;
 use core::ops::{Deref, DerefMut};
-use crate::data_structures::{array_vec::ArrayVec, dst_array::DstArray};
+use crate::data_structures::array_vec::ArrayVec;
 use crate::os::blkdev::BlockDevice;
 use crate::util::errno::Errno;
-use crate::util::{alloc::{Global, Vec}, os_str::{OsStr, OsStrExt}, thin::ThinBox};
-use crate::{warn_on, warn_on_once};
+use crate::util::{alloc::{Global, Vec}, os_str::{OsStr, OsStrExt}};
+use crate::warn_on_once;
 use cstruct_macros::{bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
-
-/// A printbuf's buffer: its capacity the array's count.
-type Buf = ThinBox<DstArray<(), u8, u32>>;
 
 nest! {
     /// Through fmt::Write, `\t`, `\r` and `\n` are tabstops and indent.
     #[derive(Default, MaybeZeroable, BitfieldMembers)]
     pub struct Printbuf {
-        /// None until the first write
-        buf:          Option<Buf>,
-        pos:          u32,
+        /// What's written, then a nul: empty until the first write
+        buf:          Vec<u8, Global, u32>,
         last_newline: u32,
         last_field:   u32,
         indent:       u32,
@@ -83,21 +79,20 @@ impl Printbuf {
 
     /// What's been written, as a C string: to hand to C.
     pub fn as_c_str(&self) -> &CStr {
-        self.buf.as_ref().and_then(|b| CStr::from_bytes_until_nul(&b.elems).ok()).unwrap_or(c"")
+        CStr::from_bytes_until_nul(&self.buf).unwrap_or(c"")
     }
 
     /// What's written, cut back to @len bytes.
     pub fn truncate(&mut self, len: usize) {
         if len < self.pos() {
             self.rewind(len);
-            self.nul_terminate_reserved();
         }
     }
 
     /// What's been written, as bytes - which needn't be UTF-8, after
     /// write_bytes().
     pub fn as_bytes(&self) -> &[u8] {
-        self.buf.as_ref().map_or(&[], |b| &b.elems[..self.pos()])
+        self.buf.split_last().map_or(&[], |(_, text)| text)
     }
 
     /// What's been written, as a name: for building one.
@@ -148,9 +143,8 @@ impl Printbuf {
     pub fn indent_sub(&mut self, spaces: u32) {
         let spaces = if warn_on_once!(spaces > self.indent) { self.indent } else { spaces };
 
-        if self.last_newline.wrapping_add(self.indent) == self.pos {
+        if self.last_newline.wrapping_add(self.indent) as usize == self.pos() {
             self.rewind(self.pos() - spaces as usize);
-            self.nul_terminate_reserved();
         }
         self.indent -= spaces;
     }
@@ -209,7 +203,7 @@ impl Printbuf {
      * during printing, this function handles any remaining raw tab characters.
      */
     pub fn tabstop_align(&mut self) {
-        if self.pos == 0 {
+        if self.pos() == 0 {
             return;
         }
 
@@ -258,11 +252,10 @@ impl Printbuf {
 
         // swapped: aligned's drop frees the old buffer
         core::mem::swap(&mut self.buf, &mut aligned.buf);
-        core::mem::swap(&mut self.pos, &mut aligned.pos);
 
         // the rebuilt text ends with a newline
-        self.last_newline = self.pos;
-        self.last_field = self.pos;
+        self.last_newline = self.pos32();
+        self.last_field = self.pos32();
         self.cur_tabstop = 0;
     }
 
@@ -289,7 +282,7 @@ impl Printbuf {
     /// Where the text stands, for state_restore() to go back to.
     pub fn state_save(&self) -> PrintbufState {
         PrintbufState {
-            pos:          self.pos,
+            pos:          self.pos32(),
             last_newline: self.last_newline,
             last_field:   self.last_field,
             indent:       self.indent,
@@ -299,7 +292,7 @@ impl Printbuf {
 
     /// Undo what's been written since @s.
     pub fn state_restore(&mut self, s: PrintbufState) {
-        self.pos          = s.pos;
+        self.cut(s.pos as usize);
         self.last_newline = s.last_newline;
         self.last_field   = s.last_field;
         self.indent       = s.indent;
@@ -317,29 +310,11 @@ impl Printbuf {
     /// Room for @extra more bytes, and the nul: false, and allocation_failure
     /// set, if it couldn't be had.
     pub fn make_room(&mut self, extra: usize) -> bool {
-        let need = self.pos() + extra + 1;
-
-        if need <= self.capacity() {
-            return true;
+        let ok = self.buf.reserve(extra + usize::from(self.buf.is_empty())).is_ok();
+        if !ok {
+            self.set_allocation_failure(true);
         }
-
-        let new_size = (self.capacity() + extra + 1).next_power_of_two();
-        let new = match &self.buf {
-            // what's written moved, the rest zeroed: the nul after it too
-            Some(old) => unsafe { DstArray::realloc_in(old, self.pos(), new_size, (), &Global) },
-            None      => DstArray::alloc_in(new_size, (), &Global),
-        };
-
-        match new {
-            Ok(new) => {
-                self.buf = Some(new);
-                true
-            }
-            Err(_) => {
-                self.set_allocation_failure(true);
-                false
-            }
-        }
+        ok
     }
 
     /// `\n` in a format string.
@@ -348,10 +323,10 @@ impl Printbuf {
         self.make_room(1 + indent);
 
         self.write_bytes(b"\n");
-        self.last_newline = self.pos;
+        self.last_newline = self.pos32();
         self.prt_chars(b' ', indent);
 
-        self.last_field = self.pos;
+        self.last_field = self.pos32();
         self.cur_tabstop = 0;
     }
 
@@ -377,30 +352,28 @@ impl Printbuf {
     /// Empty, to write again - its buffer kept.
     pub fn reset(&mut self) {
         let b = self;
-        b.pos = 0;
+        b.buf.clear();
         b.set_allocation_failure(false);
         b.last_newline = 0;
         b.last_field = 0;
         b.indent = 0;
         b.cur_tabstop = 0;
         b.tabstops.clear();
-        b.nul_terminate_reserved();
     }
 
     /// Drop the first @n bytes written, moving the rest - and the positions in
     /// it - to the front.
     pub fn drop_front(&mut self, n: usize) {
-        let pos = self.as_bytes().len();
+        let pos = self.pos();
         assert!(n <= pos, "Printbuf::drop_front({n}) of {pos} bytes");
         if n == 0 {
             return;
         }
 
         let b = self;
-        b.buffer().copy_within(n..pos + 1, 0);
+        b.buf.drain(..n);
 
         let n = n as u32;
-        b.pos -= n;
         b.last_newline = b.last_newline.saturating_sub(n);
         b.last_field = b.last_field.saturating_sub(n);
     }
@@ -433,14 +406,9 @@ impl Printbuf {
     /// Write @bytes as they are - a name, which needn't be UTF-8, and whose
     /// newlines and tabs aren't indent or tabstops.
     pub fn write_bytes(&mut self, bytes: &[u8]) {
-        self.make_room(bytes.len());
-
-        let n = bytes.len().min(self.remaining());
-        let pos = self.pos();
-        self.buffer()[pos..pos + n].copy_from_slice(&bytes[..n]);
-        self.pos += n as u32;
-
-        self.nul_terminate_reserved();
+        let new = self.append_zeroed(bytes.len());
+        let n = new.len();
+        new.copy_from_slice(&bytes[..n]);
     }
 
     /// What @f writes in place at the end, given room for @max bytes: it
@@ -454,10 +422,8 @@ impl Printbuf {
         }
 
         let pos = self.pos();
-        let n = f(self.buffer()[pos..].as_mut_ptr());
-        self.pos += n as u32;
-
-        self.nul_terminate_reserved();
+        let n = f(self.append_zeroed(max).as_mut_ptr());
+        self.cut(pos + n);
         true
     }
 
@@ -539,67 +505,50 @@ impl Printbuf {
 // ── The buffer ───────────────────────────────────────────────────────────
 
 impl Printbuf {
-    /// All of it, written or not.
-    fn buffer(&mut self) -> &mut [u8] {
-        match &mut self.buf {
-            Some(b) => &mut b.elems,
-            None    => &mut [],
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        self.buf.as_ref().map_or(0, |b| b.elems.len())
-    }
-
     fn pos(&self) -> usize {
-        self.pos as usize
+        self.as_bytes().len()
+    }
+
+    fn pos32(&self) -> u32 {
+        self.pos() as u32
+    }
+
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        self.buf.split_last_mut().map_or(&mut [], |(_, text)| text)
+    }
+
+    /// Up to @n bytes more, zeroed: as many as there's room for, after
+    /// make_room().
+    fn append_zeroed(&mut self, n: usize) -> &mut [u8] {
+        self.make_room(n);
+
+        let n = n.min(self.buf.capacity().saturating_sub(self.buf.len().max(1)));
+        self.buf.pop();
+        self.buf.extend_zeroed_within_capacity(n + 1)
+            .and_then(|new| new.split_last_mut())
+            .map_or(&mut [], |(_, new)| new)
+    }
+
+    fn cut(&mut self, pos: usize) {
+        self.buf.truncate(pos + 1);
+        if let Some(nul) = self.buf.last_mut() {
+            *nul = 0;
+        }
     }
 
     /// Back to @pos, last_newline and last_field kept at or before it: a
     /// line's length is pos - last_newline, and tab_rjust() moves the text
     /// from last_field on.
     fn rewind(&mut self, pos: usize) {
-        self.pos = pos as u32;
-        self.last_field = self.last_field.min(self.pos);
-        if self.last_newline > self.pos {
+        self.cut(pos);
+        self.last_field = self.last_field.min(pos as u32);
+        if self.last_newline as usize > pos {
             self.last_newline = self.as_bytes().iter().rposition(|&c| c == b'\n').map_or(0, |i| i + 1) as u32;
         }
     }
 
-    /// Back inside the buffer, a nul's room left, with a warning.
-    fn clamp_pos(&mut self) {
-        let size = self.capacity();
-        if warn_on!(size != 0 && self.pos() >= size) {
-            self.pos = size as u32 - 1;
-        }
-    }
-
-    /*
-     * Returns number of characters we can print to the output buffer - i.e.
-     * excluding the terminating nul:
-     */
-    fn remaining(&mut self) -> usize {
-        self.clamp_pos();
-        self.capacity().saturating_sub(self.pos() + 1)
-    }
-
-    fn nul_terminate_reserved(&mut self) {
-        self.clamp_pos();
-        let pos = self.pos();
-        if let Some(c) = self.buffer().get_mut(pos) {
-            *c = 0;
-        }
-    }
-
     fn prt_chars(&mut self, c: u8, n: usize) {
-        self.make_room(n);
-
-        let n = n.min(self.remaining());
-        let pos = self.pos();
-        self.buffer()[pos..pos + n].fill(c);
-        self.pos += n as u32;
-
-        self.nul_terminate_reserved();
+        self.append_zeroed(n).fill(c);
     }
 
     /// @nr spaces at @at, what's written after it moved up - what doesn't fit
@@ -609,27 +558,20 @@ impl Printbuf {
             return;
         }
 
-        let mv = self.pos().wrapping_sub(at);
+        self.append_zeroed(nr);
 
-        self.make_room(nr);
-
-        let size = self.capacity();
-        if at + nr < size {
-            self.buffer().copy_within(at..at + mv.min(size - 1 - at - nr), at + nr);
+        let text = self.as_bytes_mut();
+        let len = text.len();
+        let at = at.min(len);
+        if at + nr < len {
+            text.copy_within(at..len - nr, at + nr);
         }
-        if at < size {
-            self.buffer()[at..(at + nr).min(size)].fill(b' ');
-        }
-
-        self.pos += nr.min(self.remaining()) as u32;
-        self.nul_terminate_reserved();
+        text[at..(at + nr).min(len)].fill(b' ');
     }
 
     /// The byte at @at taken out, what follows it - the nul too - moved down.
     fn remove_byte(&mut self, at: usize) {
-        let end = self.pos();
-        self.buffer().copy_within(at + 1..end + 1, at);
-        self.pos -= 1;
+        self.buf.remove(at);
     }
 
     fn linelen_at(&self, at: usize) -> usize {
@@ -684,7 +626,7 @@ impl Printbuf {
                 }
                 _ => match self.cur_tabstop().checked_sub(self.linelen_at(pos) + 1).filter(|&pad| pad > 0) {
                     Some(pad) => {
-                        self.buffer()[pos] = b' ';
+                        self.as_bytes_mut()[pos] = b' ';
                         self.insert_spaces(pos, pad - 1);
                         pos += pad;
                     }
@@ -1126,6 +1068,27 @@ mod tests {
             DateTime(t).to_text(&mut out);
             assert_eq!(out.as_str(), s);
         }
+    }
+
+    #[test]
+    fn text_and_nul() {
+        let mut out = Printbuf::new();
+        assert_eq!(out.as_c_str(), c"");
+
+        out.tabstop_push(8);
+        write!(out, "abc\r");
+        assert_eq!(out.as_c_str(), c"     abc");
+
+        let s = out.state_save();
+        write!(out, "def");
+        out.state_restore(s);
+        assert_eq!(out.as_c_str(), c"     abc");
+
+        out.drop_front(2);
+        assert_eq!(out.as_c_str(), c"   abc");
+
+        out.reset();
+        assert_eq!((out.as_bytes(), out.as_c_str()), (&b""[..], c""));
     }
 
     #[test]
