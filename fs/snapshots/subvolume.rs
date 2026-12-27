@@ -89,7 +89,6 @@ use crate::snapshots::delete::node_set_will_delete;
 use crate::snapshots::format::{BCACHEFS_ROOT_SUBVOL, Snapshot, SnapshotState, SnapshotTree,
     Subvolume, SubvolumeState};
 use crate::snapshots::{snapshot, FsSnapshots};
-use crate::util::alloc::Vec;
 use crate::util::place::Contained;
 use crate::util::vstructs::{InPlace, Unvalidated, Validated, Whole};
 use crate::util::Printbuf;
@@ -469,12 +468,7 @@ pub fn unlink(t: &TransAttempt<'_>, subvol: u32) -> Result<(), BchError> {
     t.commit_hook(move |t| {
         let fs = t.fs();
 
-        {
-            let mut unlinked = fs.snapshots.unlinked.lock();
-            if !unlinked.contains(&subvol) {
-                unlinked.push(subvol)?;
-            }
-        }
+        fs.snapshots.unlinked.queue(subvol, ())?;
 
         if !fs.snapshots.delete_work.queue(fs.write_ref_wq()) {
             return fs.throw(Errcode::erofs_subvol_unlink_work);
@@ -516,24 +510,26 @@ crate::module_param! {
     perm = 0o644, desc = "Don't delete unlinked subvolumes";
 }
 
+/// Unlinked subvolumes deleted at a time: their inodes revoked in one walk.
+const DELETE_BATCH: usize = 64;
+
 pub(crate) fn delete_unlinked(snapshots: &FsSnapshots) {
     let fs = snapshots.container();
     if subvol_delete_hold.get() {
         return;
     }
-    loop {
-        let subvols = core::mem::replace(&mut *snapshots.unlinked.lock(), Vec::new());
-        if subvols.is_empty() {
-            break;
-        }
+    while !snapshots.unlinked.queue_is_empty() {
+        let ret = snapshots.unlinked.drain::<DELETE_BATCH, BchError>(|subvols| {
+            revoke_inodes(fs, subvols);
 
-        revoke_inodes(fs, &subvols);
-
-        let trans = crate::btree_trans!(fs);
-        for &id in subvols.iter() {
-            if fs.log().err_msg(set_deleted(&trans, id), message!("deleting subvolume {id}")).is_err() {
-                return;
+            let trans = crate::btree_trans!(fs);
+            for &id in subvols {
+                fs.log().err_msg(set_deleted(&trans, id), message!("deleting subvolume {id}"))?;
             }
+            Ok(())
+        });
+        if ret.is_err() {
+            return;
         }
     }
 }
