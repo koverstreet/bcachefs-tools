@@ -123,6 +123,11 @@ pub struct FsDiscards {
     #[init(SeqLock::new(DiscardState::default()))]
     pub(crate) s: SeqLock<DiscardState>,
 
+    /// The invalidate workers', every device's, since mount.
+    #[pin]
+    #[init(SeqLock::new(EnumArray::default()))]
+    pub(crate) invalidates: SeqLock<EnumArray<InvalidateCount, u64>>,
+
     /// Something's waiting on buckets waiting on discard: discards_await()'s,
     /// taken by the worker's next run.
     pub(crate) awaited: AtomicBool,
@@ -147,6 +152,20 @@ enum DiscardCount {
     bad_data_type,
     discarded,
     committed,
+}
+
+/// What became of the lru entries an invalidate worker looked at, each
+/// counted once, and of the backpointers of the buckets it invalidated.
+#[derive(Clone, Copy, ToText, ArrayEnum)]
+#[allow(non_camel_case_types)]
+pub enum InvalidateCount {
+    no_bucket,
+    open,
+    lru_race,
+    empty,
+    invalidated,
+    bp_no_extent,
+    bp_dropped,
 }
 
 /// The buckets a discard worker looked at, in sectors, and what it last
@@ -903,8 +922,12 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
     -> Result<(), BchError>
 {
     let fs = t.fs();
-    let Some((iter, k)) = ext else { return Ok(()) };
-    let Some(k) = k.arm::<Ptrs>() else { return Ok(()) };
+    let no_extent = || {
+        fs.count_invalidate(InvalidateCount::bp_no_extent);
+        Ok(())
+    };
+    let Some((iter, k)) = ext else { return no_extent() };
+    let Some(k) = k.arm::<Ptrs>() else { return no_extent() };
 
     let mut n = t.bkey_make_mut_noupdate(k)?;
     n.drop_device_noerror(fs, ca.dev_idx.into());
@@ -914,7 +937,9 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
         n.set_error(fs, ErrorKeyReason::device_removed)?;
         damage::record_data_loss(t, bp.v().btree_id.get(), n.k().p.into(), id::data_lost_device_removed)?;
     }
-    t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
+    t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
+    fs.count_invalidate(InvalidateCount::bp_dropped);
+    Ok(())
 }
 
 /// Invalidate @bucket of generation @generation: drop @ca's pointers from what each
@@ -938,7 +963,7 @@ fn invalidate_one_bucket_by_bps(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos, 
 /// Invalidate the bucket lru entry @lru_k is for, if it's still cached and
 /// still due - and count it off @nr.
 fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
-                         last_flushed: &mut WbMaybeFlush, nr: &mut i64) -> Result<(), BchError>
+                         last_flushed: &mut WbMaybeFlush, nr: &mut i64) -> Result<InvalidateCount, BchError>
 {
     let fs = t.fs();
     let lru_pos = Bpos::from(lru_k.k.p);
@@ -947,13 +972,13 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
     if fs.dev_bucket_tryget_noerror(bucket).is_none() {
         if fsck_err!(t, lru_entry_to_invalid_bucket,
                      "lru key points to nonexistent device:bucket {}:{}", { bucket.inode }, { bucket.offset })? {
-            return t.bit_mod_buffered(Btree::lru, lru_pos, false);
+            t.bit_mod_buffered(Btree::lru, lru_pos, false)?;
         }
-        return Ok(());
+        return Ok(InvalidateCount::no_bucket);
     }
 
     if fs.bucket_is_open_safe(bucket.inode as u32, bucket.offset) {
-        return Ok(());
+        return Ok(InvalidateCount::open);
     }
 
     let mut alloc_iter = BtreeIter::new(t, Btree::alloc, bucket, BtreeIterFlags::CACHED);
@@ -962,7 +987,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
 
     // A harmless race: the write buffer
     if LruPos::from_bpos(lru_pos).time != a.lru_idx_read() {
-        return Ok(());
+        return Ok(InvalidateCount::lru_race);
     }
 
     // lru_idx_read() is nonzero only for a cached bucket, and an lru entry's
@@ -975,7 +1000,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
             check_one_bucket_backpointer_mismatch(trans, ca, bucket.offset, true, last_flushed.borrow())
         });
         let _ = fs.log().err_msg(r, message!("checking backpointers of bucket {}:{}", { bucket.inode }, { bucket.offset }));
-        return Ok(());
+        return Ok(InvalidateCount::empty);
     }
 
     let (orig, generation) = (BkeyBuf::from_key(alloc_k), a.generation);
@@ -984,6 +1009,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
             let orig = BkeySC::from(&orig);
             fs.event_inc_trace(events::bucket_invalidate, |out| prt!(out, "{}", orig.to_text(fs)));
             *nr -= 1;
+            InvalidateCount::invalidated
         })
 }
 
@@ -1008,7 +1034,7 @@ pub(crate) fn do_invalidates_work(ca: &Dev) {
             }
             BtreeIter::new(&trans, Btree::lru, LruPos::new(dev, start, 0).to_bpos(), BtreeIterFlags::empty())
                 .for_each_max(&trans, end, |t, _, k| {
-                    invalidate_one_bucket(t, ca, k, &mut last_flushed, &mut nr)?;
+                    fs.count_invalidate(invalidate_one_bucket(t, ca, k, &mut last_flushed, &mut nr)?);
                     if nr == 0 {
                         nr = ca.should_invalidate_buckets(&ca.usage_read_fast()) as i64;
                         if nr == 0 {
@@ -1039,5 +1065,14 @@ impl Fs {
         for ca in self.members() {
             ca.do_invalidates();
         }
+    }
+
+    fn count_invalidate(&self, c: InvalidateCount) {
+        self.discards.invalidates.write(|n| n[c] += 1);
+    }
+
+    pub fn invalidates_to_text(&self, out: &mut Printbuf) {
+        out.tabstop_push(32);
+        self.discards.invalidates.read().to_text(out);
     }
 }
