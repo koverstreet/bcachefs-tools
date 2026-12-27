@@ -160,7 +160,7 @@ fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
         /* Re-arm: bit stays set across the new write, no counter change. */
         submit_write(trans, b, old, old.write_type(), Instant::now());
     } else {
-        fs.btree.cache.nr_in_flight.fetch_sub(1, Relaxed);
+        fs.btree.cache.writes_in_flight.fetch_sub(1, Relaxed);
         fs.btree_node_write_done_clean(&b);
         b.flags.wake();
     }
@@ -221,14 +221,16 @@ async fn write_task<'h>(wbio: Pin<&'h mut Bio>, fs: &'h BackRef<Fs>, b: BackRef<
     // bounce for the replicas' IO
     let mut io = wbio;
     let bio = io.remap_write(&w.bounce[..w.len()]).expect("a node, into a bio with room for BIO_MAX_VECS bvecs");
+    let bc = &fs.btree.cache;
+    bc.write_ios_in_flight.fetch_add(1, Relaxed);
+    bc.update_throttle();
     let errs = write_replicas(fs, bio, DataType::btree, &*at, Resume::INLINE).await;
 
     /* in the last replica's endio */
     let first = w.first;
     drop(w);
 
-    let bc = &fs.btree.cache;
-    bc.nr_in_flight_inner.fetch_sub(1, Relaxed);
+    bc.write_ios_in_flight.fetch_sub(1, Relaxed);
     bc.update_throttle();
     bc.nr_in_flight_wait.wake();
 
@@ -374,7 +376,7 @@ pub(crate) fn node_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, m
         ty = old.write_type();
     }
 
-    fs.btree.cache.nr_in_flight.fetch_add(1, Relaxed);
+    fs.btree.cache.writes_in_flight.fetch_add(1, Relaxed);
     submit_write(trans, b, old, ty, start_time);
 }
 
@@ -489,9 +491,6 @@ fn start_write(trans: &BtreeTrans<'_>, fs_ref: BackRef<Fs>, b: LockedNode<'_, Bt
     let stats = &fs.btree.write_stats[ty];
     stats.nr.fetch_add(1, Relaxed);
     stats.bytes.fetch_add(w.bytes as i64, Relaxed);
-
-    fs.btree.cache.nr_in_flight_inner.fetch_add(1, Relaxed);
-    fs.btree.cache.update_throttle();
 
     let shard_cpu = b.shard(contents, fs).map(|shard| fs.inode_shard_cpu[shard].load(Relaxed));
 

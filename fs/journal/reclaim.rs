@@ -521,7 +521,7 @@ impl Journal {
 
             reclaim.published().last_flushed.set(Instant::now());
 
-            let fill = bc.nr_in_flight.load(Relaxed) < write_target as isize;
+            let fill = bc.writes_in_flight.load(Relaxed) < write_target as isize;
             let Some(mut flushing) = fill
                 .then(|| self.pins().next_to_flush(seq_to_flush, BTREE_PINS, BTREE_PINS))
                 .flatten()
@@ -612,7 +612,7 @@ impl Journal {
             self.error()?;
 
             let Ok(()) = bc.nr_in_flight_wait.wait_until(Sleep::UNINTERRUPTIBLE,
-                || (bc.nr_in_flight_inner.load(Relaxed) < BTREE_WRITE_IO_LIMIT as isize).then_some(()));
+                || (bc.write_ios_in_flight.load(Relaxed) < BTREE_WRITE_IO_LIMIT as isize).then_some(()));
 
             let seq_to_flush = self.seq_to_flush();
 
@@ -629,7 +629,7 @@ impl Journal {
 
             let min_key_cache = kc.nr_keys_need_flush().min(128);
 
-            let in_flight = bc.nr_in_flight.load(Relaxed).max(0) as usize;
+            let in_flight = bc.writes_in_flight.load(Relaxed).max(0) as usize;
             let pressure = pressure(btree_cache_dirty.saturating_sub(in_flight),
                                     btree_cache_live / 2, btree_cache_live * 3 / 4);
             let write_target = reclaim.writes.update(pressure, Instant::now());
@@ -1046,7 +1046,7 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
             (false, _)                 => return,
         };
 
-        if j.reclaim_lock.write_target.get() != 0 && bc.nr_in_flight_inner.load(Relaxed) != 0 {
+        if j.reclaim_lock.write_target.get() != 0 && bc.write_ios_in_flight.load(Relaxed) != 0 {
             reclaim_wait(j, me, kicks, seen, Some(written), deadline);
             return;
         }

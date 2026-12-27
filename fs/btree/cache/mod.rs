@@ -124,9 +124,10 @@
  * read-only. A node is dirty until its write completes.
  *
  * \paragraph{What slows updates down.} While more than three quarters of the
- * cached nodes are dirty, or more than 64 node writes are in flight, ordinary
- * updates wait, so they can't get too far ahead of the writes - and reclaim is
- * kicked as they start to, since only its writes end the wait. Work that frees
+ * cached nodes are dirty, or more than 64 node writes have their IO in
+ * flight, ordinary updates wait, so they can't get too far ahead of the writes
+ * - and reclaim is kicked as they start to, since only its writes end the
+ * wait. Work that frees
  * what everything else is waiting on doesn't wait: write buffer and key cache
  * flushes, which free journal space (section~\ref{sec:journal}); copygc, which
  * frees disk space; and btree splits and merges - the nodes a split changes
@@ -193,12 +194,12 @@
  *     flight, up to 64, as many as holds the cache below three quarters,
  *     woken by each one completing. Write buffer flushes write each leaf
  *     they're done with. \\
- * 64 node writes in flight
+ * 64 node write IOs in flight
  *   & Reclaim waits for fewer before writing more. \\
  * More than three quarters of the cached nodes dirty, or more than 64 node
- * writes in flight
- *   & Ordinary updates wait, until it's no longer so and fewer than 48 writes
- *     are in flight, or the journal's halted, and reclaim is kicked. Not
+ * write IOs in flight
+ *   & Ordinary updates wait, until it's no longer so and fewer than 48 write
+ *     IOs are in flight, or the journal's halted, and reclaim is kicked. Not
  *     during journal replay. \\
  * Write buffer a quarter full
  *   & It flushes. \\
@@ -227,8 +228,10 @@
  *
  * \item \textbf{Mostly dirty: writes aren't keeping up.}
  *   \begin{itemize}
- *   \item \texttt{in flight} in \texttt{internal/btree\_cache}, steady around
- *     64: the disks are the limit.
+ *   \item \texttt{write IO in flight} in \texttt{internal/btree\_cache},
+ *     steady around 64: the disks are the limit. \texttt{writes in flight}
+ *     far above it: writes done with their IO, or not yet at it, are waiting
+ *     on something else - their key updates on the journal, say.
  *   \item \texttt{btree\_write\_stats}: writes by why. If
  *     \texttt{journal\_reclaim} isn't climbing, reclaim isn't writing.
  *   \item \texttt{internal/journal\_debug}: journal space and entries.
@@ -459,11 +462,14 @@ pub struct FsBtreeCache {
     #[init(crate::errcode::init_or(FastList::new(), Errcode::ENOMEM_fs_btree_cache_init))]
     pub nodes: FastList<BtreeNode>,
 
-    /* Number of nodes with BTREE_NODE_write_in_flight set. */
+    /*
+     * Node writes from node_write() till done - key updated, the node clean
+     * - and of them, those with their IO in flight: BTREE_WRITE_IO_LIMIT's
+     */
     #[pin]
     #[init(AtomicIsize::new(0))]
-    pub nr_in_flight: AtomicIsize,
-    pub nr_in_flight_inner: AtomicIsize,
+    pub writes_in_flight: AtomicIsize,
+    pub write_ios_in_flight: AtomicIsize,
     pub nr_in_flight_wait: EventCount,
     pub __should_throttle_align: CacheAligned,
     pub should_throttle: AtomicBool,
@@ -589,7 +595,7 @@ pub const BTREE_WRITE_IO_LIMIT: u32 = 64;
 impl FsBtreeCache {
     pub fn update_throttle(&self) {
         let (live, dirty) = (self.lock.nr_live(), self.lock.nr_dirty());
-        let throttle = self.nr_in_flight_inner.load(Relaxed) > BTREE_WRITE_IO_LIMIT as isize ||
+        let throttle = self.write_ios_in_flight.load(Relaxed) > BTREE_WRITE_IO_LIMIT as isize ||
             (live != 0 && dirty > live * 3 / 4);
 
         if throttle != self.should_throttle.load(Relaxed) {
@@ -608,7 +614,7 @@ impl FsBtreeCache {
     /// Node writes caught up with, after should_throttle: what a throttled
     /// update waits on nr_in_flight_wait for.
     pub fn writes_caught_up(&self) -> bool {
-        self.nr_in_flight_inner.load(Relaxed) < (BTREE_WRITE_IO_LIMIT * 3 / 4) as isize &&
+        self.write_ios_in_flight.load(Relaxed) < (BTREE_WRITE_IO_LIMIT * 3 / 4) as isize &&
             !self.should_throttle.load(Relaxed)
     }
 
@@ -862,7 +868,8 @@ impl ToText for FsBtreeCache {
         prt_btree_cache_line(out, fs, "reserve:",   self.lock.nr_reserve.get());
         prt_btree_cache_line(out, fs, "freeable:",  self.lock.nr_freeable.get());
         prt_btree_cache_line(out, fs, "dirty:",     live[0].nr_dirty.get() + live[1].nr_dirty.get());
-        prt_btree_cache_line(out, fs, "in flight:", self.nr_in_flight.load(Relaxed) as usize);
+        prt_btree_cache_line(out, fs, "writes in flight:", self.writes_in_flight.load(Relaxed) as usize);
+        prt_btree_cache_line(out, fs, "write IO in flight:", self.write_ios_in_flight.load(Relaxed) as usize);
         prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.get().is_none() { "not held" } else { "held" });
         out.newline();
 

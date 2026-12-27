@@ -175,8 +175,8 @@ impl PlacedDrop for FsBtreeCache {
             crate::warn_on!(live[1].nr_clean.get() != 0);
             crate::warn_on!(live[1].nr_dirty.get() != 0);
             crate::warn_on!(bc.lock.nr_freeable.get() != 0);
-            crate::warn_on!(bc.nr_in_flight.load(Relaxed) != 0);
-            crate::warn_on!(bc.nr_in_flight_inner.load(Relaxed) != 0);
+            crate::warn_on!(bc.writes_in_flight.load(Relaxed) != 0);
+            crate::warn_on!(bc.write_ios_in_flight.load(Relaxed) != 0);
         }
 
         drop(core::mem::take(&mut bc.roots.lock().roots_extra));
