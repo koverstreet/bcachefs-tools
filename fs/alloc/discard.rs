@@ -665,17 +665,14 @@ fn calculate_discard_sectors_to_release(trans: &TransGuard<'_>, s: &DiscardState
             let pending  = sectors * ca.discardable(&u);
             let free     = sectors * buckets(DataType::free);
             let reserve  = sectors * ca.buckets_reserved(Watermark::stripe);
-            let target   = sectors * ca.discard_free_target();
-            let capacity = sectors * ca.mi.nbuckets();
-            let buffer   = capacity * u64::from(fs.opts.journal_rewind_discard_buffer_percent.get()) / 100;
-            let buffer_clamped = (buffer as i64).min((free as i64 - target as i64).max(0));
-            let release  = pending as i64 - buffer_clamped;
+            let held     = sectors * ca.rewind_held(&u);
+            let release  = pending as i64 - held as i64;
 
             r.pending_total  += pending;
             r.free           += free;
             r.reserve        += reserve;
-            r.buffer         += buffer;
-            r.buffer_clamped += buffer_clamped as u64;
+            r.buffer         += sectors * ca.rewind_buffer();
+            r.buffer_clamped += held;
             if release > 0 {
                 r.release += release;
                 if let Err(e) = left.push((ca.dev_idx.into(), release)) {

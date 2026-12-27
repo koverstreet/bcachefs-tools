@@ -81,6 +81,18 @@ impl Dev {
         usage.buckets[DataType::need_discard].saturating_sub(self.nr_open[DataType::need_discard].load(Relaxed).into())
     }
 
+    /// The buckets the journal rewind buffer may keep in need_discard: a
+    /// percent of the device.
+    pub fn rewind_buffer(&self) -> u64 {
+        self.mi.nbuckets() * u64::from(self.fs().opts.journal_rewind_discard_buffer_percent.get()) / 100
+    }
+
+    /// How many it keeps by @usage: no more than it has free past
+    /// discard_free_target().
+    pub fn rewind_held(&self, usage: &DevUsage) -> u64 {
+        self.rewind_buffer().min(usage.buckets[DataType::free].saturating_sub(self.discard_free_target()))
+    }
+
     /// Whether, by @usage, it has buckets discardable() and is short of
     /// discard_free_target(): where the journal rewind buffer holds none of
     /// them back (calculate_discard_sectors_to_release()).
@@ -90,6 +102,10 @@ impl Dev {
 
     /// How many buckets it should invalidate: what it's short of a 32nd of
     /// its buckets free past what's held back - at most its cached buckets.
+    ///
+    /// Free counts the discardable() buckets the rewind buffer doesn't hold:
+    /// an invalidated bucket goes need_discard, and without them nothing an
+    /// invalidate does moves its own marks till the discards land.
     ///
     /// Held back is the reserve the free space accounting takes off,
     /// reserved_sectors - the device's share of the copygc reserve,
@@ -109,7 +125,7 @@ impl Dev {
         let reserved = self.reserved_sectors.get().div_ceil(self.mi.bucket_size().into())
             .max(self.buckets_reserved(Watermark::stripe));
         let want_free = reserved + (self.mi.nbuckets() >> 5) + past_start;
-        let free = u.buckets[DataType::free];
+        let free = u.buckets[DataType::free] + self.discardable(u).saturating_sub(self.rewind_held(u));
         let cached = u.buckets[DataType::cached] as i64;
         (want_free as i64 - free as i64).clamp(0, cached) as u64
     }
