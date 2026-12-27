@@ -3,7 +3,6 @@
 //! Async btree ops: a node rewritten, on a read error, or merged, when it's
 //! nearly empty - run from a workqueue, not where the need was noticed.
 
-use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
 use crate::btree::bbpos::Blbpos;
 use crate::btree::interior::foreground_maybe_merge;
@@ -13,7 +12,7 @@ use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::prt;
-use crate::data_structures::cuckoo::{Cuckoo, Entry, Registration};
+use crate::data_structures::cuckoo::{Pending, PendingSet};
 use crate::errcode::{BchError, Errcode};
 use crate::format::BTREE_MAX_DEPTH;
 use crate::fs::{Fs, FsFlag as Flag, StateLock, WriteRef};
@@ -21,11 +20,9 @@ use crate::init::passes::RecoveryPass;
 use crate::locking::{Locked, MemallocFlags, Mutex};
 use crate::new_lock;
 use crate::os::workqueue::{Workqueue, WqFlags};
-use crate::util::alloc::{AllocError, Vec};
+use crate::util::alloc::Vec;
 use crate::util::futex::EventCount;
 use crate::util::late::Late;
-use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
-use crate::util::rcu::{Detach, NothingToDetach};
 use crate::util::refcount::TryRefcount;
 use crate::util::sleep::Sleep;
 use crate::util::task::Spawn;
@@ -54,8 +51,8 @@ pub enum AsyncBtreeOp {
     MergeNoRead,
 }
 
-type OpTable = Cuckoo<Entry<Blbpos>>;
-type OpBox = MaybeRcuAlloc<Op>;
+type OpTable = PendingSet<Blbpos, Op>;
+type OpBox = Pending<'static, Blbpos, Op>;
 
 /*
  * Async btree ops (rewrite on read error, merge of an underfull node)
@@ -65,26 +62,12 @@ type OpBox = MaybeRcuAlloc<Op>;
  * freed since the op was queued the seq won't match and the op is a no-op.
  */
 pub struct Op {
-    /* its key in the table, while it's in */
-    pos: Blbpos,
     op:  AsyncBtreeOp,
     seq: u64,
-    reg: Option<Registration<Blbpos, Blbpos>>,
 }
-
-impl Detach for Op {
-    fn detach(&self) {
-        if let Some(r) = &self.reg {
-            r.detach();
-        }
-    }
-}
-
-impl !NothingToDetach for Op {}
 
 impl Op {
-    fn run(&self, t: &TransAttempt<'_>) -> Result<(), BchError> {
-        let Blbpos { btree, level, pos } = self.pos;
+    fn run(&self, t: &TransAttempt<'_>, Blbpos { btree, level, pos }: Blbpos) -> Result<(), BchError> {
         /*
          * merge_no_read: only merge if the node is still cached - a very
          * empty node seen at read time isn't worth reading back in for,
@@ -114,12 +97,14 @@ impl Op {
 #[pin_data]
 #[derive(Init, Late)]
 pub struct AsyncOps {
-    /* Every op, queued, running or pending: one per node */
-    table: OpTable,
     /* Queued before the filesystem may go read-write: run_pending_async_btree_ops() runs them */
     #[pin]
     #[init(new_lock!(Vec::new()))]
     pending: Locked<Mutex, Vec<OpBox>>,
+    /* Every op, queued, running or pending: one per node */
+    #[pin]
+    #[init(PendingSet::new())]
+    table: OpTable,
     running: AtomicU32,
     running_done: EventCount,
     #[late(Workqueue::new(c"btree_node_rewrite", WqFlags::PERCPU, 0), ENOMEM_btree_interior_update_worker_init)]
@@ -147,9 +132,9 @@ impl AsyncOps {
 
 async fn task(fs: &Fs, a: OpBox) {
     let trans = crate::btree_trans!(fs);
-    let ret = trans.lockrestart_do(|t| a.run(t));
+    let ret = trans.lockrestart_do(|t| a.run(t, a.key()));
     if ret.is_ok() && a.op == AsyncBtreeOp::ScrubRewrite {
-        let Blbpos { btree, level, pos } = a.pos;
+        let Blbpos { btree, level, pos } = a.key();
         fs.event_inc_trace(events::journal_scrub_repaired, |out| prt!(out, "{btree} level {level} {pos}"));
     }
     if let Err(e) = ret {
@@ -197,7 +182,7 @@ impl Fs {
         if r.table.contains(&pos) {
             /* pending takes ops, and changes, only until may_go_rw - as below */
             if !self.flags.get(Flag::may_go_rw) &&
-               let Some(a) = r.pending.lock().iter_mut().find(|a| a.pos == pos) {
+               let Some(a) = r.pending.lock().iter_mut().find(|a| a.key() == pos) {
                 let a = a.as_pin_mut().get_mut();
                 a.op = a.op.min(op);
             }
@@ -210,13 +195,14 @@ impl Fs {
         }
 
         let _noio = MemallocFlags::noio();
-        let Ok(mut a) = OpBox::new(::pin_init::init!(Op { pos, op, seq, reg: None }? AllocError)) else { return false };
-        let reg = {
+        let a = {
             let _noreclaim = MemallocFlags::noreclaim();
-            unsafe { Registration::register(&r.table, pos, NonNull::from(&a.pos)) }
+            r.table.insert(pos, Op { op, seq })
         };
-        let Ok(reg) = reg else { return false };
-        a.as_pin_mut().get_mut().reg = Some(reg);
+        let Ok(a) = a else { return false };
+        // SAFETY: the table is the filesystem's, and an op is held by pending,
+        // which goes before it, or by its task, which holds a write ref
+        let a = unsafe { a.into_unbound() };
 
         let mut pending = r.pending.lock();
         let replay_done = self.recovery.runner.passes_complete.get().has(RecoveryPass::journal_replay);
