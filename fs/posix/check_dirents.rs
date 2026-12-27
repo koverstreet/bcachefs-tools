@@ -156,11 +156,7 @@ pub fn subdir_linked(t: &TransAttempt<'_>, inum: u64, snapshot: u32) -> Result<(
         return Ok(());
     }
 
-    let mut dirs = fs.recovery.recount_subdirs.lock();
-    if !dirs.contains(&inum) {
-        dirs.push(inum)?;
-    }
-    Ok(())
+    Ok(fs.recovery.recount_subdirs.queue(inum, ())?)
 }
 
 /// The subdirectories of every version of directory @inum, counted as this

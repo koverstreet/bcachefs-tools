@@ -61,7 +61,7 @@
 pub use crate::init::passes_format::{PassFlags, RecoveryPass, RecoveryPasses, RecoveryPassStable, RecoveryPassStables};
 
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::data_structures::{enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
+use crate::data_structures::{cuckoo::PendingSet, enum_array::{ArrayEnum, EnumArray}, indexed::Indexed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{Btree, Btrees, Sb, SbFeature, SbFieldExt};
 use crate::fs::{Fs, FsFlag, SbLockGuard};
@@ -135,8 +135,8 @@ pub struct FsRecovery {
     pub(crate) dropped: Locked<Mutex, Vec<(Btree, u32, BkeyBuf)>>,
 
     #[pin]
-    #[init(new_lock!(Vec::new()))]
-    pub(crate) recount_subdirs: Locked<Mutex, Vec<u64>>,
+    #[init(PendingSet::new())]
+    pub(crate) recount_subdirs: PendingSet<u64>,
 
     #[pin]
     pub(crate) work: ReffedWork<async_runner, crate::field!(super.writes)>,

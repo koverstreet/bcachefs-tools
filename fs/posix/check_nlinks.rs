@@ -216,9 +216,8 @@ fn check_nlinks_update_hardlinks(
 }
 
 fn check_nlinks(fs: &Fs) -> Result<(), BchError> {
-    let dirs = core::mem::take(&mut *fs.recovery.recount_subdirs.lock());
-    for inum in dirs {
-        check_dirents::recount_subdirs(fs, inum)?;
+    for dir in fs.recovery.recount_subdirs.take() {
+        check_dirents::recount_subdirs(fs, dir.key())?;
     }
 
     let mut links = Vec::new();
