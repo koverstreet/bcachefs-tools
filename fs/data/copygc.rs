@@ -38,15 +38,14 @@
 //!
 //! Buckets in flight. An evacuation returns once its reads are issued; each
 //! move holds a ref on its InFlight's moves, a Gather, until its update is
-//! done. Until then the bucket isn't picked again, and
-//! counts in its device's copygc_in_flight, which the allocator reads
-//! (can_make_progress()). An InFlight holds its place in the in-flight set - a
-//! cuckoo Registration - and its device's count: dropping it ends both, so a
-//! batch cut short, the oldest done and the thread exiting are drops. The
-//! batch, then the FIFO, own them - the FIFO in the order evacuated, dropping
-//! them from its front as they finish; all three are the thread's, so the
-//! set's read by nothing else, and an InFlight's freed without a grace
-//! period.
+//! done. Until then the bucket isn't picked again, and counts in its device's
+//! copygc_in_flight, which the allocator reads (can_make_progress()). An
+//! InFlight, in the in-flight PendingSet, holds its device's count, and its
+//! Pending holds its place in the set: dropping it ends both, so a batch cut
+//! short, the oldest done and the thread exiting are drops. The batch, then
+//! the FIFO, own them - the FIFO in the order evacuated, dropping them from
+//! its front as they finish; all three are the thread's, so the set's read by
+//! nothing else, and an InFlight's freed without a grace period.
 //!
 //! A run ends with running cleared, run_count bumped and run_done woken - an
 //! EventCount, where C had a waitqueue: what waits for a run is in Rust, its
@@ -78,23 +77,21 @@ use crate::util::task::Spawn;
 use crate::debug::trace::events;
 use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::{prt, message, fs_fatal_error};
-use crate::util::alloc::{kbox_pin_init, KBox, Vec};
+use crate::util::alloc::Vec;
 use crate::util::backref::BackRef;
 use crate::util::backtrace::prt_thread_backtrace;
-use crate::data_structures::cuckoo::{Cuckoo, Entry, Private, RegisterError, Registration};
-use crate::util::siphash::SipHash13Key;
+use crate::data_structures::cuckoo::{Pending, PendingSet, Private, RegisterError};
 use crate::os::kernel::{cond_resched, WRITE};
 use crate::os::kthread::{self, Daemon};
 use crate::util::late::Late;
-use crate::util::rcu::{read_lock, Detach};
+use crate::util::rcu::read_lock;
 use crate::util::sleep::Sleep;
 use crate::data_structures::sort::heapsort_by;
 use crate::os::workqueue::{Workqueue, WqFlags};
 use crate::util::{HumanReadable, Printbuf};
-use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, Init, Late, TypeInfo};
-use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
+use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
 use crate::util::futex::EventCount;
 use crate::util::projections::Volatile;
 use crate::format::{Bpos, Btree, DataType};
@@ -172,45 +169,25 @@ impl Drop for DevInFlight<'_> {
     }
 }
 
-#[pin_data(PinnedDrop)]
-#[derive(Detach)]
+#[pin_data]
 struct InFlight<'f> {
-    #[pin]
-    reg:  Registration<MoveBucketKey, InFlight<'f>, SipHash13Key, 2, Private>,
     _dev: DevInFlight<'f>,
     /// The moves off it, each with a ref
     #[pin]
     moves: BucketMoves,
 }
 
-/// Out of the set before the rest goes
-#[pinned_drop]
-impl PinnedDrop for InFlight<'_> {
-    fn drop(self: Pin<&mut Self>) {
-        <Self as Detach>::detach(&self)
-    }
-}
-
 /// The thread's alone: its InFlights go at once
-type InFlightSet<'f> = Cuckoo<Entry<InFlight<'f>>, SipHash13Key, 2, Private>;
+type InFlightSet<'f> = PendingSet<MoveBucketKey, InFlight<'f>, Private>;
+
+type InFlightBucket<'w, 'f> = Pending<'w, MoveBucketKey, InFlight<'f>, Private>;
 
 impl<'f> InFlight<'f> {
-    fn new<'w>(fs: &'f Fs, set: &'w InFlightSet<'f>, key: MoveBucketKey)
-        -> impl PinInit<Self, RegisterError> + use<'f, 'w>
-    {
-        pin_init!(&this in InFlight::<'f> {
+    fn new(fs: &'f Fs, key: MoveBucketKey) -> impl PinInit<Self> {
+        pin_init!(InFlight::<'f> {
             _dev: DevInFlight::new(fs, key.bucket.inode as u32),
             moves <- Gather::new(),
-            // SAFETY: the set's the thread's: only it reads the set, so
-            // Entry::new()'s grace period is none, and it drops every
-            // InFlight before the set goes. Initialized last, so the rest's
-            // there when it's hashed.
-            reg <- unsafe { Registration::new(set, key, this) },
-        }? RegisterError)
-    }
-
-    fn key(&self) -> &MoveBucketKey {
-        self.reg.key()
+        })
     }
 
     fn done(&self) -> bool {
@@ -218,9 +195,7 @@ impl<'f> InFlight<'f> {
     }
 }
 
-crate::keyed_by!(InFlight<'_>, |f| f.key() => MoveBucketKey);
-
-type Batch<'f> = Vec<Pin<KBox<InFlight<'f>>>>;
+type Batch<'w, 'f> = Vec<InFlightBucket<'w, 'f>>;
 
 // ── Device wait amounts ──────────────────────────────────────────────────
 
@@ -336,7 +311,7 @@ fn stripe_lru() -> core::ops::RangeInclusive<LruPos> {
 }
 
 /// The pass's batch is full: 16 buckets, or a quarter of those in flight.
-fn batch_full(batch: &Batch<'_>, in_flight: usize) -> bool {
+fn batch_full(batch: &Batch<'_, '_>, in_flight: usize) -> bool {
     batch.len() >= 16usize.max(in_flight / 4)
 }
 
@@ -347,7 +322,7 @@ struct Copygc<'f, 'w> {
     // InFlight's moves, dropped, assert are done
     ctxt:      MovingCtxt<'w>,
     set:       &'w InFlightSet<'f>,
-    in_flight: Fifo<Pin<KBox<InFlight<'f>>>>,
+    in_flight: Fifo<InFlightBucket<'w, 'f>>,
     /// This pass was triggered: every device is in it, and stays in it
     forced:    bool,
 }
@@ -474,14 +449,14 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// counted - come after its last btree access, so a restart retrying
     /// the key it was for repeats none of them; and one that retries a
     /// stripe's key finds its earlier blocks in flight.
-    fn try_add(&self, t: &TransAttempt<'_>, batch: &mut Batch<'f>, bucket: Bpos, time: u64)
+    fn try_add(&self, t: &TransAttempt<'_>, batch: &mut Batch<'w, 'f>, bucket: Bpos, time: u64)
         -> Result<bool, BchError>
     {
         let Some(generation) = Self::bucket_is_movable(t, bucket, time)? else { return Ok(false) };
         let key = MoveBucketKey { bucket, generation };
 
         batch.reserve(1)?;
-        let b = match kbox_pin_init(InFlight::new(self.fs, self.set, key)) {
+        let b = match self.set.insert(key, InFlight::new(self.fs, key)) {
             Ok(b) => b,
             // in flight already
             Err(RegisterError::Exists) => return Ok(false),
@@ -493,7 +468,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
     /// One bucket off @d's fragmentation lru, resuming from where we left
     /// off: d.done if the lru's exhausted.
-    fn dev_get_bucket(&self, batch: &mut Batch<'f>, d: &mut CopygcDev) -> Result<(), BchError> {
+    fn dev_get_bucket(&self, batch: &mut Batch<'w, 'f>, d: &mut CopygcDev) -> Result<(), BchError> {
         let trans = self.trans();
         let end = fragmentation_lru(d.dev).end().to_bpos();
         let mut iter = BtreeIter::new(trans, Btree::lru, d.pos, BtreeIterFlags::empty());
@@ -511,7 +486,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         Ok(())
     }
 
-    fn get_buckets(&self, batch: &mut Batch<'f>, devs: &mut Vec<CopygcDev>) -> Result<(), BchError> {
+    fn get_buckets(&self, batch: &mut Batch<'w, 'f>, devs: &mut Vec<CopygcDev>) -> Result<(), BchError> {
         for d in devs.iter_mut() {
             d.pos  = fragmentation_lru(d.dev).start().to_bpos();
             d.done = false;
@@ -563,7 +538,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
             s.v().block_ptrs().iter().any(|p| on[usize::from(p.dev())])).then_some(s))
     }
 
-    fn get_stripe_buckets(&self, batch: &mut Batch<'f>, on: &DevsMask) -> Result<(), BchError> {
+    fn get_stripe_buckets(&self, batch: &mut Batch<'w, 'f>, on: &DevsMask) -> Result<(), BchError> {
         let trans = self.trans();
         let lru = stripe_lru();
         let mut iter = BtreeIter::new(trans, Btree::lru, lru.start().to_bpos(), BtreeIterFlags::empty());
@@ -663,7 +638,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
     /// This pass's buckets, into @batch. Not inlined: its iterators aren't
     /// needed in the frame the evacuations run under.
     #[inline(never)]
-    fn pick(&self, batch: &mut Batch<'f>, devs: &mut Vec<CopygcDev>) -> Result<(), BchError> {
+    fn pick(&self, batch: &mut Batch<'w, 'f>, devs: &mut Vec<CopygcDev>) -> Result<(), BchError> {
         let fs = self.fs;
 
         match self.trans().write_buffer_tryflush() {
@@ -681,7 +656,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
         }
     }
 
-    fn pick_and_evacuate(&mut self, batch: &mut Batch<'f>, picked: &mut usize, devs: &mut Vec<CopygcDev>)
+    fn pick_and_evacuate(&mut self, batch: &mut Batch<'w, 'f>, picked: &mut usize, devs: &mut Vec<CopygcDev>)
         -> Result<(), BchError>
     {
         let data_opts = DataUpdateOpts {
@@ -707,7 +682,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
                 unreachable!("reserved");
             }
             let b = self.in_flight.peek_back().expect("just pushed");
-            self.ctxt.evacuate_bucket(&b.moves, *b.key(), data_opts)?;
+            self.ctxt.evacuate_bucket(&b.moves, b.key(), data_opts)?;
         }
         Ok(())
     }
@@ -768,8 +743,8 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
 fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     // Before what holds an InFlight: it outlives every one registered in it
-    let set = InFlightSet::default();
-    let set = &set;
+    stack_pin_init!(let set = InFlightSet::new());
+    let set = &*set;
     let mut devs = Vec::new();
     let mut kick = me.kick_snapshot();
 
