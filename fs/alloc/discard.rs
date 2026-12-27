@@ -70,7 +70,7 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::alloc::background::alloc_to_v4;
 use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos, BpExtents, BpScanIter, Extent};
-use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
+use crate::alloc::buckets::u64_to_bucket;
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_one_bucket_backpointer_mismatch;
 use crate::alloc::format::AllocV4;
@@ -84,6 +84,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, Com
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::c;
+use crate::data_structures::cuckoo::{Pending, PendingSet, RegisterError};
 use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
 use crate::data_structures::sort::heapsort_by;
 use crate::util::errno::Errno;
@@ -93,7 +94,7 @@ use crate::errcode::{BchError, Errcode};
 use crate::format::{Backpointer, Bpos, Btree, DataType, ErrorKeyReason, MemberState};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, error::id};
-use crate::locking::{Locked, MemallocFlags, Mutex, SeqLock};
+use crate::locking::{MemallocFlags, SeqLock};
 use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
@@ -114,7 +115,7 @@ use crate::util::refcount::RefGuard;
 use crate::util::task::{waiter, Resume, Spawn, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::{HumanReadable, Printbuf, ToText};
-use crate::{fsck_err, has_bio, message, new_lock, prt};
+use crate::{fsck_err, has_bio, message, prt};
 use cstruct_macros::{placed, Init, MaybeZeroable, TypeInfo};
 use pin_init::{pin_data, pin_init, stack_pin_init};
 
@@ -132,8 +133,8 @@ pub struct FsDiscards {
 
     /// Buckets with a discard issued, by any worker, not yet marked free.
     #[pin]
-    #[init(new_lock!(Vec::new()))]
-    pub(crate) in_flight: Locked<Mutex, Vec<u64>>,
+    #[init(PendingSet::new())]
+    pub(crate) in_flight: PendingSet<Bpos>,
 
     /// The worker's progress, for sysfs and the allocator's stuck report.
     #[pin]
@@ -218,8 +219,8 @@ pub(crate) struct DiscardRelease {
 /// in c->discards.in_flight, released when it's dropped, and its device's
 /// write io ref.
 pub struct Discard {
-    ca:         DevIoRef<DevWriteRefKind>,
-    dev_bucket: u64,
+    claim: Pending<'static, Bpos>,
+    ca:    DevIoRef<DevWriteRefKind>,
 }
 
 /// A worker's discards: those in flight, and those done, to reap.
@@ -311,18 +312,7 @@ impl Fs {
              j.flushing_seq.load(core::sync::atomic::Ordering::Relaxed), j.lock.flushed_seq_ondisk.get());
         prt!(out, "journal rewind seq:\t{} -> {}\n", j.lock.rewind_seq.get(), j.lock.rewind_seq_ondisk.get());
 
-        prt!(out, "In flight:\n");
-        let mut out = out.indent(2);
-        // a mutex: taken before RCU, never under it
-        let in_flight = d.in_flight.lock();
-        let rcu = read_lock();
-        for &b in in_flight.iter() {
-            let b = u64_to_bucket(b);
-            match self.dev_rcu(b.inode as u32, &rcu) {
-                Some(ca) => prt!(out, "{}:{}\n", ca.name(), { b.offset }),
-                None     => prt!(out, "?:{}\n", { b.offset }),
-            }
-        }
+        prt!(out, "in flight:\t{}\n", d.in_flight.len());
     }
 }
 
@@ -364,7 +354,7 @@ impl FsDiscards {
     /// Whether a discard of @bucket could be issued, with none in flight for
     /// it and room on its device.
     fn check(&self, bucket: Bpos, fastpath: bool) -> Result<(), NotAdded> {
-        if self.in_flight.lock().contains(&bucket_to_u64(bucket)) {
+        if self.in_flight.contains(&bucket) {
             return Err(NotAdded::Exists);
         }
         let fs = self.container();
@@ -421,27 +411,21 @@ impl Discard {
     /// in flight for it, or @ca has as many as it may.
     fn claim(ca: DevIoRef<DevWriteRefKind>, bucket: Bpos, fastpath: bool) -> Result<Self, NotAdded> {
         let fs = ca.fs();
-        let dev_bucket = bucket_to_u64(bucket);
-        let mut claimed = fs.discards.in_flight.lock();
-
-        if claimed.contains(&dev_bucket) {
-            return Err(NotAdded::Exists);
-        }
+        let claim = match fs.discards.in_flight.insert(bucket, ()) {
+            Ok(c) => c,
+            Err(RegisterError::Exists) => return Err(NotAdded::Exists),
+            Err(RegisterError::Alloc) => return Err(NotAdded::Full(fs.err(Errcode::ENOMEM_discard_claim))),
+        };
         if !ca.discard_slot_get(fastpath) {
             return Err(NotAdded::Full(fs.err(Errcode::max_discards_in_flight)));
         }
-        if claimed.push(dev_bucket).is_err() {
-            ca.discard_slot_put();
-            return Err(NotAdded::Full(fs.err(Errcode::ENOMEM_discard_claim)));
-        }
-        drop(claimed);
-        Ok(Discard { ca, dev_bucket })
+        // SAFETY: the set is the filesystem's, and a discard holds a write io
+        // ref on its device: going read-only waits for it
+        Ok(Discard { claim: unsafe { claim.into_unbound() }, ca })
     }
-}
 
-impl Drop for Discard {
-    fn drop(&mut self) {
-        self.ca.fs().discards.in_flight.lock().retain(|&mut b| b != self.dev_bucket);
+    fn bucket(&self) -> Bpos {
+        self.claim.key()
     }
 }
 
@@ -458,7 +442,7 @@ impl Discard {
     /// Issue it, to be put to its worker's Discards by @done.
     fn submit(self, fs: &Fs, done: GatherRef<'_, Vec<Discard>, waiter::Sync>) {
         let ca = &self.ca;
-        let bucket = u64_to_bucket(self.dev_bucket).offset;
+        let bucket = self.bucket().offset;
         let sector = ca.bucket_to_sector(bucket);
         let reset = ca.zone_is_seq(bucket);
         let op = if reset { c::req_op_REQ_OP_ZONE_RESET } else { c::req_op_REQ_OP_DISCARD };
@@ -617,7 +601,7 @@ impl<'a> Worker<'a> {
     fn mark_free(&self, trans: &BtreeTrans<'_>, done: impl IntoIterator<Item = Discard>) -> Result<(), BchError> {
         let mut ret = Ok(());
         for d in done {
-            let bucket = u64_to_bucket(d.dev_bucket);
+            let bucket = d.bucket();
             ret = trans.lockrestart_do(|t| {
                 let mut iter = BtreeIter::new(t, Btree::alloc, bucket,
                                               BtreeIterFlags::CACHED | BtreeIterFlags::INTENT);
