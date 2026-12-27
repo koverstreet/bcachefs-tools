@@ -23,8 +23,10 @@
 //! - peek_slot: the key at pos, or a hole there - a deleted key; for extents
 //!   sized to the next key, or @end. One of four, by the iterator: _cached, a
 //!   key cache iterator's; _keys, a btree of keys without snapshot filtering;
-//!   _filtered, keys with; _extents. The last two find it by peek_max on a
-//!   copy of the iterator, past whiteouts.
+//!   _filtered, keys with; _extents. The last two take the leaf's next key when
+//!   it's ours, not a whiteout, and nothing's overlaid on the btree, as the
+//!   path is at the search key already; otherwise peek_max on a copy of the
+//!   iterator finds it, past whiteouts.
 //! - peek_prev_min: the greatest key at or below pos - for extents, starting
 //!   before it - down to @end; trimmed, pos is left at the end of what's
 //!   returned.
@@ -1557,6 +1559,25 @@ impl<'t> BtreeIter<'t> {
         self.slot_verified(t, paths, k)
     }
 
+    #[inline(always)]
+    fn peek_slot_in_leaf(&mut self, paths: &Paths<'_>, search_end: Bpos, filtering: bool) -> Option<KeyVal> {
+        let flags = self.iter_flags();
+
+        if flags.intersects(BtreeIterFlags::WITH_JOURNAL | BtreeIterFlags::KEY_CACHED) ||
+           (self.trans.nr_updates.get() != 0 && !flags.contains(BtreeIterFlags::COMMITTED)) {
+            return None;
+        }
+
+        let mut u = Bkey::new();
+        let v = paths[self.path].level_peek_all(&mut u)?;
+
+        let ours = !filtering || u.p.snapshot == self.snapshot;
+        (ours && !u.key_type().is_extent_whiteout() && bkey_le(u.p, search_end)).then(|| {
+            self.k = u;
+            v
+        })
+    }
+
     #[inline(never)]
     fn peek_slot_filtered(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
         self.slot_entry(paths);
@@ -1566,8 +1587,14 @@ impl<'t> BtreeIter<'t> {
             r => r.and_then(|_| {
                 ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
 
-                let v = self.peek_slot_past_whiteouts(t, paths, self.pos)?;
-                self.whiteout_as_hole(v, true);
+                let v = match self.peek_slot_in_leaf(paths, self.pos, true) {
+                    Some(v) => Some(v),
+                    None    => {
+                        let v = self.peek_slot_past_whiteouts(t, paths, self.pos)?;
+                        self.whiteout_as_hole(v, true);
+                        v
+                    }
+                };
 
                 let next = if v.is_some() { self.k.start_pos() } else { POS_MAX };
                 if !bkey_lt(self.pos, next) {
@@ -1609,8 +1636,14 @@ impl<'t> BtreeIter<'t> {
 
                 ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
 
-                let v = self.peek_slot_past_whiteouts(t, paths, search_end)?;
-                self.whiteout_as_hole(v, filtering);
+                let v = match self.peek_slot_in_leaf(paths, search_end, filtering) {
+                    Some(v) => Some(v),
+                    None    => {
+                        let v = self.peek_slot_past_whiteouts(t, paths, search_end)?;
+                        self.whiteout_as_hole(v, filtering);
+                        v
+                    }
+                };
 
                 let mut next = if v.is_some() { self.k.start_pos() } else { end };
                 if bkey_lt(end, next) {
