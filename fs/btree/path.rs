@@ -757,17 +757,14 @@ impl<'t> Paths<'t> {
         self.arrays_mut().allocated.set(idx as usize, allocated);
     }
 
-    fn sorted_set(&mut self, at: usize, idx: PathIdx) {
-        self.sorted_buf()[at] = idx;
-        self[idx].sorted_idx = at as PathIdx;
-    }
-
     fn list_remove(&mut self, idx: PathIdx) {
         let (i, nr) = (self.sorted_idx(idx), self.sorted().len());
 
+        let ArraysMut { paths, sorted, .. } = self.arrays_mut();
         for at in i..nr - 1 {
-            let next = self.sorted()[at + 1];
-            self.sorted_set(at, next);
+            let moved = sorted[at + 1];
+            sorted[at] = moved;
+            paths[moved as usize].sorted_idx = at as PathIdx;
         }
         self.trans.nr_sorted.set(nr as PathIdx - 1);
     }
@@ -776,11 +773,14 @@ impl<'t> Paths<'t> {
         let nr = self.sorted().len();
         let i = if pos != 0 { self.sorted_idx(pos) + 1 } else { nr };
 
+        let ArraysMut { paths, sorted, .. } = self.arrays_mut();
         for at in (i..nr).rev() {
-            let moved = self.sorted()[at];
-            self.sorted_set(at + 1, moved);
+            let moved = sorted[at];
+            sorted[at + 1] = moved;
+            paths[moved as usize].sorted_idx = at as PathIdx + 1;
         }
-        self.sorted_set(i, idx);
+        sorted[i] = idx;
+        paths[idx as usize].sorted_idx = i as PathIdx;
         self.trans.nr_sorted.set(nr as PathIdx + 1);
 
         self.verify_sorted_refs();
@@ -986,6 +986,7 @@ impl BtreeTrans<'_> {
         self.path_free(paths, idx);
     }
 
+    #[inline(always)]
     fn path_alloc(&self, paths: &mut Paths<'_>, pos: PathIdx) -> PathIdx {
         let (allocated, nr) = self.paths_allocated();
         let idx = allocated[..nr].first_zero().map(|i| i as PathIdx).unwrap_or_else(|| self.paths_realloc(paths));
@@ -1015,6 +1016,7 @@ impl BtreeTrans<'_> {
         idx
     }
 
+    #[inline(always)]
     fn path_init(&self, paths: &mut Paths<'_>, pos: PathIdx, idx: PathIdx) {
         let path = &mut paths[idx];
         path.ref_         = 0;
