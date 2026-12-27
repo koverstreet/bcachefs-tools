@@ -406,6 +406,11 @@ fn backpointer_target_not_found(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer
     // at may have already been deleted - failure to find what it pointed to
     // is not an error:
     if let Some(last_flushed) = last_flushed {
+        if last_flushed.defers() &&
+           !debug_params::backpointers_no_use_write_buffer() &&
+           fs.backpointer_pending_note(bp) {
+            return Ok(());
+        }
         backpointers_maybe_flush(t, bp.into(), last_flushed)?;
     }
 
@@ -523,6 +528,21 @@ pub(super) fn get_key<'i, 't>(t: &'t TransAttempt<'_>, bp: BkeySC<'_, Backpointe
         Err(e) if e.matches(Errcode::backpointer_to_overwritten_btree_node) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Whether an extent's @bp matches what's there, looked up without reporting.
+/// A btree node's isn't looked up: false.
+pub(super) fn backpointer_target_matches(t: &TransAttempt<'_>, bp: BkeySC<'_, Backpointer>)
+    -> Result<bool, BchError>
+{
+    let v = *bp.v();
+    let btree = v.btree_id.get();
+    if v.level != 0 || btree.0 >= t.fs().btree_id_nr_alive() {
+        return Ok(false);
+    }
+    let mut iter = BtreeIter::new(t, btree, Bpos::from(v.pos), BtreeIterFlags::empty());
+    let Some(k) = iter.peek_slot(t)? else { return Ok(false) };
+    Ok(extent_matches_bp(t.fs(), btree, 0, k, bp))
 }
 
 /// What @bp points to, and @iter, there - at its level, or for a btree node

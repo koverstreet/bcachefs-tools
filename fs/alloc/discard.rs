@@ -1072,7 +1072,7 @@ fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
     let cpu = sched::current_cputime();
     let trans = crate::btree_trans!(fs);
     let ret = (|| -> Result<(), BchError> {
-        let mut last_flushed = WbMaybeFlush::new();
+        let mut last_flushed = WbMaybeFlush::deferring();
         let _ = trans.write_buffer_tryflush();
 
         let mut nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast());

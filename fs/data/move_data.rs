@@ -390,7 +390,7 @@ impl Moving<'_> {
             ca:           &ca,
             stripe_scrubbed: None,
         };
-        let mut last_flushed = WbMaybeFlush::new();
+        let mut last_flushed = WbMaybeFlush::deferring();
 
         match trans.write_buffer_tryflush() {
             Err(e) if e.matches(Errno::EROFS) => return Err(e),

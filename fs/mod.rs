@@ -169,6 +169,7 @@ pub mod alloc {
     pub mod accounting_zeroed;
     pub mod background;
     pub mod backpointers;
+    pub mod backpointers_pending;
     pub mod bucket_alloc;
     pub mod bucket_set;
     pub mod buckets;

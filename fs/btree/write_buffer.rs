@@ -550,6 +550,10 @@ fn flush_work_fn(wb: &FsBtreeWriteBuffer) {
     }
 
     fs.btree.write_buffer_flush_wait.wake();
+
+    if matches!(wb.wb_btree(), WbBtree::backpointers | WbBtree::stripe_backpointers) {
+        fs.backpointers_pending_kick();
+    }
 }
 
 /// C's struct wb_maybe_flush: before an fsck pass calls a key missing that
@@ -562,12 +566,19 @@ pub struct WbMaybeFlush {
     nr_flushes:           u64,
     nr_done:              u64,
     seen_error:           bool,
+    defers:               bool,
 }
 
 impl WbMaybeFlush {
     /// wb_maybe_flush_init().
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For a walk that goes on past a backpointer whose target's missing:
+    /// noted in alloc/backpointers_pending.rs, not flushed for.
+    pub fn deferring() -> Self {
+        Self { defers: true, ..Self::default() }
     }
 
     pub fn borrow(&mut self) -> WbFlush<'_> {
@@ -594,6 +605,10 @@ impl WbFlush<'_> {
     /// Count a key checked: wb_maybe_flush_inc().
     pub fn inc(&mut self) {
         self.0.nr_done += 1;
+    }
+
+    pub fn defers(&self) -> bool {
+        self.0.defers
     }
 
     /*

@@ -396,7 +396,7 @@ fn check_bucket_backpointer_mismatch(t: &TransAttempt<'_>, alloc_k: BkeySC<'_>,
         if *checked_bad != bucket {
             *checked_bad = bucket;
             return Err(t.owner_and_restart(|trans| {
-                check_bucket_backpointers_to_extents(trans, &ca, bucket, last_flushed)
+                check_bucket_backpointers_to_extents(trans, &ca, bucket)
             }));
         }
 
@@ -831,10 +831,10 @@ fn check_one_backpointer(t: &TransAttempt<'_>, range: &RangeInclusive<Bbpos>,
     }
 }
 
-fn check_bucket_backpointers_to_extents(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos,
-                                        last_flushed: WbFlush<'_>) -> Result<(), BchError> {
+fn check_bucket_backpointers_to_extents(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos) -> Result<(), BchError> {
+    let mut last_flushed = WbMaybeFlush::new();
     BpScanIter::new(Btree::backpointers, BackpointerPos::bucket_range(ca, bucket), None)
-        .for_each(trans, last_flushed, |t, bp, last_flushed| {
+        .for_each(trans, last_flushed.borrow(), |t, bp, last_flushed| {
             check_one_backpointer(t, &(Bbpos::MIN..=Bbpos::MAX), bp, last_flushed)
         })?;
 
@@ -845,7 +845,7 @@ fn check_bucket_backpointers_to_extents(trans: &TransGuard<'_>, ca: &Dev, bucket
 fn check_backpointers_to_extents_pass(fs: &Fs, trans: &TransGuard<'_>, range: RangeInclusive<Bbpos>)
     -> Result<(), BchError>
 {
-    let mut last_flushed = WbMaybeFlush::new();
+    let mut last_flushed = WbMaybeFlush::deferring();
     let btrees = [Btree::backpointers, Btree::stripe_backpointers];
     let progress = Progress::recovery(fs, c"backpointers_to_extents", &btrees, &[]);
 
@@ -855,7 +855,7 @@ fn check_backpointers_to_extents_pass(fs: &Fs, trans: &TransGuard<'_>, range: Ra
                 check_one_backpointer(t, &range, bp, last_flushed)
             })?;
     }
-    Ok(())
+    fs.backpointers_pending_resolve(trans, true)
 }
 
 fn check_backpointers_to_extents(fs: &Fs) -> Result<(), BchError> {

@@ -14,7 +14,7 @@ use cstruct_macros::{MaybeZeroable, VolatileValue};
  * between them - is harmless in what reads one racily, a walk's progress,
  * shown */
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, MaybeZeroable, VolatileValue)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, MaybeZeroable, VolatileValue)]
 pub struct Bbpos {
     pub btree: Btree,
     pub pos: Bpos,
