@@ -502,10 +502,9 @@ impl Journal {
      * @write_target: with one, it flushes while fewer node write IOs than that
      * - but always one - are in flight, so how fast it works through what's
      * due is the regulator's; without - flush_done()'s, or direct reclaim's -
-     * all that's due. And
-     * node pins first, oldest first, past @seq_to_flush too, short of the
-     * target - a node pin's flush only starts a write, and a key cache flush
-     * is a commit, which may read a node first
+     * all that's due. And short of the target, what's due, then node pins
+     * past @seq_to_flush, oldest first - a node pin's flush only starts a
+     * write, and a key cache flush is a commit, which may read a node first
      */
     fn flush_pins_locked(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, allowed_below_seq: JournalPinTypes,
                          mut min_any: usize, mut min_key_cache: usize, write_target: Option<u32>) -> (usize, bool) {
@@ -533,7 +532,7 @@ impl Journal {
 
             let fill = write_target.is_some_and(|t| ios < t as isize);
             let Some(mut flushing) = fill
-                .then(|| self.pins().next_to_flush(seq_to_flush, BTREE_PINS, BTREE_PINS))
+                .then(|| self.pins().next_to_flush(seq_to_flush, allowed_below_seq, BTREE_PINS))
                 .flatten()
                 .or_else(|| self.pins().next_to_flush(seq_to_flush, allowed_below_seq.union(allowed_above), allowed_above))
             else {
