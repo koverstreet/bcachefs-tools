@@ -966,7 +966,8 @@ impl BtreeTrans<'_> {
             return Ok(());
         }
 
-        if flags.watermark <= Watermark::normal &&
+        if flags.watermark < Watermark::reclaim &&
+           !flags.flags.contains(CommitFlags::JOURNAL_RECLAIM) &&
            likely(fs.journal.flags.get(JournalFlag::replay_done)) &&
            unlikely(fs.btree.cache.should_throttle.load(Relaxed))
         {
