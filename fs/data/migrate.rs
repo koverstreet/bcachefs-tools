@@ -368,8 +368,8 @@ pub(crate) fn dev_data_drop_by_backpointers(fs: &Fs, ca: &Dev, mut d: DevDrop<'_
         fs.btree_interior_updates_flush();
         trans.write_buffer_flush_sync()?;
 
-        BpScanIter::new(Btree::backpointers, pos(d.dev.into(), 0), Some(&progress))
-            .for_each(&trans, pos(d.dev.into(), u64::MAX), last_flushed.borrow(), |t, bp, mut last_flushed| {
+        BpScanIter::new(Btree::backpointers, pos(d.dev.into(), 0)..=pos(d.dev.into(), u64::MAX), Some(&progress))
+            .for_each(&trans, last_flushed.borrow(), |t, bp, mut last_flushed| {
                 // What maybe_flush() rate limits its flushes against
                 last_flushed.inc();
                 let res = DiskReservation::new(fs);

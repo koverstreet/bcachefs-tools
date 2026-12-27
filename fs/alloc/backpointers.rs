@@ -813,16 +813,19 @@ impl BpExtents {
 
 /// A backpointer btree walked in the order of what its backpointers point to: read
 /// in batches as big as memory allows, sorted by target. What it hands out are
-/// copies in its batch, which a restart doesn't invalidate.
+/// copies in its batch, which a restart doesn't invalidate. Over one range, or
+/// a run of them - each read in turn, a batch spanning as many as it holds.
 ///
 /// A peek is in its caller's attempt, and refilling the batch is a nested
 /// attempt: it walks the btree in attempts of its own, then returns
 /// transaction_restart_nested - and the caller's retry is served from the
 /// batch, so it converges.
-pub struct BpScanIter<'p> {
+pub struct BpScanIter<'p, R = core::iter::Once<RangeInclusive<Bpos>>> {
     /* BTREE_ID_backpointers, BTREE_ID_stripe_backpointers */
     btree:      Btree,
-    pos:        Bpos,
+    ranges:     R,
+    /* what's left of the range being read */
+    cur:        Option<(Bpos, Bpos)>,
     nr_flushes: u64,
     progress:   Option<&'p Progress<'p>>,
     batch:      Vec<BkeyI<Backpointer>>,
@@ -830,10 +833,10 @@ pub struct BpScanIter<'p> {
     done:       bool,
 }
 
-impl BpScanIter<'_> {
-    /// The next backpointer, or None past @end: in the caller's attempt @t,
-    /// which a refill ends - see BpScanIter.
-    fn peek(&mut self, t: &TransAttempt<'_>, end: Bpos, last_flushed: &WbFlush<'_>)
+impl<R: Iterator<Item = RangeInclusive<Bpos>>> BpScanIter<'_, R> {
+    /// The next backpointer, or None past the last range: in the caller's
+    /// attempt @t, which a refill ends - see BpScanIter.
+    fn peek(&mut self, t: &TransAttempt<'_>, last_flushed: &WbFlush<'_>)
         -> Result<Option<BkeySC<'_, Backpointer>>, BchError>
     {
         if self.nr_flushes != last_flushed.nr_flushes() {
@@ -849,7 +852,7 @@ impl BpScanIter<'_> {
         }
 
         if self.batch.is_empty() && !self.done {
-            return Err(t.owner_and_restart(|trans| self.refill(trans, end)));
+            return Err(t.owner_and_restart(|trans| self.refill(trans)));
         }
         Ok(self.batch.last().map(BkeySC::from))
     }
@@ -858,48 +861,56 @@ impl BpScanIter<'_> {
         self.batch.pop().expect("advancing a backpointer scan with nothing peeked");
     }
 
-    /// The next batch, from pos to @end, sorted last to first by what they
-    /// point to - peek() takes from the end. At most a sixteenth of memory's
-    /// worth, grown as it's read with nothing locked: a page's worth, then
-    /// doubling. When it can't grow, the batch is what's been read - unless
-    /// that's nothing.
-    fn refill(&mut self, trans: &TransGuard<'_>, end: Bpos) -> Result<(), BchError> {
+    /// The next batch, from where the last stopped, sorted last to first by
+    /// what they point to - peek() takes from the end. At most a sixteenth of
+    /// memory's worth, grown as it's read with nothing locked: a page's worth,
+    /// then doubling. When it can't grow, the batch is what's been read -
+    /// unless that's nothing.
+    fn refill(&mut self, trans: &TransGuard<'_>) -> Result<(), BchError> {
         let bp_size = size_of::<BkeyI<Backpointer>>();
         let max = totalram_bytes() / 16 / bp_size;
         let progress = self.progress;
 
-        let mut iter = BtreeIter::new(trans, self.btree, self.pos, BtreeIterFlags::PREFETCH);
-        iter.for_each_max(trans, end, |t, iter, k| {
-            let Some(bp) = BkeyI::<Backpointer>::from_key(k) else {
-                return Ok(ControlFlow::Continue(()));
-            };
-            if self.batch.len() >= max {
-                return Ok(ControlFlow::Break(()));
-            }
-            if self.batch.len() == self.batch.capacity() {
-                // Dropping SRCU too means beginning again, from this key.
-                // NOWARN: a failed vmalloc() warns
-                t.unlock_long();
-                let more = self.batch.len().max(PAGE_SIZE / bp_size);
-                let grew = {
-                    let _nowarn = MemallocFlags::nowarn();
-                    self.batch.reserve(more).is_ok()
+        while let Some((pos, end)) = self.cur.or_else(|| self.ranges.next().map(RangeInclusive::into_inner)) {
+            self.cur = Some((pos, end));
+
+            let mut iter = BtreeIter::new(trans, self.btree, pos, BtreeIterFlags::PREFETCH);
+            let full = iter.for_each_max(trans, end, |t, iter, k| {
+                let Some(bp) = BkeyI::<Backpointer>::from_key(k) else {
+                    return Ok(ControlFlow::Continue(()));
                 };
-                if grew {
-                    return Err(t.restart(Errcode::transaction_restart_backpointer_scan_grow));
+                if self.batch.len() >= max {
+                    return Ok(ControlFlow::Break(true));
                 }
-                if self.batch.is_empty() {
-                    return t.fs().throw(Errcode::ENOMEM_backpointer_scan);
+                if self.batch.len() == self.batch.capacity() {
+                    // Dropping SRCU too means beginning again, from this key.
+                    // NOWARN: a failed vmalloc() warns
+                    t.unlock_long();
+                    let more = self.batch.len().max(PAGE_SIZE / bp_size);
+                    let grew = {
+                        let _nowarn = MemallocFlags::nowarn();
+                        self.batch.reserve(more).is_ok()
+                    };
+                    if grew {
+                        return Err(t.restart(Errcode::transaction_restart_backpointer_scan_grow));
+                    }
+                    if self.batch.is_empty() {
+                        return t.fs().throw(Errcode::ENOMEM_backpointer_scan);
+                    }
+                    return Ok(ControlFlow::Break(true));
                 }
-                return Ok(ControlFlow::Break(()));
+                self.batch.push(bp)?;
+                self.cur = Some((Bpos::from(k.k.p).successor(), end));
+                if let Some(p) = progress {
+                    p.update(t, iter)?;
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
+            if full {
+                break;
             }
-            self.batch.push(bp)?;
-            self.pos = Bpos::from(k.k.p).successor();
-            if let Some(p) = progress {
-                p.update(t, iter)?;
-            }
-            Ok(ControlFlow::Continue(()))
-        })?;
+            self.cur = None;
+        }
         trans.unlock_long();
 
         // not sort_unstable(): its recursion overflows the kernel stack
@@ -907,28 +918,34 @@ impl BpScanIter<'_> {
         self.done = self.batch.is_empty();
         Ok(())
     }
-}
-
-impl<'p> BpScanIter<'p> {
-    pub fn new(btree: Btree, pos: Bpos, progress: Option<&'p Progress<'_>>) -> Self {
-        Self { btree, pos, nr_flushes: 0, progress, batch: Vec::new(), done: false }
-    }
 
     /// Each backpointer in an attempt of its own, retried on restart; the peek and @f
     /// share @last_flushed.
-    pub fn for_each<F>(&mut self, trans: &BtreeTrans<'_>, end: Bpos,
-                       mut last_flushed: WbFlush<'_>, mut f: F) -> Result<(), BchError>
+    pub fn for_each<F>(&mut self, trans: &BtreeTrans<'_>, mut last_flushed: WbFlush<'_>, mut f: F)
+        -> Result<(), BchError>
     where
         F: for<'a> FnMut(&'a TransAttempt<'_>, BkeySC<'_, Backpointer>, WbFlush<'_>)
             -> Result<(), BchError>,
     {
         while trans.lockrestart_do(|t| {
-            let Some(bp) = self.peek(t, end, &last_flushed)? else { return Ok(false) };
+            let Some(bp) = self.peek(t, &last_flushed)? else { return Ok(false) };
             f(t, bp, last_flushed.reborrow())?;
             Ok(true)
         })? {
             self.advance();
         }
         Ok(())
+    }
+}
+
+impl<'p> BpScanIter<'p> {
+    pub fn new(btree: Btree, range: RangeInclusive<Bpos>, progress: Option<&'p Progress<'_>>) -> Self {
+        Self::ranges(btree, core::iter::once(range), progress)
+    }
+}
+
+impl<'p, R: Iterator<Item = RangeInclusive<Bpos>>> BpScanIter<'p, R> {
+    pub fn ranges(btree: Btree, ranges: R, progress: Option<&'p Progress<'_>>) -> Self {
+        Self { btree, ranges, cur: None, nr_flushes: 0, progress, batch: Vec::new(), done: false }
     }
 }

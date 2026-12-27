@@ -386,9 +386,9 @@ fn scan_device(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, dev: u32, last_flush
 {
     let trans = ctxt.trans();
     let fs = trans.fs();
-    let mut bps = BpScanIter::new(Btree::backpointers, pos(dev.into(), 0), None);
+    let mut bps = BpScanIter::new(Btree::backpointers, pos(dev.into(), 0)..=pos(dev.into(), u64::MAX), None);
 
-    bps.for_each(trans, pos(dev.into(), u64::MAX), last_flushed.borrow(), |t, bp, last_flushed| {
+    bps.for_each(trans, last_flushed.borrow(), |t, bp, last_flushed| {
         ctxt.stats().set_pos(Bbpos { btree: Btree::backpointers, pos: bp.k.p.into() });
         stop(fs)?;
         scan_bp(t, scan, bp, last_flushed)?;

@@ -833,10 +833,8 @@ fn check_one_backpointer(t: &TransAttempt<'_>, range: &RangeInclusive<Bbpos>,
 
 fn check_bucket_backpointers_to_extents(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos,
                                         last_flushed: WbFlush<'_>) -> Result<(), BchError> {
-    let range = BackpointerPos::bucket_range(ca, bucket);
-
-    BpScanIter::new(Btree::backpointers, *range.start(), None)
-        .for_each(trans, *range.end(), last_flushed, |t, bp, last_flushed| {
+    BpScanIter::new(Btree::backpointers, BackpointerPos::bucket_range(ca, bucket), None)
+        .for_each(trans, last_flushed, |t, bp, last_flushed| {
             check_one_backpointer(t, &(Bbpos::MIN..=Bbpos::MAX), bp, last_flushed)
         })?;
 
@@ -852,8 +850,8 @@ fn check_backpointers_to_extents_pass(fs: &Fs, trans: &TransGuard<'_>, range: Ra
     let progress = Progress::recovery(fs, c"backpointers_to_extents", &btrees, &[]);
 
     for btree in btrees {
-        BpScanIter::new(btree, POS_MIN, Some(&progress))
-            .for_each(trans, POS_MAX, last_flushed.borrow(), |t, bp, last_flushed| {
+        BpScanIter::new(btree, POS_MIN..=POS_MAX, Some(&progress))
+            .for_each(trans, last_flushed.borrow(), |t, bp, last_flushed| {
                 check_one_backpointer(t, &range, bp, last_flushed)
             })?;
     }
