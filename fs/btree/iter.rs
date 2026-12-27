@@ -1041,7 +1041,7 @@ impl<'t> BtreeIter<'t> {
         Ok(FilterSnapshots::Ok)
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn trim(&mut self, t: &TransAttempt<'_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
         let u = &mut self.k;
 
@@ -1059,6 +1059,11 @@ impl<'t> BtreeIter<'t> {
             return Ok(v);
         }
 
+        self.trim_copy(t, v, start, end)
+    }
+
+    #[inline(never)]
+    fn trim_copy(&mut self, t: &TransAttempt<'_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
         let mut k = t.bkey_reassemble(self.key_of(Some(v)).expect("a key, peeked"))?;
         cut_front_s(t.fs(), start, k.reborrow());
         cut_back_s(end, k.reborrow());
@@ -1568,14 +1573,19 @@ impl<'t> BtreeIter<'t> {
             return None;
         }
 
-        let mut u = Bkey::new();
-        let v = paths[self.path].level_peek_all(&mut u)?;
+        let v = paths[self.path].level_peek_all(&mut self.k);
+        let k = &self.k;
 
-        let ours = !filtering || u.p.snapshot == self.snapshot;
-        (ours && !u.key_type().is_extent_whiteout() && bkey_le(u.p, search_end)).then(|| {
-            self.k = u;
-            v
-        })
+        if v.is_some() &&
+           (!filtering || k.p.snapshot == self.snapshot) &&
+           !k.key_type().is_extent_whiteout() &&
+           bkey_le(k.p, search_end) {
+            return v;
+        }
+
+        // a miss leaves k as a hole at pos, consistent with it
+        self.k = Bkey { p: self.pos.into(), ..Bkey::new() };
+        None
     }
 
     #[inline(never)]

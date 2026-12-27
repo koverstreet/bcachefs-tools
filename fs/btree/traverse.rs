@@ -78,6 +78,7 @@ pub(crate) fn level_init_iter(iter: &mut KeyIter, fs: &Fs, keys: &NodeContentsVi
 }
 
 impl BtreePath {
+    #[inline(always)]
     pub(crate) fn level_peek_all(&self, u: &mut Bkey) -> Option<KeyVal> {
         let level = self.level().expect("a path peeked is at a node");
         let b = self.locked_btree_node(level).expect("a path peeked is locked");
