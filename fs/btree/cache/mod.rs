@@ -298,7 +298,7 @@ mod state;
 pub(crate) use bufs::node_mem_alloc;
 pub(crate) use bufs::cached_node;
 pub(crate) use alloc::OwnedNode;
-pub(crate) use get::{btree_bad_header, btree_check_header};
+pub(crate) use get::{btree_bad_header, btree_check_header, ChildPtr};
 pub use bufs::{bounce_bufs, node_mem_free, Bounce, BounceBufs, NodeBuf};
 pub use pins::BtreeCachePins;
 pub(crate) use state::NodeTable;

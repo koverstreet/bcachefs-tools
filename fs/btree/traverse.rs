@@ -2,14 +2,24 @@
 
 //! Btree path traversal: walking a path down from its root to its level, the
 //! nodes on the way locked, and back up to where it's still good.
+//!
+//! Going down, the child pointer is read out of the parent while it's locked,
+//! into a ChildPtr: mem_ptr, hash_val, min_key and max_key, what getting the
+//! child's node and checking its header need. The parent's read lock can go
+//! before the child's is taken, so the fast path never reads the pointer
+//! again. The whole key is down_key()'s, copied out of the parent - relocked
+//! first, if it went - only where it's needed: the node get's slowpath, and the
+//! gap and bad header errors. Replaying the journal, the pointer can be the
+//! journal's overlay, and btree_path_down holds it from the start.
 
 use core::cmp::Ordering;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering::Relaxed;
 use crate::data_structures::dst_room::Cursor;
+use crate::data_structures::ref_cell::RefMut;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC, BkeyV, BkeyVMut, POS_MIN, SPOS_MAX};
 use crate::btree::bkey_buf::BkeyBuf;
-use crate::btree::cache::{btree_bad_header, btree_check_header, btree_id_level_to_text};
+use crate::btree::cache::{btree_bad_header, btree_check_header, btree_id_level_to_text, ChildPtr};
 use crate::btree::interior::{check_topology_msg, BTREE_ROOT_LEVEL_BITS};
 use crate::btree::iter::{BtreeIterFlags, BtreeTrans, TransAttempt};
 use crate::btree::journal_overlay::BtreeAndJournalIter;
@@ -166,18 +176,6 @@ fn root_unpack(packed: usize) -> (Option<NonNull<BtreeNode>>, Level) {
 
 fn root_packed(fs: &Fs, btree: Btree) -> usize {
     fs.btree.cache.roots.roots_b.get(btree.0 as usize).map_or(0, |r| r.get())
-}
-
-fn bpos_in_btree_node_key(pos: Bpos, k: &BkeyI) -> bool {
-    if pos > k.k.p {
-        return false;
-    }
-
-    if BkeySC::from(k).arm::<BtreePtrV2>().is_some_and(|p| pos < p.v().min_key) {
-        return false;
-    }
-
-    true
 }
 
 /// Whether topology repair or a node scan updated a node key's range.
@@ -374,11 +372,24 @@ impl BtreeTrans<'_> {
         fs.topology_error(&mut msg)
     }
 
+    pub(crate) fn down_key(&self, paths: &Paths<'_>, idx: PathIdx, parent: Level) -> RefMut<'_, NodeKey> {
+        let mut down = self.btree_path_down.borrow_mut();
+        if !self.journal_replay_not_finished() {
+            let path = &paths[idx];
+            let b = path.locked_btree_node(parent).expect("a child pointer's parent, locked");
+            let keys = b.keys(b.contents());
+            let k = path.l[parent].iter.peek_all().expect("the child pointer path_down() read");
+            set_down_key(&mut down, keys.disassemble(k, &mut Bkey::new()));
+        }
+        down
+    }
+
     #[cold]
     #[inline(never)]
-    fn node_gap_err(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, idx: PathIdx, level: Level,
-                    k: &BkeyI) -> BchError {
+    fn node_gap_err(&self, t: &TransAttempt<'_>, paths: &Paths<'_>, idx: PathIdx, level: Level) -> BchError {
         let fs = self.fs();
+        let down = self.down_key(paths, idx, level);
+        let k: &BkeyI = &down;
         let path = &paths[idx];
         let mut msg = fs.log().msg();
 
@@ -494,35 +505,37 @@ impl BtreeTrans<'_> {
             return Err(fs.err(Errcode::btree_node_read_err_cached));
         }
 
-        let mut down = self.btree_path_down.borrow_mut();
-        if self.journal_replay_not_finished() {
+        let child = if self.journal_replay_not_finished() {
+            let mut down = self.btree_path_down.borrow_mut();
             self.node_iter_and_journal_peek(t, paths, idx, level, &mut down, flags)?;
+            ChildPtr::of(fs, BkeySC::from(&**down))
         } else {
-            let found = {
+            let child = {
                 let (b, iter) = paths[idx].locked_level_mut(level)
                     .expect("a path goes down from a locked node");
                 let keys = b.keys(b.contents());
-                iter.peek(&keys).map(|k| set_down_key(&mut down, keys.disassemble(k, &mut Bkey::new()))).is_some()
+                iter.peek(&keys).map(|k| ChildPtr::of(fs, keys.disassemble(k, &mut Bkey::new())))
             };
-            if !found {
+            let Some(child) = child else {
                 return Err(self.node_missing_err(paths, idx));
-            }
+            };
 
             if flags.contains(BtreeIterFlags::PREFETCH) && fs.opts.btree_node_prefetch.get() {
                 self.path_prefetch(paths, idx, level)?;
             }
-        }
+            child
+        };
 
-        if !bpos_in_btree_node_key(paths[idx].pos, &down) {
-            return Err(self.node_gap_err(t, paths, idx, level, &down));
+        if !child.covers(paths[idx].pos) {
+            return Err(self.node_gap_err(t, paths, idx, level));
         }
 
         let level = level.child().expect("going down from an interior node");
         let lock_type = paths[idx].lock_want_six(level);
-        let (b, hold) = self.btree_node_get(paths, idx, &down, level, lock_type, flags)?;
+        let (b, hold) = self.btree_node_get(paths, idx, &child, level, lock_type, flags)?;
         let locked = LockedNode::of_hold(b, &hold);
         let header_ok = (flags.contains(BtreeIterFlags::READ_ERRORS) && b.flags.read_error(Relaxed)) ||
-            btree_check_header(locked, &down);
+            btree_check_header(locked, &child);
         self.path_level_init(paths, idx, level, locked);
 
         let path = &mut paths[idx];
@@ -531,7 +544,7 @@ impl BtreeTrans<'_> {
         path.set_level(Some(level));
 
         if !header_ok {
-            self.node_bad_header(t, paths, idx, level, &down)?;
+            self.node_bad_header(t, paths, idx, level)?;
         }
 
         self.verify_path_locks(paths, idx);
@@ -541,11 +554,18 @@ impl BtreeTrans<'_> {
     /// The node path @idx holds at @level, whose header isn't what @k, the key
     /// it was reached by, says: given @k's range, as a read of it is, if it was
     /// cached under a key whose range topology repair or a node scan has since
-    /// changed - else a bad header.
+    /// changed - else a bad header. @k is read from the parent again, relocked.
     #[cold]
     #[inline(never)]
-    fn node_bad_header(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx, level: Level,
-                       k: &BkeyI) -> Result<(), BchError> {
+    fn node_bad_header(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, idx: PathIdx,
+                       level: Level) -> Result<(), BchError> {
+        let parent = level.parent().expect("a node got through its parent");
+        if !self.node_relock(paths, idx, parent) {
+            return Err(self.btree_node_reused(paths, idx));
+        }
+        let down = self.down_key(paths, idx, parent);
+        let k: &BkeyI = &down;
+
         let (min, max): (Bpos, Bpos) = {
             let b = paths[idx].locked_btree_node(level).expect("a level just locked");
             let data = b.contents().data();
