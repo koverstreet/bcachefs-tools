@@ -245,6 +245,12 @@ RUSTFLAGS_mod.o += -Cllvm-args=-unroll-runtime=false
 # one of its own in .text.unlikely: the code that runs is denser.
 RUSTFLAGS_mod.o += -Cllvm-args=-hot-cold-split=true
 
+# A &mut argument is writable, and LLVM told so: a call returning a struct
+# into one - a key unpacked into the iterator's - then writes it there, not
+# into a temporary that's copied after. Without it, the call might not return,
+# and LLVM can't move the write into it. Unstable, so probed for.
+RUSTFLAGS_mod.o += $(call rustc-option,-Zllvm-writable)
+
 # mod.rs's auto_traits, negative_impls, min_specialization, rustc_attrs,
 # type_alias_impl_trait, async_fn_traits,
 # unboxed_closures, allocator_api, marker_trait_attr, with_negative_coherence,
