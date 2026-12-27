@@ -83,6 +83,13 @@ fn needs_reconcile(t: &TransAttempt<'_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
             let p = &d.p;
             let dev = u32::from(p.ptr.dev());
 
+            invalid += u32::from(dev == MEMBER_INVALID);
+            // padding, accounting for replicas the extent is short: the
+            // durability check below decides their work
+            if dev == MEMBER_INVALID && p.ec.is_none() && !stripe {
+                continue;
+            }
+
             incompressible |= p.crc.compression_type == CompressionType::incompressible;
             unwritten      |= p.ptr.unwritten();
 
@@ -127,7 +134,6 @@ fn needs_reconcile(t: &TransAttempt<'_>, k: BkeySC<'_, Ptrs>, opts: &IoOpts)
                 ec_redundancy = ec_redundancy.max(ec.redundancy().into());
             }
             ec |= p.ec.is_some();
-            invalid += u32::from(dev == MEMBER_INVALID);
         }
     }
 
