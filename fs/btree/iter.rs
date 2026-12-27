@@ -21,7 +21,9 @@
 //!
 //! - peek_max: the next key, up to @end.
 //! - peek_slot: the key at pos, or a hole there - a deleted key; for extents
-//!   sized to the next key, or @end. An extent's is found by peek_max on a
+//!   sized to the next key, or @end. One of four, by the iterator: _cached, a
+//!   key cache iterator's; _keys, a btree of keys without snapshot filtering;
+//!   _filtered, keys with; _extents. The last two find it by peek_max on a
 //!   copy of the iterator, past whiteouts.
 //! - peek_prev_min: the greatest key at or below pos - for extents, starting
 //!   before it - down to @end; trimmed, pos is left at the end of what's
@@ -1061,10 +1063,15 @@ impl<'t> BtreeIter<'t> {
         Ok(self.found_i(k.as_mut()))
     }
 
+    #[inline(always)]
     fn maybe_trim(&mut self, t: &TransAttempt<'_>, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
-        let v = match k {
-            Ok(Some(v)) if self.trims() => v,
-            k => return k,
+        if self.trims() { self.trimmed(t, k, start, end) } else { k }
+    }
+
+    #[inline(always)]
+    fn trimmed(&mut self, t: &TransAttempt<'_>, k: Peeked, start: Bpos, end: Bpos) -> Peeked {
+        let Ok(Some(v)) = k else {
+            return k;
         };
 
         let v = self.trim(t, v, start, end)?;
@@ -1362,7 +1369,16 @@ impl<'t> BtreeIter<'t> {
             // filtered: the extent at pos, if one is visible, is found
             // forwards, by peek_slot - untrimmed, which would cut it to the
             // wrong side of pos
-            let k = self.__peek_slot(t, paths, SPOS_MAX, crate::ret_ip!())?;
+            self.clear_flags(BtreeIterFlags::TRIM);
+            let k = if flags.contains(BtreeIterFlags::CACHED) {
+                self.peek_slot_cached(t, paths)
+            } else if flags.contains(BtreeIterFlags::IS_EXTENTS) {
+                self.peek_slot_extents(t, paths, SPOS_MAX)
+            } else {
+                self.peek_slot_filtered(t, paths)
+            };
+            self.flags = flags;
+            let k = k?;
 
             if k.is_some() && !self.k.key_type().is_deleted() &&
                (!flags.contains(BtreeIterFlags::IS_EXTENTS) || bkey_lt(self.k.start_pos(), self.pos)) {
@@ -1427,154 +1443,219 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    fn __peek_slot(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos, ip: usize) -> Peeked {
-        let trans = self.trans;
-        let flags = self.iter_flags();
-        let mut k: Peeked;
-
-        trans.verify_not_unlocked_or_in_restart();
+    #[inline(always)]
+    fn slot_entry(&self, paths: &mut Paths<'_>) {
+        self.trans.verify_not_unlocked_or_in_restart();
         self.verify(paths);
         self.verify_entry_exit();
-        ebug_assert!(paths[self.path].level() == Some(Level::LEAF) || !flags.contains(BtreeIterFlags::KEY_CACHED),
-                     "a key cache iterator above the leaves");
+    }
 
-        'out2: {
-            'out: {
-                if let Err(e) = trans.maybe_inject_restart(ip) {
-                    k = Err(e);
-                    break 'out;
-                }
+    // false: no node at the path's level
+    #[inline(always)]
+    fn slot_traverse(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, search_key: Bpos)
+        -> Result<bool, BchError>
+    {
+        let trans = self.trans;
 
-                // extents can't span inode numbers
-                if flags.contains(BtreeIterFlags::IS_EXTENTS) && self.pos.offset == u64::MAX {
-                    if self.pos.inode == u64::MAX {
-                        k = Ok(None);
-                        break 'out2;
-                    }
+        trans.maybe_inject_restart(crate::ret_ip!())?;
 
-                    self.set_pos_in(paths, self.pos.nosnap_successor());
-                }
+        self.path = trans.path_set_pos(paths, self.path, search_key, self.intent(), self.ip_allocated());
+        trans.path_traverse(t, paths, self.path, self.iter_flags())?;
 
-                let search_key = self.search_key();
-                self.path = trans.path_set_pos(paths, self.path, search_key, self.intent(), self.ip_allocated());
-
-                if let Err(e) = trans.path_traverse(t, paths, self.path, flags) {
-                    k = Err(e);
-                    break 'out;
-                }
-
-                let level = paths[self.path].level();
-                if paths[self.path].node(level).is_null() {
-                    k = Ok(None);
-                    break 'out2;
-                }
-
-                trans.path_set_should_be_locked(paths, self.path);
-
-                if flags.contains(BtreeIterFlags::CACHED) ||
-                   !flags.intersects(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::FILTER_SNAPSHOTS) {
-                    // btree, key cache, journal, then the transaction's updates,
-                    // each over the last, as __peek(). The key cache before the
-                    // updates sets up key_cache_path even with an update queued
-                    // here: without it a second update to the same cached key
-                    // skips the cache, and livelocks against the dirty entry in
-                    // trans_update_get_key_cache()
-                    let mut v = paths[self.path].peek_slot(&mut self.k);
-
-                    if flags.contains(BtreeIterFlags::KEY_CACHED) {
-                        if let Err(e) = self.trans_peek_key_cache(t, paths, &mut v) {
-                            k = Err(e);
-                            break 'out;
-                        }
-                    }
-
-                    if flags.contains(BtreeIterFlags::WITH_JOURNAL) {
-                        if let Some(j) = self.trans_peek_slot_journal(t, paths) {
-                            v = Some(j);
-                        }
-                    }
-
-                    if trans.nr_updates.get() != 0 && !flags.contains(BtreeIterFlags::COMMITTED) {
-                        self.trans_peek_slot_updates(paths, &mut v);
-                    }
-
-                    if v.is_some() &&
-                       self.k.key_type().is_extent_whiteout() &&
-                       flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) &&
-                       !flags.contains(BtreeIterFlags::NOFILTER_WHITEOUTS) {
-                        self.k.set_key_type(BkeyType::deleted);
-                    }
-                    k = Ok(v);
-                } else {
-                    let mut search_end = self.pos;
-
-                    // To the inode's end, not @end: an extent starting before
-                    // @end can end past the leaf a peek to @end stops in
-                    if flags.contains(BtreeIterFlags::IS_EXTENTS) {
-                        search_end.offset = u64::MAX;
-                    }
-
-                    ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
-
-                    k = self.peek_slot_past_whiteouts(t, paths, search_end);
-
-                    let Ok(v) = k else {
-                        break 'out;
-                    };
-
-                    if v.is_some() &&
-                       self.k.key_type().is_extent_whiteout() &&
-                       flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) &&
-                       !flags.contains(BtreeIterFlags::NOFILTER_WHITEOUTS) {
-                        self.k.set_key_type(BkeyType::deleted);
-                    }
-
-                    let mut next = if v.is_some() { self.k.start_pos() } else { POS_MAX };
-                    if flags.contains(BtreeIterFlags::IS_EXTENTS) && bkey_lt(end, next) {
-                        next = end;
-                    }
-
-                    if bkey_lt(self.pos, next) {
-                        self.k = Bkey::new();
-                        self.k.p = self.pos.into();
-
-                        if flags.contains(BtreeIterFlags::IS_EXTENTS) {
-                            let to = if next.inode == self.pos.inode { next.offset } else { u64::MAX };
-                            self.k.resize((to - self.pos.offset).min(u64::from(max_of(&self.k.size))) as u32);
-                            ebug_assert!(self.k.size != 0);
-                        }
-
-                        k = Ok(Some(KeyVal::HOLE));
-                    }
-                }
-            }
-
-            self.verify_entry_exit();
-            self.verify(paths);
-            if let Err(e) = self.verify_ret(t, paths, k) {
-                k = Err(e);
-            }
+        let level = paths[self.path].level();
+        if paths[self.path].node(level).is_null() {
+            return Ok(false);
         }
 
-        let fs = trans.fs();
-        fs.event_trace(events::btree_iter_peek_slot, |out| peek_trace(out, fs, k.map(|k| self.key_of(k))));
+        trans.path_set_should_be_locked(paths, self.path);
+        Ok(true)
+    }
 
+    #[inline(always)]
+    fn slot_done(&self, k: Peeked) -> Peeked {
+        let fs = self.trans.fs();
+        fs.event_trace(events::btree_iter_peek_slot, |out| peek_trace(out, fs, k.map(|k| self.key_of(k))));
         k
     }
 
-    pub(super) fn peek_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
-        let k = self.__peek_slot(t, paths, SPOS_MAX, crate::ret_ip!());
+    #[inline(always)]
+    fn slot_verified(&self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, mut k: Peeked) -> Peeked {
+        self.verify_entry_exit();
+        self.verify(paths);
+        if let Err(e) = self.verify_ret(t, paths, k) {
+            k = Err(e);
+        }
+        self.slot_done(k)
+    }
 
-        self.maybe_trim(t, k, self.pos, SPOS_MAX)
+    #[inline(always)]
+    fn slot_overlaid(&mut self, t: &TransAttempt<'_>, paths: &Paths<'_>, mut v: Option<KeyVal>) -> Option<KeyVal> {
+        let flags = self.iter_flags();
+
+        if flags.contains(BtreeIterFlags::WITH_JOURNAL) {
+            if let Some(j) = self.trans_peek_slot_journal(t, paths) {
+                v = Some(j);
+            }
+        }
+
+        if self.trans.nr_updates.get() != 0 && !flags.contains(BtreeIterFlags::COMMITTED) {
+            self.trans_peek_slot_updates(paths, &mut v);
+        }
+        v
+    }
+
+    #[inline(always)]
+    fn whiteout_as_hole(&mut self, v: Option<KeyVal>, filtering: bool) {
+        if v.is_some() &&
+           filtering &&
+           self.k.key_type().is_extent_whiteout() &&
+           !self.iter_flags().contains(BtreeIterFlags::NOFILTER_WHITEOUTS) {
+            self.k.set_key_type(BkeyType::deleted);
+        }
+    }
+
+    #[inline(never)]
+    fn peek_slot_cached(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
+        ebug_assert!(!self.iter_flags().contains(BtreeIterFlags::KEY_CACHED));
+        self.slot_entry(paths);
+
+        let k = match self.slot_traverse(t, paths, self.pos) {
+            Ok(false) => return self.slot_done(Ok(None)),
+            r => r.map(|_| {
+                let v = paths[self.path].peek_slot(&mut self.k);
+                let v = self.slot_overlaid(t, paths, v);
+                self.whiteout_as_hole(v, self.iter_flags().contains(BtreeIterFlags::FILTER_SNAPSHOTS));
+                v
+            }),
+        };
+        self.slot_verified(t, paths, k)
+    }
+
+    #[inline(never)]
+    fn peek_slot_keys(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
+        let key_cached = self.iter_flags().contains(BtreeIterFlags::KEY_CACHED);
+        ebug_assert!(paths[self.path].level() == Some(Level::LEAF) || !key_cached,
+                     "a key cache iterator above the leaves");
+        self.slot_entry(paths);
+
+        let k = match self.slot_traverse(t, paths, self.pos) {
+            Ok(false) => return self.slot_done(Ok(None)),
+            r => r.and_then(|_| {
+                let mut v = paths[self.path].peek_slot(&mut self.k);
+
+                // The key cache before the transaction's updates sets up
+                // key_cache_path even with an update queued here: without it a
+                // second update to the same cached key skips the cache, and
+                // livelocks against the dirty entry in trans_update_get_key_cache()
+                if key_cached {
+                    self.trans_peek_key_cache(t, paths, &mut v)?;
+                }
+
+                Ok(self.slot_overlaid(t, paths, v))
+            }),
+        };
+        self.slot_verified(t, paths, k)
+    }
+
+    #[inline(never)]
+    fn peek_slot_filtered(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
+        self.slot_entry(paths);
+
+        let k = match self.slot_traverse(t, paths, self.pos) {
+            Ok(false) => return self.slot_done(Ok(None)),
+            r => r.and_then(|_| {
+                ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
+
+                let v = self.peek_slot_past_whiteouts(t, paths, self.pos)?;
+                self.whiteout_as_hole(v, true);
+
+                let next = if v.is_some() { self.k.start_pos() } else { POS_MAX };
+                if !bkey_lt(self.pos, next) {
+                    return Ok(v);
+                }
+
+                self.k = Bkey::new();
+                self.k.p = self.pos.into();
+                Ok(Some(KeyVal::HOLE))
+            }),
+        };
+        self.slot_verified(t, paths, k)
+    }
+
+    #[inline(never)]
+    fn peek_slot_extents(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+        let filtering = self.iter_flags().contains(BtreeIterFlags::FILTER_SNAPSHOTS);
+        self.slot_entry(paths);
+
+        // extents can't span inode numbers
+        if self.pos.offset == u64::MAX {
+            if self.pos.inode == u64::MAX {
+                return self.slot_done(Ok(None));
+            }
+
+            self.set_pos_in(paths, self.pos.nosnap_successor());
+        }
+
+        let mut search_key = self.pos;
+        search_key.offset += 1;
+
+        let k = match self.slot_traverse(t, paths, search_key) {
+            Ok(false) => return self.slot_done(Ok(None)),
+            r => r.and_then(|_| {
+                // To the inode's end, not @end: an extent starting before @end
+                // can end past the leaf a peek to @end stops in
+                let mut search_end = self.pos;
+                search_end.offset = u64::MAX;
+
+                ebug_assert!(paths[self.path].level() == Some(Level::LEAF));
+
+                let v = self.peek_slot_past_whiteouts(t, paths, search_end)?;
+                self.whiteout_as_hole(v, filtering);
+
+                let mut next = if v.is_some() { self.k.start_pos() } else { end };
+                if bkey_lt(end, next) {
+                    next = end;
+                }
+                if !bkey_lt(self.pos, next) {
+                    return Ok(v);
+                }
+
+                let to = if next.inode == self.pos.inode { next.offset } else { u64::MAX };
+                self.k = Bkey::new();
+                self.k.p = self.pos.into();
+                self.k.resize((to - self.pos.offset).min(u64::from(max_of(&self.k.size))) as u32);
+                ebug_assert!(self.k.size != 0);
+                Ok(Some(KeyVal::HOLE))
+            }),
+        };
+        let k = self.slot_verified(t, paths, k);
+        if self.iter_flags().contains(BtreeIterFlags::TRIM) { self.trimmed(t, k, self.pos, end) } else { k }
+    }
+
+    #[inline(always)]
+    fn peek_slot_to(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
+        let flags = self.iter_flags();
+
+        if flags.contains(BtreeIterFlags::CACHED) {
+            self.peek_slot_cached(t, paths)
+        } else if flags.contains(BtreeIterFlags::IS_EXTENTS) {
+            self.peek_slot_extents(t, paths, end)
+        } else if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
+            self.peek_slot_filtered(t, paths)
+        } else {
+            self.peek_slot_keys(t, paths)
+        }
+    }
+
+    pub(super) fn peek_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
+        self.peek_slot_to(t, paths, SPOS_MAX)
     }
 
     pub(super) fn peek_slot_max_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         ebug_assert!(!self.is_extents() || bkey_lt(self.pos, end),
                      "an extents slot at {}, not before its end {}", self.pos, end);
 
-        let k = self.__peek_slot(t, paths, end, crate::ret_ip!());
-
-        self.maybe_trim(t, k, self.pos, end)
+        self.peek_slot_to(t, paths, end)
     }
 
     pub(super) fn prev_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
