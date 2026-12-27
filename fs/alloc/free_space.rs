@@ -69,6 +69,18 @@ impl Dev {
         copygc || self.discards_wanted(usage)
     }
 
+    /// What a discard commits its bucket free at: btree_copygc, which copygc
+    /// needs to make progress; reclaim, past the journal's reserve too, once
+    /// only the btree reserve is left - the write buffer flush and interior
+    /// updates need the buckets back, and the journal waits on them.
+    pub fn discard_watermark(&self) -> Watermark {
+        if self.free_buckets_at(&self.usage_read_fast(), Watermark::copygc) == 0 {
+            Watermark::reclaim
+        } else {
+            Watermark::btree_copygc
+        }
+    }
+
     /// The free buckets to keep ahead of discards: short of these, buckets
     /// waiting on discard are wanted now.
     pub fn discard_free_target(&self) -> u64 {

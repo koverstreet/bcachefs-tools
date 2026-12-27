@@ -595,8 +595,10 @@ impl<'a> Worker<'a> {
         v.journal_seq_empty = 0;
         v.set_data_type(DataType::free);
 
+        let watermark = fs.dev_rcu(iter.pos().inode as u32, &read_lock())
+            .map_or(Watermark::btree_copygc, Dev::discard_watermark);
         t.update(iter, a, UpdateTriggerFlags::IS_DISCARD)?;
-        t.commit(None, CommitOpts::new().watermark(Watermark::reclaim)
+        t.commit(None, CommitOpts::new().watermark(watermark)
                  .flags(CommitFlags::NO_CHECK_RW | CommitFlags::NO_ENOSPC))?;
 
         let orig = BkeySC::from(&orig);
