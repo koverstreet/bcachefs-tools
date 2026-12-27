@@ -23,11 +23,13 @@ mod iterable;
 mod faults;
 mod fixed;
 mod multimap;
+mod pending;
 mod table;
 
 pub use iterable::IterableCuckoo;
 pub use fixed::{CuckooFixed, NoRoom, Registered};
 pub use multimap::CuckooMultimap;
+pub use pending::{Pending, PendingKey, PendingSet};
 
 #[cfg(CONFIG_BCACHEFS_TESTS)]
 pub use faults::Seen;
