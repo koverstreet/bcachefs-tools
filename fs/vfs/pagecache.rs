@@ -209,19 +209,19 @@ impl InodeInfo {
 
             if f.pos()     >= self.ei_reserved.ei_reserved_start.get() &&
                f.end_pos() <= self.ei_reserved.ei_reserved_end.get() &&
-               !f.lock_state().state_uptodate {
+               !f.state_uptodate() {
                 let mut r = self.ei_reserved.lock();
                 let (reserved, range) = r.parts();
 
                 if f.pos()     >= range.ei_reserved_start.get() &&
                    f.end_pos() <= range.ei_reserved_end.get() {
-                    f.lock_state().set_sectors(0..f.nr_sectors(), reserved.ei_reserved_replicas.into(),
-                                          reserved.ei_reserved_state);
+                    f.set_sectors(0..f.nr_sectors(), reserved.ei_reserved_replicas.into(),
+                                  reserved.ei_reserved_state);
                     range.ei_reserved_start.set(f.end_pos());
                 }
             }
 
-            need_set |= !f.lock_state().state_uptodate;
+            need_set |= !f.state_uptodate();
         }
 
         if !need_set {
@@ -253,9 +253,8 @@ impl InodeInfo {
             while let Some(&folio) = unset.peek() {
                 let sectors = folio.sector_range(k.k.start_offset(), k.k.p.offset);
 
-                let mut s = folio.lock_state();
-                if !s.state_uptodate {
-                    s.set_sectors(sectors, nr_ptrs, state);
+                if !folio.state_uptodate() {
+                    folio.set_sectors(sectors, nr_ptrs, state);
                 }
 
                 if k.k.p.offset < folio.end_sector() {
@@ -307,7 +306,7 @@ pub fn folios_state_set<'f>(fs: &Fs, folios: impl Iterator<Item = &'f Folio>, se
         let (start, end) = (sectors.start.max(folio.sector()), sectors.end.min(folio.end_sector()));
         if start < end {
             let base = folio.sector();
-            folio.lock_state().set_sectors((start - base) as usize..(end - base) as usize, nr_ptrs, state);
+            folio.set_sectors((start - base) as usize..(end - base) as usize, nr_ptrs, state);
         }
     }
 }
@@ -328,13 +327,7 @@ impl Mapping {
 
         self.for_each_folio(start >> PAGE_SECTORS_SHIFT, (end - 1) >> PAGE_SECTORS_SHIFT, |f| {
             let folio = f.lock();
-            let sectors = folio.sector_range(start, end);
-
-            if let Some(mut s) = folio.lock_state_if_any() {
-                for x in &mut s.sectors()[sectors] {
-                    x.bits.set_nr_replicas(0);
-                }
-            }
+            folio.clear_replicas(folio.sector_range(start, end));
         });
     }
 
@@ -352,13 +345,7 @@ impl Mapping {
         let ret = self.walk_folios(*start >> PAGE_SECTORS_SHIFT, (end - 1) >> PAGE_SECTORS_SHIFT, |f| {
             let folio = lock_or_eagain(&f, nonblock)?;
 
-            if let Some(mut s) = folio.lock_state_if_any() {
-                for x in &mut s.sectors()[folio.sector_range(*start, end)] {
-                    i_sectors_delta -= i64::from(x.state == SectorState::dirty);
-                    x.state = x.state.reserve();
-                }
-            }
-
+            i_sectors_delta += folio.mark_reserved(folio.sector_range(*start, end));
             *start = min(end, folio.end_sector());
             Ok(ControlFlow::<()>::Continue(()))
         });
@@ -452,18 +439,6 @@ pub(crate) static INODE_AOPS: CStatic<c::address_space_operations, InodeInfo> = 
 /* fseek: */
 
 #[cstruct_macros::incoherent]
-impl Folio {
-    fn data_offset(&self, pos: u64, min_replicas: u32) -> Option<u64> {
-        let mut s = self.lock_state_if_any()?;
-        let start = self.sector_index(pos);
-
-        s.sectors()[start..].iter()
-            .position(|x| x.has_data() && x.replicas() >= min_replicas)
-            .map(|i| ((start + i) << 9) as u64)
-    }
-}
-
-#[cstruct_macros::incoherent]
 impl Mapping {
     /// The first data in [@start, @end), or @end: dirty sectors of at least
     /// @min_replicas replicas, reserved ones counted. EAGAIN if @nonblock and
@@ -472,8 +447,8 @@ impl Mapping {
         let found = self.walk_folios(start >> PAGE_SHIFT, end >> PAGE_SHIFT, |f| {
             let folio = lock_or_eagain(&f, nonblock)?;
 
-            Ok::<_, BchError>(match folio.data_offset(max(folio.pos(), start), min_replicas) {
-                Some(offset) => ControlFlow::Break(min(max(folio.pos() + offset, start), end)),
+            Ok::<_, BchError>(match folio.first_data(folio.sector_index(max(folio.pos(), start)), min_replicas) {
+                Some(i) => ControlFlow::Break(min(max(folio.pos() + (i << 9) as u64, start), end)),
                 None         => ControlFlow::Continue(()),
             })
         })?;
@@ -494,12 +469,9 @@ impl Mapping {
             Err(e) => return Err(e.into()),
         };
 
-        let Some(mut s) = folio.lock_state_if_any() else { return Ok(true) };
-        let start = folio.sector_index(*offset);
-
-        match s.sectors()[start..].iter().position(|x| !x.has_data() || x.replicas() < min_replicas) {
+        match folio.first_hole(folio.sector_index(*offset), min_replicas) {
             Some(i) => {
-                *offset = max(*offset, folio.pos() + ((start + i) << 9) as u64);
+                *offset = max(*offset, folio.pos() + (i << 9) as u64);
                 Ok(true)
             }
             None => {

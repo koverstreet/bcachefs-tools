@@ -51,6 +51,10 @@ impl<H, T, L: LenUint> DstArray<H, T, L> {
     pub fn head_mut(&mut self) -> &mut H {
         &mut self.head
     }
+
+    pub fn parts_mut(&mut self) -> (&mut H, &mut [T]) {
+        (&mut self.head, &mut self.elems)
+    }
 }
 
 // SAFETY: its count says how long the array is, and is written only as it's

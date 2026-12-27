@@ -1,29 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0
 
-//! A page cache folio's bcachefs state - FolioSectors, vfs/pagecache.c's: each
-//! sector's allocation state and replicas, the disk reservation it holds for
-//! writeback, and what a read and writeback of the folio share. Callers see it
-//! through lock_state() and FolioStateGuard; how it's stored is this file's.
+//! A page cache folio's bcachefs state: each sector's allocation state and
+//! replicas, the disk reservation it holds for writeback, and what a read and
+//! writeback of the folio share. Callers see only Folio's operations - queries,
+//! and transitions over a range of sectors; how it's stored is private to this
+//! file.
 //!
-//! A folio's state is created on it before it's read into, and
-//! partially_uptodate is the read's to keep; the rest is under the state's
-//! lock, lock_state()'s.
+//! It lives in a FolioSectors, and a transition runs under its lock. A
+//! transition only computes; its side effects - reservation moved, i_sectors
+//! changed - are applied from what it returns, afterwards.
+//!
+//! Operations walk sectors as runs: a range of identical sectors. A per-sector
+//! count or charge is multiplied by the run's length.
+//!
+//! A sector in state dirty (dirty, with nothing on disk or reserved) is counted
+//! in the inode's i_sectors; transitions return the change.
+//!
+//! The sectors' reservation is charged at replicas_reserved_at, and a
+//! DiskReserved moving reservation to or from them must be in the same slot.
+//! The inode's replica count can change while folios are dirty, so whichever is
+//! lower is raised first.
+//!
+//! A folio's state is created before it's read into, and partially_uptodate is
+//! the read path's to maintain.
 
 #![allow(non_camel_case_types)]
 
-use core::ops::{Deref, DerefMut, Range};
+use core::cmp::{max, min};
+use core::ops::{Bound::{Excluded, Included, Unbounded}, Range, RangeBounds};
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 use pin_init::init;
 
 use cstruct_macros::{bitfield, stable_enum, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
 use nestify::nest;
 
+use crate::alloc::capacity::DiskReserved;
 use crate::btree::bkey::BkeySC;
 use self::FolioSectorState as SectorState;
 use crate::data::extents::{Allocation, BkeyVExtents};
 use crate::fs::Fs;
 use crate::new_lock;
-use crate::locking::{Exclusive, Held, Locked, SpinLockIrq};
+use crate::locking::{Locked, SpinLockIrq};
 use crate::data_structures::dst_array::DstArray;
 use crate::util::alloc::AllocError;
 use crate::util::thin::ThinBox;
@@ -106,14 +123,14 @@ pub const WRITEPAGE_BUF_BYTES: usize =
 #[derive(MaybeZeroable, TypeInfo)]
 pub struct FolioState {
     /* are the sectors up to date with the btree? says nothing about the data */
-    pub state_uptodate: bool,
+    state_uptodate: bool,
     /* the count the sectors' replicas_reserved is charged at, and released at */
-    pub replicas_reserved_at: u8,
+    replicas_reserved_at: u8,
     /*
      * A foreground reservation fell back: writeback shouldn't insist on the
      * inode's count - see Folio::reserve_writeback().
      */
-    pub reserved_degraded: bool,
+    reserved_degraded: bool,
 }
 
 /// A folio's bcachefs state: what's published, its holds and its read's,
@@ -141,18 +158,58 @@ pub struct FolioShared {
 // holds and atomics: itself to anyone and to its lock's holder
 crate::publish_itself!(FolioShared);
 
+struct Sectors<'a>(&'a mut [FolioSector]);
+
+impl Sectors<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn span(&self, sectors: impl RangeBounds<usize>) -> Range<usize> {
+        let start = match sectors.start_bound() { Included(&i) => i, Excluded(&i) => i + 1, Unbounded => 0 };
+        let end   = match sectors.end_bound()   { Included(&i) => i + 1, Excluded(&i) => i, Unbounded => self.len() };
+        start..max(start, end)
+    }
+
+    fn runs(&self, sectors: impl RangeBounds<usize>) -> impl Iterator<Item = (Range<usize>, FolioSector)> + '_ {
+        let span = self.span(sectors);
+        self.0[span.clone()].iter().zip(span).map(|(&x, i)| (i..i + 1, x))
+    }
+
+    fn runs_mut(&mut self, sectors: impl RangeBounds<usize>) -> impl Iterator<Item = (Range<usize>, &mut FolioSector)> + '_ {
+        let span = self.span(sectors);
+        self.0[span.clone()].iter_mut().zip(span).map(|(x, i)| (i..i + 1, x))
+    }
+}
+
+/* what it held, and at: the caller moves it */
+fn raise_reserved_at(head: &mut FolioState, s: &Sectors<'_>, nr_replicas: u32) -> (u64, u32) {
+    let at = u32::from(head.replicas_reserved_at);
+    if nr_replicas <= at {
+        return (0, at);
+    }
+    head.replicas_reserved_at = nr_replicas as u8;
+    (s.runs(..).map(|(run, x)| run.len() as u64 * u64::from(x.bits.replicas_reserved())).sum(), at)
+}
+
 impl FolioSector {
     /// Whether it has data: dirty, or written.
     pub(crate) fn has_data(&self) -> bool {
         self.state >= SectorState::dirty
     }
 
-    pub(super) fn replicas(&self) -> u32 {
+    fn replicas(&self) -> u32 {
         u32::from(self.bits.nr_replicas()) + u32::from(self.bits.replicas_reserved())
     }
 
-    pub(super) fn replicas_to_reserve(&self, nr_replicas: u32) -> u32 {
+    fn replicas_to_reserve(&self, nr_replicas: u32) -> u32 {
         nr_replicas.saturating_sub(self.replicas())
+    }
+
+    fn set_state(&mut self, state: SectorState) -> i64 {
+        let i_sectors = i64::from(state == SectorState::dirty) - i64::from(self.state == SectorState::dirty);
+        self.state = state;
+        i_sectors
     }
 }
 
@@ -204,20 +261,190 @@ impl Folio {
         self.private().expect("a folio's FolioSectors").partially_uptodate.store(sectors, Relaxed)
     }
 
-    /// Its bcachefs state, locked, if it has any.
-    pub fn lock_state_if_any(&self) -> Option<FolioStateGuard<'_>> {
-        Some(FolioStateGuard(self.private()?.lock()))
+    fn with_state<R>(&self, f: impl FnMut(&mut FolioState, &mut Sectors<'_>) -> R) -> R {
+        self.with_state_if_any(f).expect("a folio's FolioSectors")
     }
 
-    /// Its bcachefs state, locked: its caller made it first. Panics if it
-    /// has none.
-    pub fn lock_state(&self) -> FolioStateGuard<'_> {
-        self.lock_state_if_any().expect("a folio's FolioSectors")
+    fn with_state_if_any<R>(&self, mut f: impl FnMut(&mut FolioState, &mut Sectors<'_>) -> R) -> Option<R> {
+        let mut s = self.private()?.lock();
+        let (head, each) = s.parts_mut();
+        Some(f(head, &mut Sectors(each)))
     }
 
     /// An extent's read of part of it failed: its read ends not uptodate.
     pub fn read_failed(&self) {
         self.private().expect("a folio read with no FolioSectors").read_failed.store(true, Relaxed);
+    }
+
+    pub fn state_uptodate(&self) -> bool {
+        self.with_state(|head, _| head.state_uptodate)
+    }
+
+    pub fn mark_state_uptodate(&self) {
+        self.with_state(|head, _| head.state_uptodate = true)
+    }
+
+    pub fn reserved_degraded(&self) -> bool {
+        self.with_state(|head, _| head.reserved_degraded)
+    }
+
+    pub fn set_sectors(&self, sectors: Range<usize>, nr_ptrs: u32, state: SectorState) {
+        self.with_state(|head, s| {
+            assert!(sectors.start < s.len());
+            if sectors.end == s.len() {
+                head.state_uptodate = true;
+            }
+
+            for (_, x) in s.runs_mut(sectors.clone()) {
+                x.bits.set_nr_replicas(nr_ptrs as u8);
+                x.state = state;
+            }
+        })
+    }
+
+    pub fn sector_has_data(&self, i: usize) -> bool {
+        self.with_state(|_, s| s.runs(i..=i).any(|(_, x)| x.has_data()))
+    }
+
+    pub fn sectors_short(&self, sectors: impl RangeBounds<usize> + Clone, nr_replicas: u32) -> bool {
+        self.with_state(|_, s| s.runs(sectors.clone()).any(|(_, x)| x.replicas_to_reserve(nr_replicas) != 0))
+    }
+
+    pub fn sectors_unallocated(&self, sectors: Range<usize>) -> u64 {
+        self.with_state(|_, s| {
+            s.runs(sectors.clone())
+                .filter(|(_, x)| x.state == SectorState::unallocated)
+                .map(|(run, _)| run.len() as u64).sum()
+        })
+    }
+
+    pub fn first_data(&self, from: usize, min_replicas: u32) -> Option<usize> {
+        self.with_state_if_any(|_, s| {
+            s.runs(from..)
+                .find(|(_, x)| x.has_data() && x.replicas() >= min_replicas)
+                .map(|(run, _)| run.start)
+        }).flatten()
+    }
+
+    /// A folio with no state is a hole: @from.
+    pub fn first_hole(&self, from: usize, min_replicas: u32) -> Option<usize> {
+        self.with_state_if_any(|_, s| {
+            s.runs(from..)
+                .find(|(_, x)| !x.has_data() || x.replicas() < min_replicas)
+                .map(|(run, _)| run.start)
+        }).unwrap_or(Some(from))
+    }
+
+    /// Each sector reserved up to @res's count, out of @res.
+    pub fn dirty_sectors(&self, fs: &Fs, sectors: Range<usize>, res: &DiskReserved, degraded: bool) -> i64 {
+        let (nr_replicas, budget) = (res.nr_replicas.get(), res.sectors.get());
+
+        let ((moved, from), at, spent, i_sectors) = self.with_state(|head, s| {
+            assert!(head.state_uptodate);
+            let moved = raise_reserved_at(head, s, nr_replicas);
+            head.reserved_degraded |= degraded;
+
+            let (mut spent, mut i_sectors) = (0, 0);
+            for (run, x) in s.runs_mut(sectors.clone()) {
+                let n = run.len() as u64;
+                /*
+                 * This can happen if we race with the error path in
+                 * bch2_writepage_io_done() - an even share of what's left,
+                 * and reserve_writeback() tops up what's short:
+                 */
+                let replicas = min(u64::from(x.replicas_to_reserve(nr_replicas)), (budget - spent) / n);
+
+                x.bits.set_replicas_reserved(x.bits.replicas_reserved() + replicas as u8);
+                spent += n * replicas;
+                i_sectors += n as i64 * x.set_state(x.state.dirty());
+            }
+            (moved, u32::from(head.replicas_reserved_at), spent, i_sectors)
+        });
+
+        fs.reserved_move_slot(moved, from, at);
+        res.set_nr_replicas(fs, at);
+        res.sectors.set(budget - spent);
+        i_sectors
+    }
+
+    /// Only what each lacks: reserved copies stay until the sector is written,
+    /// so topping up clean sectors would pile them up.
+    pub fn top_up_sectors(&self, fs: &Fs, granted: u32, res: &DiskReserved) {
+        let ((moved, from), at, spent) = self.with_state(|head, s| {
+            let moved = raise_reserved_at(head, s, granted);
+            let spent: u64 = s.runs_mut(..).map(|(run, x)| {
+                let r = x.replicas_to_reserve(granted);
+                x.bits.set_replicas_reserved(x.bits.replicas_reserved() + r as u8);
+                run.len() as u64 * u64::from(r)
+            }).sum();
+            (moved, u32::from(head.replicas_reserved_at), spent)
+        });
+
+        fs.reserved_move_slot(moved, from, at);
+        res.set_nr_replicas(fs, at);
+        res.sectors.set(res.sectors.get() - spent);
+    }
+
+    pub fn undirty_sectors(&self, sectors: Range<usize>, res: &DiskReserved) -> i64 {
+        let Some((at, released, i_sectors)) = self.with_state_if_any(|head, s| {
+            let (mut released, mut i_sectors) = (0, 0);
+            for (run, x) in s.runs_mut(sectors.clone()) {
+                let n = run.len() as u64;
+                released += n * u64::from(x.bits.replicas_reserved());
+                x.bits.set_replicas_reserved(0);
+                i_sectors += n as i64 * x.set_state(x.state.undirty());
+            }
+            (u32::from(head.replicas_reserved_at), released, i_sectors)
+        }) else { return 0 };
+
+        /* release at the count the folio's sectors were charged at */
+        res.nr_replicas.set(at);
+        res.sectors.set(res.sectors.get() + released);
+        i_sectors
+    }
+
+    pub fn mark_reserved(&self, sectors: Range<usize>) -> i64 {
+        self.with_state_if_any(|_, s| {
+            s.runs_mut(sectors.clone()).map(|(run, x)| run.len() as i64 * x.set_state(x.state.reserve())).sum()
+        }).unwrap_or(0)
+    }
+
+    pub fn clear_replicas(&self, sectors: impl RangeBounds<usize> + Clone) {
+        self.with_state_if_any(|_, s| {
+            for (_, x) in s.runs_mut(sectors.clone()) {
+                x.bits.set_nr_replicas(0);
+            }
+        });
+    }
+
+    pub fn unallocate_sectors(&self, sectors: Range<usize>) -> i64 {
+        self.with_state_if_any(|_, s| {
+            s.runs_mut(sectors.clone()).map(|(run, x)| {
+                x.bits.set_nr_replicas(0);
+                run.len() as i64 * x.set_state(SectorState::unallocated)
+            }).sum()
+        }).unwrap_or(0)
+    }
+
+    /// Copies the sectors to @snapshot, then marks those with data allocated,
+    /// at the fewest replicas any of them has - or none, if @compressed.
+    /// Returns those replicas, and the count the reservation was charged at.
+    pub fn mark_written(&self, compressed: bool, snapshot: &mut [FolioSector]) -> (u32, u32) {
+        self.with_state(|head, s| {
+            for (run, x) in s.runs(..) {
+                snapshot[run].fill(x);
+            }
+            let nr_replicas = snapshot.iter().filter(|x| x.has_data()).map(|x| x.replicas()).min().unwrap_or(u32::MAX);
+
+            for (_, x) in s.runs_mut(..).filter(|(_, x)| x.has_data()) {
+                x.bits.set_nr_replicas(if compressed { 0 } else { nr_replicas as u8 });
+                x.bits.set_replicas_reserved(0);
+                x.state = SectorState::allocated;
+            }
+
+            head.reserved_degraded = false;
+            (nr_replicas, u32::from(head.replicas_reserved_at))
+        })
     }
 }
 
@@ -226,67 +453,5 @@ impl ReadPart {
     /// The window handed out all of it, from read_from on.
     pub fn covered(&self) {
         self.private().expect("a folio read with no FolioSectors").read_covered.store(true, Relaxed);
-    }
-}
-
-/// A folio's bcachefs state, its lock held.
-pub struct FolioStateGuard<'a>(Held<'a, FolioSectors, Exclusive>);
-
-impl Deref for FolioStateGuard<'_> {
-    type Target = FolioState;
-
-    fn deref(&self) -> &FolioState {
-        self.0.head()
-    }
-}
-
-impl DerefMut for FolioStateGuard<'_> {
-    fn deref_mut(&mut self) -> &mut FolioState {
-        self.0.head_mut()
-    }
-}
-
-impl FolioStateGuard<'_> {
-    /// Its sectors, a sector of the folio each.
-    pub fn sectors(&mut self) -> &mut [FolioSector] {
-        &mut self.0.elems
-    }
-
-    pub(super) fn set_sectors(&mut self, sectors: Range<usize>, nr_ptrs: u32, state: SectorState) {
-        assert!(sectors.start < self.sectors().len());
-        let uptodate = sectors.end == self.sectors().len();
-
-        for x in &mut self.sectors()[sectors] {
-            x.bits.set_nr_replicas(nr_ptrs as u8);
-            x.state = state;
-        }
-
-        if uptodate {
-            self.state_uptodate = true;
-        }
-    }
-
-    /*
-     * Raise the count the folio's reservation is held at, carrying what it holds
-     * across. The inode's count can change under dirty folios, so whatever charges
-     * next has to land in the slot the rest is already in.
-     */
-    pub(super) fn raise_reserved_at(&mut self, fs: &Fs, nr_replicas: u32) {
-        let at = u32::from(self.replicas_reserved_at);
-        if nr_replicas <= at {
-            return;
-        }
-
-        let reserved = self.sectors().iter().map(|s| u64::from(s.bits.replicas_reserved())).sum();
-        fs.reserved_move_slot(reserved, at, nr_replicas);
-        self.replicas_reserved_at = nr_replicas as u8;
-    }
-
-    pub(super) fn sectors_short(&mut self, sectors: Range<usize>, nr_replicas: u32) -> bool {
-        self.sectors()[sectors].iter().any(|s| s.replicas_to_reserve(nr_replicas) != 0)
-    }
-
-    pub(super) fn sectors_unallocated(&mut self, sectors: Range<usize>) -> u64 {
-        self.sectors()[sectors].iter().filter(|s| s.state == SectorState::unallocated).count() as u64
     }
 }

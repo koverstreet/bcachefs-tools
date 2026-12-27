@@ -131,10 +131,7 @@ impl Io {
 /// Every sector of each of the io's folios left with no replicas.
 fn folios_clear_replicas(io: &Io) {
     for v in io.pages.iter() {
-        let mut s = v.folio().lock_state();
-        for x in s.sectors() {
-            x.bits.set_nr_replicas(0);
-        }
+        v.folio().clear_replicas(..);
     }
 }
 
@@ -357,22 +354,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
 
     /* Before unlocking the page, get copy of reservations: */
     let tmp = tmp.room(f_sectors);
-    let (nr_replicas_this_write, res_nr_replicas) = {
-        let mut st = folio.lock_state();
-
-        tmp.copy_from_slice(st.sectors());
-        let nr_replicas_this_write = tmp.iter().filter(|x| x.has_data()).map(|x| x.replicas()).min().unwrap_or(u32::MAX);
-
-        let compressed = w.opts.compression.compresses();
-        for x in st.sectors().iter_mut().filter(|x| x.has_data()) {
-            x.bits.set_nr_replicas(if compressed { 0 } else { nr_replicas_this_write as u8 });
-            x.bits.set_replicas_reserved(0);
-            x.state = SectorState::allocated;
-        }
-
-        st.reserved_degraded = false;
-        (nr_replicas_this_write, u32::from(st.replicas_reserved_at))
-    };
+    let (nr_replicas_this_write, res_nr_replicas) = folio.mark_written(w.opts.compression.compresses(), tmp);
 
     let folio = folio.start_writeback();
 

@@ -9,7 +9,6 @@
 use core::cmp::min;
 
 use crate::alloc::capacity::{DiskReservation, ReservationFlags};
-use crate::vfs::folio_state::FolioSectorState as SectorState;
 use crate::errcode::{Errcode, BchError};
 use crate::fs::Fs;
 
@@ -37,39 +36,18 @@ impl Folio {
         let nr_replicas = inode.data_replicas();
         let sectors = self.nr_sectors();
 
-        let degraded = {
-            let mut s = self.lock_state();
-            debug_assert!(s.state_uptodate);
-
-            if !s.sectors_short(0..sectors, nr_replicas) {
-                return Ok(());
-            }
-            s.reserved_degraded
-        };
+        debug_assert!(self.state_uptodate());
+        if !self.sectors_short(.., nr_replicas) {
+            return Ok(());
+        }
 
         let nofail = ReservationFlags::nofail;
         let disk_res = DiskReservation::new(fs);
-        disk_res.add(sectors as u64, nr_replicas, if degraded { ReservationFlags::empty() } else { nofail })
+        disk_res.add(sectors as u64, nr_replicas, if self.reserved_degraded() { ReservationFlags::empty() } else { nofail })
             .or_else(|_| disk_res.add(sectors as u64, nr_replicas, nofail))?;
 
-        /* what we can place, before it's raised to the folio's slot below: */
-        let granted = disk_res.nr_replicas.get();
-
-        /*
-         * Only what each sector lacks: reserved copies stay until the sector
-         * is written, so topping up clean sectors would pile them up.
-         */
-        let mut s = self.lock_state();
-        s.raise_reserved_at(fs, granted);
-        disk_res.set_nr_replicas(fs, s.replicas_reserved_at.into());
-
-        for x in s.sectors() {
-            let r = x.replicas_to_reserve(granted);
-
-            x.bits.set_replicas_reserved(x.bits.replicas_reserved() + r as u8);
-            disk_res.sectors.set(disk_res.sectors.get() - u64::from(r));
-        }
-
+        /* what we can place, before it's raised to the folio's slot: */
+        self.top_up_sectors(fs, disk_res.nr_replicas.get(), &disk_res);
         Ok(())
     }
 }
@@ -114,13 +92,8 @@ impl<'i> FolioReservation<'i> {
 
         let disk_res = DiskReservation::new(fs);
 
-        let short = {
-            let mut s = folio.lock_state();
-            assert!(s.state_uptodate);
-            s.sectors_short(sectors.clone(), nr_replicas)
-        };
-
-        if short {
+        assert!(folio.state_uptodate());
+        if folio.sectors_short(sectors.clone(), nr_replicas) {
             disk_res.add(sectors.len() as u64, nr_replicas, match mode {
                 Reserve::Whole   => ReservationFlags::empty(),
                 Reserve::Partial => ReservationFlags::partial,
@@ -150,7 +123,7 @@ impl<'i> FolioReservation<'i> {
             }
         }
 
-        let quota_sectors = folio.lock_state().sectors_unallocated(sectors);
+        let quota_sectors = folio.sectors_unallocated(sectors);
         if quota_sectors != 0 {
             /* FIXME: for Nofail, we'll need to make sure this won't fail with -ENOMEM */
             self.quota.add(quota_sectors, mode != Reserve::Nofail)?;
@@ -179,7 +152,6 @@ impl<'i> FolioReservation<'i> {
         let FolioSpan { folio, offset, len } = span;
         let inode = self.quota.inode();
         let fs = inode.fs();
-        let mut dirty_sectors = 0;
 
         /*
          * We'll get called by the mm code when propagating the dirty bit from
@@ -201,36 +173,7 @@ impl<'i> FolioReservation<'i> {
         let sectors = blocks_out(fs, offset, len);
         debug_assert!(sectors.end <= u32::MAX as usize);
 
-        let nr_replicas = self.disk.nr_replicas.get();
-
-        {
-            let mut s = folio.lock_state();
-            assert!(s.state_uptodate);
-
-            /* both have to name the same slot: raise whichever is lower */
-            s.raise_reserved_at(fs, nr_replicas);
-            self.disk.set_nr_replicas(fs, s.replicas_reserved_at.into());
-
-            if self.degraded {
-                s.reserved_degraded = true;
-            }
-
-            for x in &mut s.sectors()[sectors] {
-                /*
-                 * This can happen if we race with the error path in
-                 * bch2_writepage_io_done():
-                 */
-                let replicas = min(u64::from(x.replicas_to_reserve(nr_replicas)), self.disk.sectors.get());
-
-                x.bits.set_replicas_reserved(x.bits.replicas_reserved() + replicas as u8);
-                self.disk.sectors.set(self.disk.sectors.get() - replicas);
-
-                dirty_sectors += i64::from(x.state == SectorState::unallocated);
-
-                x.state = x.state.dirty();
-            }
-        }
-
+        let dirty_sectors = folio.dirty_sectors(fs, sectors, &self.disk, self.degraded);
         inode.i_sectors_acct(Some(&mut *self.quota), dirty_sectors);
 
         if !folio.dirty() { inode.mapping().dirty_folio(folio) } else { false }
@@ -242,23 +185,7 @@ impl InodeInfo {
         let FolioSpan { folio, offset, len } = span;
         let fs = self.fs();
         let disk_res = DiskReservation::new(fs);
-        let mut dirty_sectors = 0;
-
-        {
-            let Some(mut s) = folio.lock_state_if_any() else { return };
-
-            /* release at the count the folio's sectors were charged at */
-            disk_res.nr_replicas.set(s.replicas_reserved_at.into());
-
-            for x in s.sectors().get_mut(blocks_in(fs, offset, len)).into_iter().flatten() {
-                disk_res.sectors.set(disk_res.sectors.get() + u64::from(x.bits.replicas_reserved()));
-                x.bits.set_replicas_reserved(0);
-
-                dirty_sectors -= i64::from(x.state == SectorState::dirty);
-                x.state = x.state.undirty();
-            }
-        }
-
+        let dirty_sectors = folio.undirty_sectors(blocks_in(fs, offset, len), &disk_res);
         self.i_sectors_acct(None, dirty_sectors);
     }
 
@@ -295,13 +222,10 @@ impl InodeInfo {
     /// ei_reserved cache, past writes it hasn't seen - so what in it is dirty,
     /// or on disk, isn't known. Whether it had none.
     pub(crate) fn dirty_stateless(&self, folio: &Folio) -> bool {
-        {
-            let mut s = folio.lock_state();
-            if s.state_uptodate {
-                return false;
-            }
-            s.state_uptodate = true;
+        if folio.state_uptodate() {
+            return false;
         }
+        folio.mark_state_uptodate();
         self.dirty_to_eof(folio);
         true
     }

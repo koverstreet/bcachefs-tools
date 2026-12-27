@@ -148,8 +148,6 @@ impl InodeInfo {
     /// Whether writeback writes the folio back, and with it i_size: if not,
     /// the caller updates i_size.
     fn truncate_folio(&self, index: u64, start: u64, end: u64) -> Result<bool, BchError> {
-        use crate::vfs::folio_state::FolioSectorState as SectorState;
-
         let fs = self.fs();
         let mapping = self.mapping();
         let inum = self.inum();
@@ -197,15 +195,7 @@ impl InodeInfo {
 
         let block_bytes = fs.block_bytes() as usize;
         let blocks = start_offset.next_multiple_of(block_bytes) >> 9..(end_offset / block_bytes * block_bytes) >> 9;
-        let mut i_sectors_delta = 0;
-        for s in folio.lock_state().sectors().get_mut(blocks).into_iter().flatten() {
-            s.bits.set_nr_replicas(0);
-
-            i_sectors_delta -= i64::from(s.state == SectorState::dirty);
-            s.state = SectorState::unallocated;
-        }
-
-        self.i_sectors_acct(None, i_sectors_delta);
+        self.i_sectors_acct(None, folio.unallocate_sectors(blocks));
 
         /*
          * Caller needs to know whether this folio will be written out by
@@ -226,8 +216,7 @@ impl InodeInfo {
         if i_size > folio.pos() {
             end_pos = end_pos.min(i_size);
         }
-        let ret = folio.lock_state()
-            .sectors()[((end_pos - 1 - folio.pos()) >> 9) as usize].has_data();
+        let ret = folio.sector_has_data(((end_pos - 1 - folio.pos()) >> 9) as usize);
 
         folio.zero_segment(start_offset, end_offset);
 
