@@ -5,6 +5,7 @@
 
 use crate::c;
 use core::ptr::NonNull;
+use super::time::{Duration, Local};
 
 pub type Thread = c::task_struct;
 
@@ -113,6 +114,11 @@ pub unsafe fn task_pid(task: *mut Thread) -> i32 {
 
 pub fn current_pid() -> i32 {
     unsafe { task_pid(current()) }
+}
+
+/// As of the scheduler's last update of it: a tick, or a switch.
+pub fn current_cputime() -> Option<Duration<Local>> {
+    Some(Duration::from_nanos(unsafe { core::ptr::read_volatile(&raw const (*current()).se.sum_exec_runtime) }))
 }
 
 /// The CPU this task's to be woken on next, for the scheduler.

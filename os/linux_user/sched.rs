@@ -5,6 +5,7 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
+use crate::os::time::{Duration, Local};
 
 pub use bcachefs_sched::user::*;
 
@@ -18,6 +19,11 @@ pub fn memalloc_flags_save(_flags: u32) -> u32 {
 }
 
 pub fn memalloc_flags_restore(_flags: u32, _was: u32) {}
+
+/// Not kept: an executor's OS thread runs every kthread on it.
+pub fn current_cputime() -> Option<Duration<Local>> {
+    None
+}
 
 pub struct PreemptOff(PhantomData<*const ()>);
 

@@ -91,6 +91,7 @@ use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
 use crate::os::kthread::{self, Daemon};
+use crate::os::sched;
 use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::sb::members_format::MEMBERS_MAX;
@@ -163,11 +164,16 @@ enum DiscardCount {
     committed,
 }
 
-/// What became of the lru entries the invalidate task looked at, each
-/// counted once, and of the backpointers of the buckets it invalidated.
+/// The invalidate task's wakeups, its passes over a device's lru and their
+/// CPU time - none in userspace, current_cputime() - what became of the lru
+/// entries it looked at, each counted once, and of the backpointers of the
+/// buckets it invalidated.
 #[derive(Clone, Copy, ToText, ArrayEnum)]
 #[allow(non_camel_case_types)]
 pub enum InvalidateCount {
+    wakeups,
+    passes,
+    cpu_ns,
     no_bucket,
     open,
     lru_race,
@@ -1024,6 +1030,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
 
 fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
     let fs = ca.fs();
+    let cpu = sched::current_cputime();
     let trans = crate::btree_trans!(fs);
     let ret = (|| -> Result<(), BchError> {
         let mut last_flushed = WbMaybeFlush::new();
@@ -1053,6 +1060,12 @@ fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
         Ok(())
     })();
     let _ = fs.log().err_msg(ret, message!("invalidating buckets on {}", ca));
+
+    let cpu = cpu.zip(sched::current_cputime()).map_or(0, |(a, b)| b.saturating_sub(a).as_nanos());
+    fs.discards.invalidates.write(|n| {
+        n[InvalidateCount::passes] += 1;
+        n[InvalidateCount::cpu_ns] += cpu;
+    });
 }
 
 async fn invalidate_task(fs: &Fs) {
@@ -1067,8 +1080,13 @@ async fn invalidate_task(fs: &Fs) {
                 invalidate_dev(&ca, &mut cursors[usize::from(ca.dev_idx)], d);
             }
         }
-        d.sleep_until_async(|| d.kicked_since(seen) && fs.rw_members().any(|ca| short(&ca)),
-                            Resume::freeze_in_place(fs.write_ref_wq())).await;
+        let mut slept = false;
+        d.sleep_until_async(|| {
+            if core::mem::replace(&mut slept, true) {
+                fs.count_invalidate(InvalidateCount::wakeups);
+            }
+            d.kicked_since(seen) && fs.rw_members().any(|ca| short(&ca))
+        }, Resume::freeze_in_place(fs.write_ref_wq())).await;
     }
 }
 
