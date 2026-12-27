@@ -10,7 +10,7 @@ use super::folio_reservation::FolioReservation;
 use crate::posix::inode_info::InodeInfo;
 use crate::os::kiocb::{Kiocb, Taken};
 use super::file::InodeFile;
-use super::pagecache::ContigFolios;
+use super::pagecache::{unless_stable_writeback, ContigFolios};
 use crate::c;
 use crate::locking::TwoStateGuard;
 use crate::posix::inode_info::PagecacheAdd;
@@ -44,7 +44,12 @@ pub(super) fn write_begin(inode: &'static InodeInfo, mapping: Mapping, pos: u64,
         inode.zero_pagecache_posteof();
     }
 
-    let folio = mapping.get_folio(pos >> PAGE_SHIFT, c::FGP_WRITEBEGIN | fgf_set_order(len), mapping.gfp_mask())?;
+    let folio = loop {
+        let folio = mapping.get_folio(pos >> PAGE_SHIFT, c::FGP_WRITEBEGIN | fgf_set_order(len), mapping.gfp_mask())?;
+        if let Some(folio) = unless_stable_writeback(folio) {
+            break folio;
+        }
+    };
 
     let span = FolioSpan::new(&folio, pos, pos + len as u64);
     let FolioSpan { offset, len, .. } = span;
@@ -116,8 +121,14 @@ fn buffered_write_folios(inode: &InodeInfo, mapping: Mapping, iter: &mut IovIter
     assert!(len != 0);
 
     let mut res = FolioReservation::new(inode);
-    let folios = mapping.get_contig_folios(pos, pos + len as u64, c::FGP_WRITEBEGIN | fgf_set_order(len),
-                                           mapping.gfp_mask())?;
+    let folios = loop {
+        let folios = mapping.get_contig_folios(pos, pos + len as u64, c::FGP_WRITEBEGIN | fgf_set_order(len),
+                                               mapping.gfp_mask())?;
+        inode.write_found_writeback(folios.folios().iter().any(|f| f.writeback()));
+        if let Some(folios) = folios.unless_stable_writeback() {
+            break folios;
+        }
+    };
     let last_folio_pos = folios.last().pos();
 
     // by value: unlocked when it returns, as the truncate below waits on them

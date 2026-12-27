@@ -28,6 +28,7 @@ use crate::debug::trace::events;
 use crate::os::file::File;
 use crate::os::folio::FsMapping;
 use super::file::InodeFile;
+use super::pagecache::unless_stable_writeback;
 use crate::util::gather::Gather;
 use crate::os::kernel::{current_id, MAX_FILE_SIZE, PAGE_BYTES, PAGE_SECTORS, PAGE_SECTORS_SHIFT};
 use crate::os::time::{timespec, Instant, Monotonic};
@@ -140,8 +141,11 @@ impl InodeInfo {
             return;
         }
 
-        if let Some(f) = self.mapping().lock_folio(i_size >> PAGE_SHIFT) {
-            f.zero_segment((i_size - f.pos()) as usize, f.size());
+        while let Some(f) = self.mapping().lock_folio(i_size >> PAGE_SHIFT) {
+            if let Some(f) = unless_stable_writeback(f) {
+                f.zero_segment((i_size - f.pos()) as usize, f.size());
+                break;
+            }
         }
     }
 
@@ -168,6 +172,9 @@ impl InodeInfo {
                 mapping.get_folio(index, c::FGP_LOCK | c::FGP_CREAT, c::GFP_KERNEL)
                     .map_err(|_| BchError::from(Errcode::ENOMEM_truncate_get_folio))?
             }
+        };
+        let Some(folio) = unless_stable_writeback(folio) else {
+            return self.truncate_folio(index, start, end);
         };
 
         assert!(start < folio.end_pos() && end > folio.pos(),

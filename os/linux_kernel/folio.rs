@@ -164,10 +164,9 @@ impl<A> Folio<A> {
         NonNull::new(unsafe { c::rust_folio_mapping(self.as_ptr()) }).map(Mapping::new)
     }
 
-    /// Waited for, if its data is being written and mustn't change meanwhile:
-    /// folio_wait_stable().
-    pub fn wait_stable(&self) {
-        unsafe { c::folio_wait_stable(self.as_ptr()) }
+    /// Whether it may be pinned for DMA: folio_maybe_dma_pinned().
+    pub fn maybe_dma_pinned(&self) -> bool {
+        unsafe { c::folio_maybe_dma_pinned(self.as_ptr()) }
     }
 
     pub fn mark_uptodate(&self) {
@@ -341,6 +340,11 @@ impl<A> FolioRef<'_, A> {
 
     pub fn try_lock(&self) -> Option<FolioGuard<'_, A>> {
         unsafe { c::folio_trylock(self.0.as_ptr()) }.then(|| FolioGuard(self.0, PhantomData))
+    }
+
+    /// Its writeback, if any, waited for: folio_wait_writeback().
+    pub fn wait_writeback(&self) {
+        unsafe { c::folio_wait_writeback(self.0.as_ptr()) }
     }
 }
 
@@ -582,6 +586,16 @@ impl<A> LockedFolio<A> {
     /// Its lock and ref given up, to what holds them as C does.
     pub fn into_raw(self) -> *mut c::folio {
         ManuallyDrop::new(self).0.as_ptr()
+    }
+
+    /// Unlocked, then its writeback waited for, then put.
+    pub fn wait_writeback_unlocked(self) {
+        let folio = self.into_raw();
+        unsafe {
+            c::folio_unlock(folio);
+            c::folio_wait_writeback(folio);
+            c::folio_put(folio);
+        }
     }
 }
 

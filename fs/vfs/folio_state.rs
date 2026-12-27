@@ -32,6 +32,10 @@
 //! An inline folio is in at most one io of each kind, so its counts are at most
 //! two.
 //!
+//! writeback_stable: its writeback writes from the folio, not a copy, so its
+//! data mustn't change till writeback ends - set by writepage, meaningless
+//! once the folio's no longer under writeback.
+//!
 //! A folio's state is created before it's read into, and partially_uptodate is
 //! the read path's to maintain.
 
@@ -147,6 +151,7 @@ pub struct FolioState {
     /* the read's window handed out all of the folio from read_from on */
     read_covered: bool,
     read_failed: bool,
+    writeback_stable: bool,
     /*
      * The data: sectors [0, partially_uptodate) are read but the folio
      * isn't uptodate. One offset suffices because reads start at the front
@@ -194,7 +199,8 @@ struct Inline {
     #[bits(3)] writeback: InlineHold,
     read_covered:      bool,
     read_failed:       bool,
-    __pad:             u6,
+    writeback_stable:  bool,
+    __pad:             u5,
 }
 
 const _: () = assert!(Inline::new().with_tag(true).into_bits() == 1, "an inline folio state's tag, bit 0");
@@ -226,6 +232,7 @@ impl Inline {
             writeback:            hold(self.writeback()),
             read_covered:         self.read_covered(),
             read_failed:          self.read_failed(),
+            writeback_stable:     self.writeback_stable(),
             partially_uptodate:   0,
         }, FolioSector { bits: self.bits(), state: self.state() })
     }
@@ -245,6 +252,7 @@ impl Inline {
             .with_writeback(hold(head.writeback))
             .with_read_covered(head.read_covered)
             .with_read_failed(head.read_failed)
+            .with_writeback_stable(head.writeback_stable)
             .with_bits(x.bits)
             .with_state(x.state)
     }
@@ -429,6 +437,10 @@ impl Folio {
         self.with_state(|head, _| head.reserved_degraded)
     }
 
+    pub fn under_stable_writeback(&self) -> bool {
+        self.writeback() && self.with_state_if_any(|head, _| head.writeback_stable).unwrap_or(false)
+    }
+
     pub fn set_sectors(&self, sectors: Range<usize>, nr_ptrs: u32, state: SectorState) {
         self.with_state(|head, s| {
             assert!(sectors.start < s.len());
@@ -570,8 +582,9 @@ impl Folio {
     /// Copies the sectors to @snapshot, then marks those with data allocated,
     /// at the fewest replicas any of them has - or none, if @compressed.
     /// Returns those replicas, and the count the reservation was charged at.
-    pub fn mark_written(&self, compressed: bool, snapshot: &mut [FolioSector]) -> (u32, u32) {
+    pub fn mark_written(&self, compressed: bool, stable: bool, snapshot: &mut [FolioSector]) -> (u32, u32) {
         self.with_state(|head, s| {
+            head.writeback_stable = stable;
             for (run, x) in s.runs(..) {
                 snapshot[run].fill(x);
             }

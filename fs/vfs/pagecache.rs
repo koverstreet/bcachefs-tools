@@ -79,6 +79,16 @@ impl Mapping {
     }
 }
 
+/// @folio; or, if it's under stable writeback, None once that's been waited
+/// for, unlocked.
+pub fn unless_stable_writeback(folio: LockedFolio) -> Option<LockedFolio> {
+    if !folio.under_stable_writeback() {
+        return Some(folio);
+    }
+    folio.wait_writeback_unlocked();
+    None
+}
+
 /// Locked folios, each starting where the one before ends, over [pos, end):
 /// only the first starts before pos, only the last ends past end - and none,
 /// once pos == end.
@@ -99,6 +109,18 @@ impl ContigFolios {
 
     pub fn folios(&self) -> &[LockedFolio] {
         &self.folios
+    }
+
+    /// Itself; or, if one of its folios is under stable writeback, None once
+    /// that's been waited for, all of them unlocked.
+    pub fn unless_stable_writeback(mut self) -> Option<Self> {
+        let Some(i) = self.folios.iter().position(|f| f.under_stable_writeback()) else {
+            return Some(self);
+        };
+        let f = self.folios.swap_remove(i);
+        drop(self);
+        f.wait_writeback_unlocked();
+        None
     }
 
     pub fn last(&self) -> &Folio {

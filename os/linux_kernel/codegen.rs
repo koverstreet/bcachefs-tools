@@ -165,7 +165,8 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     // os/linux_kernel/user_pages.rs
     "folio_mark_dirty", "iov_iter_extract_pages", "iov_iter_npages", "unpin_user_folio",
     // vfs/pagecache.rs
-    "__filemap_get_folio", "folio_attach_private", "folio_test_writeback", "folio_wait_stable",
+    "__filemap_get_folio", "folio_attach_private", "folio_test_writeback", "folio_wait_writeback",
+    "folio_maybe_dma_pinned",
     "rust_folio_mapping", "folio_test_locked", "invalidate_inode_pages2_range",
     "sb_start_pagefault", "sb_end_pagefault",
     "rust_page_highmem", "rust_page_address", "rust_is_sync",

@@ -153,7 +153,14 @@ impl VmOps for InodeInfo {
          */
         let _add = inode.ei_pagecache_lock.lock::<PagecacheAdd>();
 
-        let locked = folio.lock();
+        let locked = loop {
+            let locked = folio.lock();
+            if !locked.under_stable_writeback() {
+                break locked;
+            }
+            drop(locked);
+            folio.wait_writeback();
+        };
         let isize = inode.vfs().size();
 
         if locked.mapping() != Some(mapping) || file_offset >= isize {
@@ -175,7 +182,6 @@ impl VmOps for InodeInfo {
         res.dirty(span);
         drop(res);
 
-        locked.wait_stable();
         locked.keep_locked();
 
         inode.queue_writeback();

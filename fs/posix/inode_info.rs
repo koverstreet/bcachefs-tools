@@ -132,6 +132,8 @@ pub struct InodeInfo<V = ThisVfs> {
     pub ei_reserved_hits: AtomicU64,
     #[cfg(kernel)]
     pub ei_last_request_end: AtomicU64,
+    #[cfg(kernel)]
+    pub ei_writeback_hits: AtomicU64,
 
     /* its place on the filesystem's list, from before it's made: on it once it's in the cache */
     #[cfg(kernel)]
