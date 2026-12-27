@@ -218,7 +218,7 @@ use crate::alloc::capacity::recalc_capacity;
 use crate::alloc::check::{dev_freespace_init, fs_freespace_init};
 use crate::alloc::buckets::BucketBitmap;
 use crate::alloc::zones::{zones_attach, ZoneRuns};
-use crate::alloc::discard::{do_discards_fast, do_invalidates_work};
+use crate::alloc::discard::do_discards_fast;
 use crate::alloc::disk_groups::{dev_group_set, disk_path_to_text_sb};
 use crate::alloc::disk_groups_format::DiskLabel;
 use crate::alloc::replicas::{can_write_with_devs, WriteCheck};
@@ -433,10 +433,6 @@ pub struct Dev {
     /* this device's share of c->capacity.reserved, which is their sum:
      * recalc_capacity()'s, under state_lock, read without it */
     pub reserved_sectors: Volatile<u64>,
-
-    #[pin]
-    pub(crate) invalidate_work:
-        ReffedWork<do_invalidates_work, FreezeInPlace<(crate::field!(io_ref_write), crate::field!(fs->writes))>>,
 
     #[pin]
     pub(crate) discard_fast_work:

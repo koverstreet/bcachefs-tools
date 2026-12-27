@@ -270,6 +270,11 @@ pub struct Fs {
     #[pin]
     #[init(crate::util::futex::EventCount::new())]
     pub(crate) ro_ref_events: crate::util::futex::EventCount,
+
+    /// The invalidate task: alloc/discard.rs
+    #[pin]
+    #[init(crate::os::kthread::Daemon::new())]
+    pub(crate) invalidates: crate::os::kthread::Daemon,
     #[pin]
     pub(crate) read_only_work: ReffedWork<read_only_work, crate::field!(ro_ref)>,
 

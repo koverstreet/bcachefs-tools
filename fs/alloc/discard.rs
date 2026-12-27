@@ -43,11 +43,17 @@
 //!
 //! Invalidates: a device short of free buckets turns over cached ones, its
 //! read lru oldest first, dropping its pointers from what each bucket's
-//! backpointers point to.
+//! backpointers point to. One task for the filesystem does them, a device at
+//! a time: kicked when a device is under its start mark, it invalidates to
+//! the stop mark, a 64th of the device past it, so a device at the margin
+//! isn't turned over a bucket per kick. Each device's walk resumes where its
+//! last one stopped, so it isn't walked again past entries just invalidated,
+//! their deletions still in the write buffer. It's stopped going read-only;
+//! a pass holds a write ref and the device's write io ref.
 //!
 //! The work items are ReffedWorks: the worker holds a write ref, a device's
-//! fast discard and invalidate works the device's write io ref and a write
-//! ref - so going read-only, and a device going offline, wait for them.
+//! fast discard work the device's write io ref and a write ref - so going
+//! read-only, and a device going offline, wait for them.
 //!
 //! They freeze in place, on write_ref_wq - but a discard worker doesn't
 //! freeze with discards in flight: when the system's freezing it stops
@@ -84,9 +90,10 @@ use crate::locking::{Locked, MemallocFlags, Mutex, SeqLock};
 use crate::os::bio::{Bio, BioSet, BioSubmit, BlkStatus, Gathered, HoldsDev};
 use crate::os::blkdev;
 use crate::os::kernel::{unlikely, READ};
-use crate::os::kthread;
+use crate::os::kthread::{self, Daemon};
 use crate::os::workqueue::{FreezeInPlace, ReffedWork};
 use crate::sb::members::{DevIoRef, DevWriteRefKind};
+use crate::sb::members_format::MEMBERS_MAX;
 use crate::util::alloc::Vec;
 use crate::util::atomic::try_update;
 use crate::util::gather::{Gather, GatherRef, Scope};
@@ -94,7 +101,9 @@ use crate::util::place::Contained;
 use crate::util::rcu::read_lock;
 use crate::util::rcu_pending::RcuRealloc;
 use crate::util::sleep::Sleep;
-use crate::util::task::{waiter, WaitSync};
+use crate::util::backref::BackRef;
+use crate::util::refcount::RefGuard;
+use crate::util::task::{waiter, Resume, Spawn, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::{HumanReadable, Printbuf, ToText};
 use crate::{fsck_err, has_bio, message, new_lock, prt};
@@ -123,7 +132,7 @@ pub struct FsDiscards {
     #[init(SeqLock::new(DiscardState::default()))]
     pub(crate) s: SeqLock<DiscardState>,
 
-    /// The invalidate workers', every device's, since mount.
+    /// The invalidate task's, every device's, since mount.
     #[pin]
     #[init(SeqLock::new(EnumArray::default()))]
     pub(crate) invalidates: SeqLock<EnumArray<InvalidateCount, u64>>,
@@ -154,7 +163,7 @@ enum DiscardCount {
     committed,
 }
 
-/// What became of the lru entries an invalidate worker looked at, each
+/// What became of the lru entries the invalidate task looked at, each
 /// counted once, and of the backpointers of the buckets it invalidated.
 #[derive(Clone, Copy, ToText, ArrayEnum)]
 #[allow(non_camel_case_types)]
@@ -1013,33 +1022,29 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
         })
 }
 
-/// A device's invalidate work: its read lru from the current time, wrapping
-/// round once, its cached buckets invalidated until it isn't short.
-pub(crate) fn do_invalidates_work(ca: &Dev) {
+fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
     let fs = ca.fs();
     let trans = crate::btree_trans!(fs);
     let ret = (|| -> Result<(), BchError> {
         let mut last_flushed = WbMaybeFlush::new();
         let _ = trans.write_buffer_tryflush();
 
-        let mut nr = ca.should_invalidate_buckets(&ca.usage_read_fast()) as i64;
-        let dev = u16::from(ca.dev_idx);
-        let end = LruPos::new(dev, LRU_TIME_MAX, u64::MAX).to_bpos();
-        let now = (fs.current_io_time(READ) + u64::from(u32::MAX)) & LRU_TIME_MAX;
+        let mut nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast()) as i64;
+        let (dev, start) = (u16::from(ca.dev_idx), *cursor);
 
-        // from now, then round once from the start
-        for start in [now, 0] {
-            if nr == 0 {
+        for (from, to) in [(start, LRU_TIME_MAX), (0, start)] {
+            if nr == 0 || d.should_stop() {
                 break;
             }
-            BtreeIter::new(&trans, Btree::lru, LruPos::new(dev, start, 0).to_bpos(), BtreeIterFlags::empty())
-                .for_each_max(&trans, end, |t, _, k| {
+            BtreeIter::new(&trans, Btree::lru, LruPos::new(dev, from, 0).to_bpos(), BtreeIterFlags::empty())
+                .for_each_max(&trans, LruPos::new(dev, to, u64::MAX).to_bpos(), |t, _, k| {
+                    *cursor = LruPos::from_bpos(Bpos::from(k.k.p)).time;
                     fs.count_invalidate(invalidate_one_bucket(t, ca, k, &mut last_flushed, &mut nr)?);
                     if nr == 0 {
-                        nr = ca.should_invalidate_buckets(&ca.usage_read_fast()) as i64;
-                        if nr == 0 {
-                            return Ok(LoopFlow::Break(()));
-                        }
+                        nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast()) as i64;
+                    }
+                    if nr == 0 || d.should_stop() {
+                        return Ok(LoopFlow::Break(()));
                     }
                     last_flushed.inc();
                     Ok(LoopFlow::Continue)
@@ -1050,21 +1055,42 @@ pub(crate) fn do_invalidates_work(ca: &Dev) {
     let _ = fs.log().err_msg(ret, message!("invalidating buckets on {}", ca));
 }
 
-impl Dev {
-    /// Kick its invalidate work - unless it isn't rw, or the filesystem is
-    /// going read-only.
-    pub fn do_invalidates(&self) {
-        if dev_is_rw(self) {
-            self.invalidate_work.queue(self.fs().write_ref_wq());
+async fn invalidate_task(fs: &Fs) {
+    let d = &fs.invalidates;
+    let short = |ca: &Dev| ca.should_invalidate_buckets(&ca.usage_read_fast()) != 0;
+    let mut cursors = [(fs.current_io_time(READ) + u64::from(u32::MAX)) & LRU_TIME_MAX; MEMBERS_MAX as usize];
+
+    while !d.should_stop() {
+        let seen = d.kick_snapshot();
+        if let Some(_w) = RefGuard::tryget(&fs.writes) {
+            for ca in fs.rw_members().filter(|ca| short(ca)) {
+                invalidate_dev(&ca, &mut cursors[usize::from(ca.dev_idx)], d);
+            }
         }
+        d.sleep_until_async(|| d.kicked_since(seen) && fs.rw_members().any(|ca| short(&ca)),
+                            Resume::freeze_in_place(fs.write_ref_wq())).await;
     }
 }
 
 impl Fs {
-    pub fn do_invalidates(&self) {
-        for ca in self.members() {
-            ca.do_invalidates();
+    pub fn invalidates_start(&self) -> Result<(), BchError> {
+        if self.opts().nochanges.get() {
+            return Ok(());
         }
+
+        // stopped before the filesystem goes - invalidates_stop(), going read-only
+        let fs = unsafe { BackRef::new(self) };
+        let ret = self.invalidates.start(Spawn::FreezeInPlace(self.write_ref_wq()), self.tasks(),
+                                         async move |_| invalidate_task(&fs).await);
+        Ok(self.log().err_msg(ret, message!("starting the invalidate task"))?)
+    }
+
+    pub fn invalidates_stop(&self) {
+        self.invalidates.stop();
+    }
+
+    pub fn do_invalidates(&self) {
+        self.invalidates.kick();
     }
 
     fn count_invalidate(&self, c: InvalidateCount) {

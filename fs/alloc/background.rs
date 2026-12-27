@@ -1579,7 +1579,7 @@ fn trigger_alloc(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(),
         if became(is(DataType::cached), &old_a, new_a) && !fs.bucket_is_open(dev, b) &&
            ca.should_invalidate_buckets(&ca.usage_read_fast()) != 0 {
             outline_cold();
-            ca.do_invalidates();
+            fs.do_invalidates();
         }
 
         if became(is(DataType::need_gc_gens), &old_a, new_a) {

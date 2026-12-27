@@ -490,7 +490,7 @@ impl TransAttempt<'_> {
                 fs.gc_gens_async();
             }
             if ca.should_invalidate_buckets(&req.usage) != 0 {
-                ca.do_invalidates();
+                fs.do_invalidates();
             }
 
             // before check_allocations the counts may be wrong: above the

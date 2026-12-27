@@ -98,9 +98,17 @@ impl Dev {
     /// nothing moved: stopping short of reserved_sectors leaves no space
     /// writable now, with cached buckets sitting unreclaimed.
     pub fn should_invalidate_buckets(&self, u: &DevUsage) -> u64 {
+        self.invalidate_shortfall(u, 0)
+    }
+
+    pub(crate) fn invalidate_to_stop_mark(&self, u: &DevUsage) -> u64 {
+        self.invalidate_shortfall(u, self.mi.nbuckets() >> 6)
+    }
+
+    fn invalidate_shortfall(&self, u: &DevUsage, past_start: u64) -> u64 {
         let reserved = self.reserved_sectors.get().div_ceil(self.mi.bucket_size().into())
             .max(self.buckets_reserved(Watermark::stripe));
-        let want_free = reserved + (self.mi.nbuckets() >> 5);
+        let want_free = reserved + (self.mi.nbuckets() >> 5) + past_start;
         let free = u.buckets[DataType::free];
         let cached = u.buckets[DataType::cached] as i64;
         (want_free as i64 - free as i64).clamp(0, cached) as u64

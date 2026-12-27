@@ -44,6 +44,7 @@ impl Fs {
         stripe_heads_stop(self, None);
         self.open_buckets_stop(None, true);
         self.copygc_stop();
+        self.invalidates_stop();
         self.btree_write_buffer_stop();
         self.ec_flush();
 
@@ -334,6 +335,7 @@ impl StateLockWrite<'_> {
         let ret = (|| {
             fs.journal.reclaim_start()?;
             fs.copygc_start()?;
+            fs.invalidates_start()?;
             if !fs.opts().read_only.get() {
                 fs.reconcile_start()?;
             }
