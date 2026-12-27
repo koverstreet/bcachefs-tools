@@ -375,6 +375,23 @@ fn wb_pin_le(wb: &FsBtreeWriteBuffer, max_seq: u64) -> bool {
     (flushing != 0 && flushing <= max_seq)
 }
 
+impl Fs {
+    /// The seq @btree's write buffer is flushed through: every key for it
+    /// committed by then is in the btree - its journal entry's written, so
+    /// its keys were handed over, and neither buffer holds one as old. Read
+    /// in the order keys move, as wb_pin_le() reads.
+    pub(crate) fn write_buffer_flushed_through(&self, btree: Btree) -> u64 {
+        let wb = &self.btree.write_buffer[wb_btree_idx(btree) as usize];
+        let journal = self.journal.lock.seq_ondisk.get();
+        fence(core::sync::atomic::Ordering::Acquire);
+        let inc = wb.pin(Buf::Inc).seq();
+        fence(core::sync::atomic::Ordering::Acquire);
+        let flushing = wb.pin(Buf::Flushing).seq();
+
+        [inc, flushing].into_iter().filter(|&s| s != 0).fold(journal, |t, s| t.min(s - 1))
+    }
+}
+
 fn any_wb_pin_le(fs: &Fs, max_seq: u64, did_work: &mut bool, caller: WbFlushCaller) -> bool {
     let wb = fs.btree.write_buffer.iter().find(|wb| wb_pin_le(wb, max_seq));
     if let Some(wb) = wb {
