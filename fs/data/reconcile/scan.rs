@@ -24,7 +24,6 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeLevels,
 use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::{WbFlush, WbMaybeFlush};
 use crate::data::ec::format::{Stripe, StripeRedundancy};
-use crate::btree::bbpos::Bbpos;
 use crate::data::reconcile::format::{RECONCILE_SCAN_COOKIE_device, RECONCILE_SCAN_COOKIE_fs,
     RECONCILE_SCAN_COOKIE_metadata, RECONCILE_SCAN_COOKIE_pending, RECONCILE_SCAN_COOKIE_stripes};
 use crate::data::reconcile::trigger::{PerSnapshotIoOpts, SetNeedsReconcileCtx};
@@ -389,7 +388,7 @@ fn scan_device(ctxt: &MovingCtxt<'_>, scan: &ReconcileScan, dev: u32, last_flush
     let mut bps = BpScanIter::new(Btree::backpointers, pos(dev.into(), 0)..=pos(dev.into(), u64::MAX), None);
 
     bps.for_each(trans, last_flushed.borrow(), |t, bp, last_flushed| {
-        ctxt.stats().set_pos(Bbpos { btree: Btree::backpointers, pos: bp.k.p.into() });
+        ctxt.stats().set_pos(bp.bbpos());
         stop(fs)?;
         scan_bp(t, scan, bp, last_flushed)?;
         t.commit(Some(&DiskReservation::new(fs)), NO_ENOSPC)

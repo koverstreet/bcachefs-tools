@@ -204,6 +204,13 @@ impl Backpointer {
     }
 }
 
+impl BkeySC<'_, Backpointer> {
+    /// Its own position - target() is what it points to.
+    pub fn bbpos(&self) -> Bbpos {
+        Bbpos { btree: self.v().bp_btree(), pos: self.k.p.into() }
+    }
+}
+
 /// All but the reconcile phys bits: a cache of the extent's pending work, which
 /// goes stale when a device's rotational flag flips - check_reconcile_work's to
 /// repair, not a mismatch.
