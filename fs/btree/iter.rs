@@ -1,5 +1,85 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! The btree iterator: BtreeIter, a position in one btree of a transaction,
+//! and the peeks that find keys from it.
+//!
+//! An iterator holds paths by their index in the transaction's path table:
+//! path, at its search key; update_path, filtering snapshots with intent, not
+//! extents, at the found key's position in the iterator's own snapshot, for an
+//! update there; key_cache_path, while the key it returned is the key cache's.
+//! Methods ending in _in take the path table, borrowed by their caller.
+//!
+//! A peek returns a KeyVal: the key's value, in a node a path holds or in
+//! transaction memory, with its header in the iterator's k. A key borrows the
+//! iterator and the attempt it was peeked in, and is good until either moves
+//! on. Not in the types: a commit changes the leaves it writes in place, so a
+//! key is stale after one too.
+//!
+//! The search key is pos, or for extents its successor: an extent is indexed
+//! by its end, so the first one covering pos ends past it, and pos may be
+//! inside the extent returned.
+//!
+//! - peek_max: the next key, up to @end.
+//! - peek_slot: the key at pos, or a hole there - a deleted key; for extents
+//!   sized to the next key, or @end. An extent's is found by peek_max on a
+//!   copy of the iterator, past whiteouts.
+//! - peek_prev_min: the greatest key at or below pos - for extents, starting
+//!   before it - down to @end; trimmed, pos is left at the end of what's
+//!   returned.
+//! - peek_node: the node at the iterator's level.
+//!
+//! Snapshot filtering: a key is visible in the iterator's snapshot if its
+//! snapshot is an ancestor. At each position the nearest ancestor's version
+//! wins, and if that's a whiteout nothing is visible. Snapshot IDs decrease
+//! from the root down, so a backwards search meets a position's versions
+//! furthest ancestor first: peek_prev_min resolves each position it stops at
+//! forwards instead, with peek_visible_at.
+//!
+//! TRIM: an extent straddling the window - [pos, end), backwards [end, pos) -
+//! comes back cut to it, k with it, so a walk stops at the window's edge, and
+//! an update of what's returned replaces only the window. A key with no value
+//! is cut in k alone; one with a value - pointers, a reflink_p's idx, inline
+//! data, which move with a cut - in a copy in transaction memory.
+//!
+//! READ_ERRORS: a node that failed to read is returned held like any other,
+//! with no keys, for topology repair to evict through the path that holds it.
+//!
+//! Trigger flags: TRANSACTIONAL, ATOMIC and GC are the phase a trigger runs
+//! in, and every caller passes exactly one - the reflink_p trigger's
+//! transactional and gc passes share a walk position. TRANSACTIONAL runs in
+//! the commit and may queue updates; ATOMIC under the journal reservation and
+//! node write locks, the commit certain, so an error goes emergency
+//! read-only; GC is gc/fsck recalculating. INSERT is the new key entering the
+//! btree, OVERWRITE the old one leaving; NORUN runs none.
+//!
+//! Commit flags: NO_JOURNAL_RES pins the journal entry at the transaction's
+//! journal_res.seq instead of reserving; JOURNAL_RECLAIM is a commit journal
+//! reclaim needs, which fails rather than deadlock without the reclaim
+//! watermark; SKIP_ACCOUNTING_APPLY is replay's, its accounting applied.
+//!
+//! btree_iter_params_valid() checks a combination of btree, level, range and
+//! flags from userspace against what the iterator asserts.
+//!
+//! peek_parallel() walks btrees in step: each iterator peeked, its position as
+//! @to_walk has it - for a btree keyed apart from the others - and the walk at
+//! the least of them, with each iterator's key there, None for one ahead.
+//!
+//! polonius_key(): a loop that returns the key it stops at, and advances
+//! otherwise - or a function that returns a key found on one path, and uses
+//! the iterator on another - is sound, the key's borrow dead where the
+//! iterator's used, but NLL rejects it (problem case #3) and Polonius
+//! doesn't. This gives the key the caller's borrow of the iterator, which
+//! mustn't be touched again before the key is returned. It goes once Polonius
+//! is stable, each use a plain k.
+//!
+//! with_key_cache_write_lock(): cycling the key cache entry's write lock
+//! advances its sequence, so the relock of anything that decided on the key
+//! fails. The iterator holds its leaf intent locked, so no entry is created
+//! meanwhile: a fill write locks the leaf.
+//!
+//! BtreeNodeRef: a node of the cache, held or not - its memory lives as long
+//! as the filesystem, but once let go it may be reused as another node.
+
 /* DOC_LATEX(btree-programmer-interface)
  *
  * This section describes the btree interface from a programmer's perspective:
@@ -164,17 +244,7 @@ use crate::util::{max_of, vstructs::Validated, Printbuf};
 use cstruct_macros::{stable_enum, bitfield, BitfieldMembers};
 use nestify::nest;
 
-/*
- * btree_iter: the high level btree iterator API, iterates over keys.
- * btree_path: the low level path to a btree node, holds locks.
- *
- * Multiple iterators can share the same btree_path via refcounting.
- */
 nest! {
-    /// A btree iterator, in transaction 't - C's struct btree_iter. Its
-    /// position, and the key a peek returned - whose header is in the
-    /// iterator, k - change only through &mut self, iter.rs's methods; through
-    /// &self, only key_cache_path, which an update sets up. Hence its Cell.
     #[derive(BitfieldMembers)]
     pub struct BtreeIter<'t> {
         pub(in crate::btree) trans: &'t BtreeTrans<'t>,
@@ -188,30 +258,17 @@ nest! {
             #[bits(8)] pub(self) btree_id: Btree,
         },
         pub(in crate::btree) min_depth: u8,
-
-        /* btree_iter_copy starts here: */
         pub(in crate::btree) flags: BtreeIterFlags,
-
-        /* When we're filtering by snapshot, the snapshot ID we're looking for: */
         pub(in crate::btree) snapshot: u32,
-
         pub(in crate::btree) pos: Bpos,
-        /*
-         * Current unpacked key - so that advancing the iterator can
-         * correctly advance pos.
-         */
         pub(in crate::btree) k: Bkey,
-
-        /* BTREE_ITER_with_journal: */
         pub(in crate::btree) journal_idx: usize,
-        /* C's TRACK_PATH_ALLOCATED: see btree_path */
         #[cfg(any(CONFIG_BCACHEFS_LOCK_TIME_STATS, CONFIG_BCACHEFS_DEBUG))]
         pub(in crate::btree) ip_allocated: usize,
     }
 }
 
 impl BtreeIter<'_> {
-    /// Set when it's initialized.
     pub fn btree(&self) -> Btree {
         self.bits.btree_id()
     }
@@ -243,20 +300,10 @@ pub enum BtreeIterFlag {
     CACHED_NOFILL,
     KEY_CACHE_FILL,
     COMMITTED,
-    /// Extents: a peek returns its key cut to the window - [position, end),
-    /// or backwards [min, position) - the iterator's key with it, so a walk
-    /// steps to the window's edge at most, where it ends. An update of
-    /// what's returned replaces only the window.
     TRIM,
-    /// A node that failed to read is had, held, as any other - its
-    /// level's iterator empty, its keys never looked at: for topology
-    /// repair, to evict it through the path that holds it.
     READ_ERRORS,
 }
 
-/// How an update commits, and which triggers it runs: C's BTREE_UPDATE_*
-/// and BTREE_TRIGGER_*, which shared one enum - and a word - with the
-/// iterator's flags.
 #[stable_enum(closed)]
 #[mask(UpdateTriggerFlags: u32)]
 #[repr(u32)]
@@ -266,29 +313,6 @@ pub enum UpdateTriggerFlag {
     KEY_CACHE_RECLAIM,
     OVERWRITE_TRIGGERED,
 
-    /*
-     * NORUN - don't run triggers at all
-     *
-     * TRANSACTIONAL - we're running transactional triggers as part of
-     * a transaction commit: triggers may generate new updates
-     *
-     * ATOMIC - we're running atomic triggers during a transaction
-     * commit: we have our journal reservation, we're holding btree node write
-     * locks, and we know the transaction is going to commit (returning an error
-     * here is a fatal error, causing us to go emergency read-only)
-     *
-     * GC - we're in gc/fsck: running triggers to recalculate e.g. disk usage
-     *
-     * TRANSACTIONAL, ATOMIC and GC are the phase a trigger runs in, and every
-     * caller passes exactly one - commit's three passes, gc's check, interior
-     * updates. Triggers rely on it: the reflink_p trigger's transactional and
-     * gc passes share one walk position, right only because one of them runs.
-     * XXX: a bitmask can't say "exactly one"; the phase wants to be in the
-     * trigger's type, dependent typing over the flags.
-     *
-     * INSERT - @new is entering the btree
-     * OVERWRITE - @old is leaving the btree
-     */
     NORUN,
     TRANSACTIONAL,
     ATOMIC,
@@ -299,55 +323,33 @@ pub enum UpdateTriggerFlag {
     SET_NEEDS_RECONCILE_DONE,
 }
 
-/// A commit's flags: CommitOpts', beside its watermark.
 #[stable_enum(closed)]
 #[mask(CommitFlags: u32)]
 #[repr(u32)]
 pub enum CommitFlag {
-    /// don't check for enospc
     NO_ENOSPC,
-    /// don't attempt to take a ref on c->writes
     NO_CHECK_RW,
-    /// don't take a journal reservation, instead pin journal entry
-    /// referred to by trans->JournalRes.seq
     NO_JOURNAL_RES,
-    /// don't drop noop updates
     NO_SKIP_NOOPS,
-    /// operation required for journal reclaim; may return error instead
-    /// of deadlocking if BCH_WATERMARK_reclaim not specified
     JOURNAL_RECLAIM,
-    /// in journal replay
     JOURNAL_REPLAY,
-    /// we're in journal replay - accounting updates have already been
-    /// applied
     SKIP_ACCOUNTING_APPLY,
 }
 
-/// @k as a @K, its value in place, if it's one: ENOENT_bkey_type_mismatch if
-/// it isn't.
 fn bkey_arm<'k, K: ?Sized + SumRefinement<AnyVal>>(fs: &Fs, k: BkeySC<'k>) -> Result<BkeySC<'k, In<K, Validated>>, BchError> {
     fs.require(k.arm::<K>(), Errcode::ENOENT_bkey_type_mismatch)
 }
 
-/*
- * The iterator's own: what C has as static inlines, in Rust for Rust - and
- * the raw peeks, which the loops below wrap.
- */
 impl BtreeIter<'_> {
     pub(crate) fn iter_flags(&self) -> BtreeIterFlags {
         self.flags
     }
 
-    /// Its path isn't wanted after this: not preserved, and - if only this
-    /// iterator holds it - not needing to stay locked.
     pub fn set_dontneed(&mut self) {
         let trans = self.trans;
         self.set_dontneed_in(&mut trans.paths());
     }
 
-    /// Move to @pos - in the iterator's own snapshot, unless it's
-    /// all_snapshots - with no key there yet: the next peek finds it. Drops the
-    /// update path, which was for the old position. The static inline
     pub fn set_pos(&mut self, pos: Bpos) {
         if self.update_path != 0 {
             let trans = self.trans;
@@ -383,8 +385,6 @@ impl BtreeIter<'_> {
         self.iter_flags().contains(BtreeIterFlags::INTENT)
     }
 
-    /// The next key up to @end, walking as @flags say: backwards with prev, a
-    /// slot at a time - holes included - with slots. The static inline
     pub(super) fn peek_max_type_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos,
                                    flags: BtreeIterFlags) -> Peeked {
         let slots = flags.contains(BtreeIterFlags::SLOTS);
@@ -396,8 +396,6 @@ impl BtreeIter<'_> {
             (true,  true)  =>
                 if bkey_lt(self.pos, end) { Ok(None) }
                 else { self.peek_prev_type_in(t, paths, flags) },
-            // trimming, a slot is cut to the window, and an extents window
-            // ends where @end starts: the slot there is past it
             (false, true) if self.trims() =>
                 if bkey_ge(self.pos, end) { Ok(None) }
                 else { self.peek_slot_max_in(t, paths, end) },
@@ -407,10 +405,8 @@ impl BtreeIter<'_> {
         }
     }
 
-    /// The previous key, or with slots the slot here: the static inline
     fn peek_prev_type_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, flags: BtreeIterFlags) -> Peeked {
         if flags.contains(BtreeIterFlags::SLOTS) {
-            // reverse slots aren't defined for extents: peek_slot() is the slot from @pos on
             assert!(!self.is_extents(), "reverse slots on an extents iterator");
             self.peek_slot_in(t, paths)
         } else {
@@ -419,7 +415,6 @@ impl BtreeIter<'_> {
     }
 }
 
-/// A key, none past the end, or an error.
 pub(super) type Peeked = Result<Option<KeyVal>, BchError>;
 
 #[cold]
@@ -433,11 +428,8 @@ fn peek_trace(out: &mut Printbuf, fs: &Fs, k: Result<Option<BkeySC<'_>>, BchErro
 }
 
 enum FilterSnapshots {
-    /* accept *k, exit caller's loop */
     Ok,
-    /* search_key updated, retry */
     Continue,
-    /* out of range, terminate scan */
     End,
 }
 
@@ -445,8 +437,6 @@ pub(crate) fn btree_id_cached(btree: Btree) -> bool {
     matches!(btree, Btree::alloc | Btree::inodes | Btree::logged_ops | Btree::stripes | Btree::subvolumes)
 }
 
-/// Btree @id of @trans's filesystem: any it has, as C's iterators take - one
-/// a newer version made, that this one doesn't know, included.
 fn alive_btree(trans: &BtreeTrans<'_>, id: u32) -> Btree {
     let nr = trans.fs().btree_id_nr_alive();
     assert!(id < nr, "an iterator on btree {id}, of a filesystem with {nr}");
@@ -470,11 +460,8 @@ fn btree_iter_flags(trans: &BtreeTrans<'_>, btree: Btree, level: u32, mut flags:
         flags -= BtreeIterFlags::ALL_SNAPSHOTS;
     }
 
-    /*
-     * Without snapshot semantics a snapshot field is just part of the key:
-     * advancing past a key at (inode, offset, snapshot) must not skip the
-     * others at (inode, offset).
-     */
+    // Without snapshots a snapshot field is just part of the key: advancing
+    // past (inode, offset, snapshot) mustn't skip the others at (inode, offset)
     if bf.has_snapshot_field() && !bf.has_snapshots() {
         flags |= BtreeIterFlags::ALL_SNAPSHOTS;
     }
@@ -503,7 +490,6 @@ impl<'t> BtreeIter<'t> {
     }
 
     fn successor(&self, p: Bpos) -> Bpos {
-        /* Are we iterating over keys in all snapshots? */
         if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             p.successor()
         } else {
@@ -512,7 +498,6 @@ impl<'t> BtreeIter<'t> {
     }
 
     fn predecessor(&self, p: Bpos) -> Bpos {
-        /* Are we iterating over keys in all snapshots? */
         if self.iter_flags().contains(BtreeIterFlags::ALL_SNAPSHOTS) {
             p.predecessor()
         } else {
@@ -528,19 +513,14 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    /// The key @k found: iter->k, and its value in what the iterator's paths
-    /// hold, or the transaction's.
     pub(super) fn key_of(&self, k: Option<KeyVal>) -> Option<BkeySC<'_>> {
         k.map(|KeyVal(v)| unsafe { BkeySC::from_parts(&self.k, v) })
     }
 
-    /// @k - a journal key, or an update's - is what's found: its header ours.
     fn found_i(&mut self, k: &BkeyI) -> KeyVal {
         self.k = k.k;
         KeyVal(NonNull::from(&k.v).cast())
     }
-
-    /* Debug: */
 
     fn verify_now(&self, paths: &mut Paths<'_>) {
         let trans = self.trans;
@@ -651,8 +631,6 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    /* Btree iterators: */
-
     pub(super) fn traverse_at_pos_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<(), BchError> {
         self.trans.path_traverse(t, paths, self.path, self.iter_flags())
     }
@@ -674,8 +652,6 @@ impl<'t> BtreeIter<'t> {
         Ok(())
     }
 
-    /// Whether there's a node at the iterator's level: held by the iterator's
-    /// path after, for its caller to borrow from @paths.
     pub(super) fn peek_node_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Result<bool, BchError> {
         let trans = self.trans;
 
@@ -687,7 +663,6 @@ impl<'t> BtreeIter<'t> {
             let level = path.level();
             Ok(path.node(level).get()?.map(|_| {
                 let n = path.locked_btree_node(level).expect("a node peeked, held by its path");
-                /* unread, had under READ_ERRORS: no data to start from */
                 (Bpos::from(n.key().k.p), (!n.flags.read_error(Relaxed)).then(|| n.contents().data().min_key.into()))
             }))
         });
@@ -709,7 +684,6 @@ impl<'t> BtreeIter<'t> {
         b.map(|b| b.is_some())
     }
 
-    /// peek_node_in() under @paths, kept for the node.
     #[inline(never)]
     fn peek_node_held<'a>(&mut self, t: &TransAttempt<'_>, mut paths: Paths<'a>)
         -> Result<Option<IterNode<'a>>, BchError>
@@ -720,8 +694,6 @@ impl<'t> BtreeIter<'t> {
         let level = paths[self.path].level().expect("a node peeked, its path at it");
         Ok(Some(IterNode { paths, path: self.path, level }))
     }
-
-    /* Iterate across keys (in leaf nodes only) */
 
     pub(super) fn advance_in(&mut self, paths: &mut Paths<'_>) -> bool {
         let mut pos = Bpos::from(self.k.p);
@@ -805,12 +777,9 @@ impl<'t> BtreeIter<'t> {
     fn journal_peek<'k>(&mut self, t: &'k TransAttempt<'_>, paths: &Paths<'_>, search_pos: Bpos, end_pos: Bpos)
         -> Option<&'k BkeyI>
     {
-        /*
-         * BTREE_ITER_with_journal is the iterator's from its init; trans_begin()
-         * puts the transaction's ref on the journal keys once replay is done,
-         * and can't clear the flag on iterators it can't see - so the
-         * transaction's ref, not the iterator's flag, says the keys are there:
-         */
+        // WITH_JOURNAL is the iterator's from its init, and begin() drops the
+        // transaction's ref on the journal keys once replay's done, without
+        // clearing it on iterators it can't see: the ref says the keys are there
         let jk = t.journal_keys()?;
         let level = u32::from(level_into_bits(paths[self.path].level()));
 
@@ -864,10 +833,6 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    /*
-     * Checks btree key cache for key at iter->pos and returns it if present, or
-     * bkey_s_c_null:
-     */
     #[inline(never)]
     fn trans_peek_key_cache(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, k: &mut Option<KeyVal>)
         -> Result<(), BchError>
@@ -928,10 +893,7 @@ impl<'t> BtreeIter<'t> {
         ebug_assert!(!paths[self.path].cached());
         self.verify(paths);
 
-        /*
-         * The last leaf a key we want can be in: an extent is in the leaf its end
-         * is in, and one starting before @end can end anywhere in @end's inode
-         */
+        // an extent starting before @end can end anywhere in @end's inode
         let last_leaf = if flags.contains(BtreeIterFlags::IS_EXTENTS) {
             Bpos::new(end.inode, u64::MAX, 0)
         } else {
@@ -942,14 +904,13 @@ impl<'t> BtreeIter<'t> {
             self.path = trans.path_set_pos(paths, self.path, *search_key, self.intent(), self.ip_allocated());
 
             if let Err(e) = trans.path_traverse(t, paths, self.path, flags) {
-                /* ensure that iter->k is consistent with iter->pos: */
+                // k made consistent with pos again
                 self.set_pos_in(paths, self.pos);
                 break Err(e);
             }
 
             let level = paths[self.path].level();
             if paths[self.path].node(level).is_null() {
-                /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
                 break Ok(None);
             }
@@ -977,27 +938,18 @@ impl<'t> BtreeIter<'t> {
                     break Ok(k);
                 }
 
-                /*
-                 * If we've got a whiteout, and it's after the search
-                 * key, advance the search key to the whiteout instead
-                 * of just after the whiteout - it might be a btree
-                 * whiteout, with a real key at the same position, since
-                 * in the btree deleted keys sort before non deleted.
-                 */
+                // A whiteout past the search key: search from it, not past it -
+                // a btree whiteout can have a real key at the same position, as
+                // deleted keys sort first
                 let p = Bpos::from(self.k.p);
                 *search_key = if *search_key != p { p } else { p.successor() };
-
-                /* in BTREE_ITER_filter_snapshots mode, we don't want a
-                 * precise comparison against @end */
             } else {
                 let path = &paths[self.path];
                 let node_max = Bpos::from(path.locked_btree_node(level).expect("a path peeked is locked").key().k.p);
 
                 if bkey_le(node_max, last_leaf) && node_max < SPOS_MAX {
-                    /* Advance to next leaf node: */
                     *search_key = node_max.successor();
                 } else {
-                    /* End of btree: */
                     self.set_pos_in(paths, SPOS_MAX);
                     break Ok(None);
                 }
@@ -1020,16 +972,9 @@ impl<'t> BtreeIter<'t> {
         let flags = self.iter_flags();
         let kk = self.k;
 
-        /*
-         * We need to check against @end before FILTER_SNAPSHOTS because
-         * if we get to a different inode than requested we might be
-         * seeing keys for a different snapshot tree that will all be
-         * filtered out.
-         *
-         * But we can't do the full check here, because bkey_start_pos()
-         * isn't monotonically increasing before FILTER_SNAPSHOTS, and
-         * that's what we check against in extents mode:
-         */
+        // @end before filtering: past @end's inode the keys may be another
+        // snapshot tree's, all to be filtered out. Only the inode, for extents:
+        // start positions aren't monotonic until they're filtered
         if if !flags.contains(BtreeIterFlags::IS_EXTENTS) {
             bkey_gt(kk.p, end)
         } else {
@@ -1038,10 +983,8 @@ impl<'t> BtreeIter<'t> {
             return Ok(FilterSnapshots::End);
         }
 
-        /*
-         * If we want an update path we want to do this up front; also more
-         * efficient than letting !bch2_snapshot_is_ancestor() skip these:
-         */
+        // Before the update path is set up, and cheaper than is_ancestor()
+        // skipping them one by one
         if kk.p.snapshot < self.snapshot {
             *search_key = Bpos::from(kk.p).with_snapshot(self.snapshot);
             return Ok(FilterSnapshots::Continue);
@@ -1055,11 +998,8 @@ impl<'t> BtreeIter<'t> {
         if flags.contains(BtreeIterFlags::INTENT) &&
            !flags.contains(BtreeIterFlags::IS_EXTENTS) &&
            self.update_path == 0 {
-            /*
-             * We may have to skip over keys in unrelated snapshot branches
-             * before finding the key to return; that will not be the
-             * update position for iter->snapshot - cache that:
-             */
+            // The update position for our snapshot is here: the key returned may
+            // be an ancestor's, found after keys in unrelated branches
             paths.get_ll(self.path, self.intent());
             self.update_path = self.path;
 
@@ -1069,34 +1009,23 @@ impl<'t> BtreeIter<'t> {
             trans.path_traverse(t, paths, self.update_path, flags)?;
         }
 
-        /*
-         * We can never have a key in a leaf node at POS_MAX, so we don't have
-         * to check these successor() calls:
-         */
+        // No leaf has a key at POS_MAX: the successors below can't overflow
         if !is_ancestor(t, self.snapshot, kk.p.snapshot) {
             *search_key = Bpos::from(kk.p).successor();
             return Ok(FilterSnapshots::Continue);
         }
 
         if !flags.contains(BtreeIterFlags::NOFILTER_WHITEOUTS) && kk.key_type().is_extent_whiteout() {
-            /*
-             * KEY_TYPE_extent_whiteout indicates that there are no extents
-             * overlapping with this whiteout - meaning bkey_start_pos() is
-             * monotonically increasing when including KEY_TYPE_extent_whiteout.
-             * Without this @end wouldn't be able to terminate searches and
-             * we'd have to scan through tons of whiteouts.
-             */
+            // No extent overlaps an extent_whiteout, so start positions are
+            // monotonic with them included: @end can end the search, rather
+            // than scanning on through every whiteout
             if kk.key_type() == BkeyType::extent_whiteout && bkey_ge(kk.p, end) {
                 return Ok(FilterSnapshots::End);
             }
 
-            /*
-             * Advance iter->pos incrementally, so on transaction restart we
-             * don't restart scanning over large numbers of whiteouts. For
-             * extent iterators, callers use iter->pos to mean "remaining
-             * range we are processing", so we only advance on
-             * KEY_TYPE_extent_whiteout.
-             */
+            // pos moves on past whiteouts as they're skipped, so a restart
+            // doesn't scan them again - for extents only past extent_whiteouts,
+            // as their callers take pos as where what's left to do starts
             if !flags.contains(BtreeIterFlags::IS_EXTENTS) || kk.key_type() == BkeyType::extent_whiteout {
                 self.pos = Bpos::from(kk.p).with_snapshot(self.snapshot);
             }
@@ -1108,14 +1037,6 @@ impl<'t> BtreeIter<'t> {
         Ok(FilterSnapshots::Ok)
     }
 
-    /*
-     * BTREE_ITER_trim: an extent straddling the window [@start, @end) is returned
-     * cut to it, and iter->k is cut with it: stepping by it stops at the window's
-     * edge, where the walk ends. A key with no value is only its header, cut in
-     * iter->k; one with a value - pointers, a reflink_p's idx, inline data, which
-     * move with a cut - is cut in a copy in transaction memory. An update of what's
-     * returned replaces only the window.
-     */
     #[inline(never)]
     fn trim(&mut self, t: &TransAttempt<'_>, v: KeyVal, start: Bpos, end: Bpos) -> Result<KeyVal, BchError> {
         let u = &mut self.k;
@@ -1147,13 +1068,11 @@ impl<'t> BtreeIter<'t> {
         };
 
         let v = self.trim(t, v, start, end)?;
-        /* what trimming promises: all of it in the window, and something */
         ebug_assert!(self.k.size != 0 && !bkey_lt(self.k.start_pos(), start) && !bkey_gt(self.k.p, end),
                      "trimmed to {}, outside the window {}-{}", self.k, start, end);
         Ok(Some(v))
     }
 
-    /// peek_max()'s search: None past @end.
     fn peek_max_search(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let trans = self.trans;
         let flags = self.iter_flags();
@@ -1184,11 +1103,8 @@ impl<'t> BtreeIter<'t> {
 
         let kk = self.k;
 
-        /*
-         * iter->pos should be mononotically increasing, and always be
-         * equal to the key we just returned - except extents can
-         * straddle iter->pos:
-         */
+        // pos only increases, and is the key returned's - but an extent can
+        // straddle it
         if !flags.contains(BtreeIterFlags::IS_EXTENTS) {
             self.pos = kk.p.into();
         } else if !bkey_gt(self.pos, kk.start_pos()) {
@@ -1264,14 +1180,12 @@ impl<'t> BtreeIter<'t> {
             self.path = trans.path_set_pos(paths, self.path, search_key, self.intent(), self.ip_allocated());
 
             if let Err(e) = trans.path_traverse(t, paths, self.path, flags) {
-                /* ensure that iter->k is consistent with iter->pos: */
                 self.set_pos_in(paths, self.pos);
                 break Err(e);
             }
 
             let level = paths[self.path].level();
             if paths[self.path].node(level).is_null() {
-                /* No btree nodes at requested level: */
                 self.set_pos_in(paths, SPOS_MAX);
                 break Ok(None);
             }
@@ -1312,60 +1226,35 @@ impl<'t> BtreeIter<'t> {
                     .contents().data().min_key);
 
                 if min_key != POS_MIN {
-                    /* Advance to previous leaf node: */
                     search_key = min_key.predecessor();
                 } else {
-                    /* Start of btree: */
                     self.set_pos_in(paths, POS_MIN);
                     break Ok(None);
                 }
             }
         };
 
-        /*
-         * TODO: unlike bch2_btree_iter_peek_max(), which does a normalizing
-         * bch2_btree_path_set_pos(&k.k->p) on return, peek_prev sets path->pos
-         * directly (bch2_btree_path_level_prev / the k.k->p store above) and never
-         * re-runs up_until_good_node - so on return path->pos may be
-         * inconsistent with path->l[level].b above the leaf. The only guard is
-         * bch2_btree_iter_verify (static-branch gated, runs rarely in CI), so
-         * the inconsistency escapes to the always-on
-         * bch2_trans_node_verify_not_in_iters() BUG in a later node split
-         * (seen: copygc_torture_no_checksum, inject_transaction_restarts=1).
-         * Fix likely mirrors peek_max's trailing set_pos, but the reverse-
-         * iteration pos semantics need thought first.
-         */
+        // XXX: peek_max ends with path_set_pos() to the key, which walks up to
+        // a node covering it; this moves the path's pos (path_level_prev())
+        // without that, so above the leaf the path can be at nodes that don't
+        // cover its pos. verify() catches it only when it runs; otherwise a
+        // later split hits trans_node_verify_not_in_iters() (seen:
+        // copygc_torture_no_checksum, inject_transaction_restarts=1). The fix
+        // is likely peek_max's set_pos, once what pos means backwards is settled.
         self.verify(paths);
         k
     }
 
-    /*
-     * The key visible in @iter->snapshot at exactly @pos - for an extents
-     * iterator, the extent ending at @pos - or bkey_s_c_null if nothing is: the
-     * nearest version among iter->snapshot and its ancestors, unless that's a
-     * whiteout.
-     *
-     * Resolved forwards, as peek_slot() does: our own snapshot's version comes
-     * first, then each ancestor's in turn, so the first one visible is the
-     * answer, journal keys and the transaction's updates included. Searching
-     * backwards meets the furthest ancestor first and would have to remember
-     * candidates.
-     *
-     * Done on a copy without is_extents, so the lookup is of exactly @pos: an
-     * extents peek_slot() of the extent containing @pos - 1 would scan on to the
-     * next visible extent, and a backward search calling this at each position
-     * through a run of whiteouts would rescan it from each.
-     *
-     * On success iter->path is the copy's, at the key, and iter->k holds it.
-     */
     fn peek_visible_at(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, pos: Bpos) -> Peeked {
+        // Not as extents, so it's the slot exactly at @pos: an extents
+        // peek_slot() scans on to the next visible extent, and the backwards
+        // search calls this at each position of a run of whiteouts
         let mut iter2 = self.copy_in(paths);
         iter2.clear_flags(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::NOFILTER_WHITEOUTS);
 
         iter2.set_pos_in(paths, pos.with_snapshot(self.snapshot));
 
         let k = match iter2.peek_slot_in(t, paths) {
-            /* A hole, or a whiteout - and it points into iter2: */
             Ok(Some(_)) if iter2.k.key_type().is_deleted() => Ok(None),
             Ok(Some(v)) => {
                 core::mem::swap(&mut self.path, &mut iter2.path);
@@ -1379,16 +1268,13 @@ impl<'t> BtreeIter<'t> {
         k
     }
 
-    /// peek_prev_min()'s search: None past @end.
     fn peek_prev_min_search(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let flags = self.iter_flags();
         let mut search_key = self.pos;
 
-        /*
-         * Every snapshot's key at this position: an ancestor's sorts after
-         * iter->snapshot's, and searching back from iter->pos would skip it -
-         * for extents, the one ending here:
-         */
+        // From every snapshot's key at pos: an ancestor's sorts after ours, so
+        // searching back from pos would skip it - for extents, the one ending
+        // here
         if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
             search_key = search_key.with_snapshot(u32::MAX);
         }
@@ -1401,12 +1287,7 @@ impl<'t> BtreeIter<'t> {
             if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
                 let pos = Bpos::from(self.k.p);
 
-                /*
-                 * We need to check against @end before FILTER_SNAPSHOTS because
-                 * if we get to a different inode that requested we might be
-                 * seeing keys for a different snapshot tree that will all be
-                 * filtered out.
-                 */
+                // @end before filtering, as peek_max checks it
                 if bkey_lt(pos, end) {
                     return Ok(None);
                 }
@@ -1416,11 +1297,6 @@ impl<'t> BtreeIter<'t> {
                     continue;
                 }
 
-                /*
-                 * A version visible in iter->snapshot is at this
-                 * position: which one we see - if any - is decided
-                 * forwards, from iter->snapshot's own up:
-                 */
                 v = match self.peek_visible_at(t, paths, pos) {
                     Ok(Some(v)) => v,
                     Ok(None) => {
@@ -1432,12 +1308,7 @@ impl<'t> BtreeIter<'t> {
                         continue;
                     }
                     Err(e) => {
-                        /*
-                         * iter->k still holds the version
-                         * __bch2_btree_iter_peek_prev() found: make it
-                         * consistent with iter->pos, as its own error
-                         * path does:
-                         */
+                        // k is still the version __peek_prev() found
                         self.set_pos_in(paths, self.pos);
                         return Err(e);
                     }
@@ -1467,7 +1338,6 @@ impl<'t> BtreeIter<'t> {
             break v;
         };
 
-        /* Extents can straddle iter->pos: */
         self.pos = core::cmp::min(self.pos, self.k.p.into());
 
         if flags.contains(BtreeIterFlags::FILTER_SNAPSHOTS) {
@@ -1480,7 +1350,6 @@ impl<'t> BtreeIter<'t> {
     pub(super) fn peek_prev_min_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, end: Bpos) -> Peeked {
         let flags = self.iter_flags();
 
-        /* trimming, the window is [@end, iter->pos): nothing in an empty one */
         if self.trims() && bkey_le(self.pos, end) {
             self.set_pos_in(paths, end);
             return Ok(None);
@@ -1489,15 +1358,10 @@ impl<'t> BtreeIter<'t> {
         if flags.intersects(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::FILTER_SNAPSHOTS) &&
            !bkey_eq(self.pos, POS_MAX) &&
            !(flags.contains(BtreeIterFlags::IS_EXTENTS) && self.pos.offset == u64::MAX) {
-            /*
-             * bkey_start_pos(), for extents, is not monotonically
-             * increasing until after filtering for snapshots:
-             *
-             * Thus, for extents we need to search forward until we find a
-             * real visible extents - easiest to just use peek_slot() (which
-             * internally uses peek() for extents) - untrimmed, as that would
-             * cut it to the wrong side of iter->pos
-             */
+            // Extents' start positions aren't monotonic until they're
+            // filtered: the extent at pos, if one is visible, is found
+            // forwards, by peek_slot - untrimmed, which would cut it to the
+            // wrong side of pos
             let k = self.__peek_slot(t, paths, SPOS_MAX, crate::ret_ip!())?;
 
             if k.is_some() && !self.k.key_type().is_deleted() &&
@@ -1536,15 +1400,12 @@ impl<'t> BtreeIter<'t> {
         self.peek_prev_min_in(t, paths, POS_MIN)
     }
 
-    /// For __peek_slot() of an extent, or filtering snapshots: the first key up
-    /// to @search_end that isn't a whiteout, found by a copy of this iterator -
-    /// its key taken here, if there's one.
     // not inlined: the copy would be in every slot peek's frame, the key cache fill's too
     #[inline(never)]
     fn peek_slot_past_whiteouts(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>, search_end: Bpos) -> Peeked {
         let mut iter2 = self.copy_in(paths);
         iter2.set_flags(BtreeIterFlags::NOFILTER_WHITEOUTS);
-        /* k below is iter2's value under iter->k, a copy of iter2.k: untrimmed, they agree */
+        // untrimmed: the value returned is iter2's, under our copy of iter2's k
         iter2.clear_flags(BtreeIterFlags::TRIM);
 
         let k = loop {
@@ -1584,7 +1445,7 @@ impl<'t> BtreeIter<'t> {
                     break 'out;
                 }
 
-                /* extents can't span inode numbers: */
+                // extents can't span inode numbers
                 if flags.contains(BtreeIterFlags::IS_EXTENTS) && self.pos.offset == u64::MAX {
                     if self.pos.inode == u64::MAX {
                         k = Ok(None);
@@ -1612,16 +1473,12 @@ impl<'t> BtreeIter<'t> {
 
                 if flags.contains(BtreeIterFlags::CACHED) ||
                    !flags.intersects(BtreeIterFlags::IS_EXTENTS | BtreeIterFlags::FILTER_SNAPSHOTS) {
-                    /*
-                     * Consult sources in the same order as bch2_btree_iter_peek_max():
-                     * btree, then key cache, then journal, then the transaction's own
-                     * updates - each overlaying the last, so an in-transaction update
-                     * wins. Crucially the key cache is peeked before trans updates, so
-                     * the key_cache_path is established even when we already have an
-                     * update for this key; otherwise a second update to the same cached
-                     * key in one transaction would skip the cache and livelock against
-                     * a dirty cached entry in bch2_trans_update_get_key_cache().
-                     */
+                    // btree, key cache, journal, then the transaction's updates,
+                    // each over the last, as __peek(). The key cache before the
+                    // updates sets up key_cache_path even with an update queued
+                    // here: without it a second update to the same cached key
+                    // skips the cache, and livelocks against the dirty entry in
+                    // trans_update_get_key_cache()
                     let mut v = paths[self.path].peek_slot(&mut self.k);
 
                     if flags.contains(BtreeIterFlags::KEY_CACHED) {
@@ -1651,11 +1508,8 @@ impl<'t> BtreeIter<'t> {
                 } else {
                     let mut search_end = self.pos;
 
-                    /*
-                     * To the inode's end, not @end: an extent is in the leaf its end is
-                     * in, and one starting before @end can end past the leaf a peek to
-                     * @end stops in
-                     */
+                    // To the inode's end, not @end: an extent starting before
+                    // @end can end past the leaf a peek to @end stops in
                     if flags.contains(BtreeIterFlags::IS_EXTENTS) {
                         search_end.offset = u64::MAX;
                     }
@@ -1676,7 +1530,6 @@ impl<'t> BtreeIter<'t> {
                     }
 
                     let mut next = if v.is_some() { self.k.start_pos() } else { POS_MAX };
-                    /* a hole ends at @end at the latest */
                     if flags.contains(BtreeIterFlags::IS_EXTENTS) && bkey_lt(end, next) {
                         next = end;
                     }
@@ -1725,7 +1578,6 @@ impl<'t> BtreeIter<'t> {
     }
 
     pub(super) fn prev_slot_in(&mut self, t: &TransAttempt<'_>, paths: &mut Paths<'_>) -> Peeked {
-        /* reverse slots aren't defined for extents: peek_slot() is the slot from @pos on */
         assert!(!self.is_extents(), "reverse slots on an extents iterator");
 
         if !self.rewind_in(paths) {
@@ -1735,7 +1587,6 @@ impl<'t> BtreeIter<'t> {
         self.peek_slot_in(t, paths)
     }
 
-    /// Whether the iterator is at the root node, held by its path.
     pub(super) fn peek_root_in(&mut self, t: &'t TransAttempt<'_>, paths: &mut Paths<'_>, btree: Btree,
                                level: u32) -> Result<bool, BchError> {
         let trans = t.trans();
@@ -1868,12 +1719,6 @@ impl<'t> BtreeIter<'t> {
     }
 }
 
-/*
- * Check iterator parameters from an untrusted source (e.g. an ioctl) against
- * the preconditions the iterator code enforces with assertions. Kernel
- * callers know these rules; user-controlled (btree, level, range, flags)
- * combinations must be validated first:
- */
 pub fn btree_iter_params_valid(btree: Btree, level: u32, start: Bpos, end: Bpos, flags: BtreeIterFlags)
     -> bool
 {
@@ -1885,29 +1730,26 @@ pub fn btree_iter_params_valid(btree: Btree, level: u32, start: Bpos, end: Bpos,
         return false;
     }
 
-    /* Interior nodes span snapshots; filtering only makes sense at level 0: */
+    // interior nodes span snapshots: filtering is only for leaves
     if level != 0 && !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
         return false;
     }
 
     if btree.has_snapshots() && !flags.contains(BtreeIterFlags::ALL_SNAPSHOTS) {
-        /* No snapshot to filter against: */
         if start.snapshot() == 0 {
             return false;
         }
 
-        /* Whiteout filtering peeks ahead of the end pos: */
+        // filtering whiteouts peeks past @end
         if end == POS_MAX {
             return false;
         }
 
-        /* Backwards filtered iteration requires a single inode: */
         if flags.contains(BtreeIterFlags::PREV) && start.inode != end.inode {
             return false;
         }
     }
 
-    /* Reverse slots aren't defined for extents: */
     if flags.contains(BtreeIterFlags::PREV | BtreeIterFlags::SLOTS) &&
        !flags.intersects(BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::NOT_EXTENTS) &&
        btree.is_extents() {
@@ -1917,99 +1759,10 @@ pub fn btree_iter_params_valid(btree: Btree, level: u32, start: Bpos, end: Bpos,
     true
 }
 
-// ── For C ───────────────────────────────────────────────────────────────────
-
-/**
- * bch2_btree_iter_peek_max() - returns first key greater than or equal to
- * iterator's current position
- * @iter:	iterator to peek from
- * @end:	search limit: returns keys less than or equal to @end
- *
- * Returns:	key if found, or an error extractable with bkey_err().
- */
-
-/**
- * bch2_btree_iter_peek_prev_min() - returns first key less than or equal to
- * iterator's current position
- * @iter:	iterator to peek from
- * @end:	search limit: returns keys greater than or equal to @end
- *
- * With BTREE_ITER_filter_snapshots: the greatest key visible in
- * iter->snapshot at or below iter->pos - for extents, starting before it -
- * and at or above @end. What's visible at a position is the version there of
- * the nearest of iter->snapshot and its ancestors, unless that's a whiteout:
- * then nothing is.
- *
- * Snapshot IDs decrease from the root down, so searching backwards meets a
- * position's versions furthest ancestor first; the nearest is found forwards
- * instead (btree_iter_peek_visible_at()), once per position that has one.
- *
- * With BTREE_ITER_trim, an extent is cut to [@end, iter->pos), and iter->pos
- * is left at the end of what's returned.
- *
- * Returns:	key if found, or an error extractable with bkey_err().
- */
-
-/**
- * bch2_btree_iter_peek_slot() - the key at the iterator's position, or a hole
- * there - a deleted key - if there's none
- * @iter:	iterator to peek from
- *
- * Returns:	key if found, or an error extractable with bkey_err().
- */
-
-/**
- * bch2_btree_iter_peek_slot_max() - bch2_btree_iter_peek_slot() with an end:
- * for extents, a hole ends at @end at the latest, and with BTREE_ITER_trim the
- * key is cut to [iter->pos, @end)
- * @iter:	iterator to peek from
- * @end:	the end of the window, past the iterator's position
- *
- * Returns:	key if found, or an error extractable with bkey_err().
- */
-
-
-/*
- * Low-level iterator init: takes level and flags exactly as given - no
- * defaulting of not_extents/snapshot_field/all_snapshots (the node iterator
- * conventions). For callers that need per-level iteration with caller-chosen
- * snapshot semantics, e.g. the query_btree_keys ioctl; validate untrusted
- * parameters with bch2_btree_iter_params_valid() first:
- */
-
-/// XXX polonius: NLL problem case #3. A loop that returns the key it stops
-/// at, borrowed from its iterator, and advances otherwise:
-///
-/// ```ignore
-/// let (iter, k) = self.peek_with(..)?;
-/// if f(iter, k)? { return Ok(Some(k)) }
-/// self.advance();
-/// ```
-///
-/// is sound - the key's borrow is dead on the path that advances - but NLL
-/// sees a borrow returned on one path as live on all of them, and rejects
-/// it; Polonius accepts it (nightly does, as of 2026-10). Until it's
-/// stable, the loop returns the key through this, which gives it the
-/// lifetime the loop's caller borrowed the iterator for.
-///
-/// The same goes for a function that returns a key it found on one path,
-/// and goes on to use the iterator on another.
-///
-/// Delete this once Polonius is stable: each use becomes a plain `k`.
-///
-/// # Safety
-/// The iterator @k borrows mustn't be touched again before the caller
-/// returns @k - which ends its use of it.
 pub(crate) unsafe fn polonius_key<'i, V: ?Sized + BkeyVal>(k: BkeySC<'_, V>) -> BkeySC<'i, V> {
     unsafe { core::mem::transmute::<BkeySC<'_, V>, BkeySC<'i, V>>(k) }
 }
 
-/// Btrees walked in parallel, by position: each of @iters peeked from where it
-/// is, and the positions they're at compared - each as @to_walk has it, for a
-/// btree the walk keys apart from the others - giving where the walk is, the
-/// least of them, and each iterator with its key there: None for one that's
-/// ahead. The keys are borrowed from their iterators, shared, as the
-/// iterators are from here.
 pub fn peek_parallel<'k, 't, const N: usize>(
     t:       &'k TransAttempt<'t>,
     mut iters: [&'k mut BtreeIter<'t>; N],
@@ -2034,7 +1787,6 @@ pub fn peek_parallel<'k, 't, const N: usize>(
 }
 
 impl<'t> BtreeIter<'t> {
-    /// An iterator with no paths - whose exit, its drop, puts none.
     pub fn uninit(trans: &'t BtreeTrans<'t>) -> BtreeIter<'t> {
         BtreeIter {
             trans,
@@ -2053,9 +1805,6 @@ impl<'t> BtreeIter<'t> {
         }
     }
 
-    /// The key pointing to @btree's root - none unless the root's just below
-    /// @level - with this iterator initialized at it, and given back shared
-    /// with the key, for BtreeLevels.
     pub(super) fn peek_root<'i>(&'i mut self, t: &'t TransAttempt<'_>, btree: Btree, level: u32)
         -> Result<Option<(&'i BtreeIter<'t>, BkeySC<'i>)>, BchError>
     {
@@ -2067,14 +1816,11 @@ impl<'t> BtreeIter<'t> {
         Ok(this.key_of(Some(v)).map(|k| (this, k)))
     }
 
-    /// The key of the node the iterator's path holds at its level, as a key a
-    /// peek returns: the iterator's key, good until it moves.
     pub(crate) fn node_key_at_iter_level(&mut self, t: &TransAttempt<'t>) -> Option<BkeySC<'_>> {
         let v = self.found_node_key(t)?;
         self.key_of(Some(v))
     }
 
-    /// node_key_at_iter_level(), the key's value: its header the iterator's.
     fn found_node_key(&mut self, t: &TransAttempt<'t>) -> Option<KeyVal> {
         let paths = t.trans().paths();
         let path = &paths[self.path];
@@ -2082,16 +1828,13 @@ impl<'t> BtreeIter<'t> {
         Some(self.found_i(b.key()))
     }
 
-    /// The btree's key at the iterator's path's position - not the journal
-    /// keys over it, which a peek sees - unpacked into @u if it's packed.
+    // the btree's key alone, not the journal keys over it that a peek sees
     pub(crate) fn path_peek_slot<'k>(&'k self, t: &TransAttempt<'t>, u: &'k mut Bkey) -> BkeySC<'k> {
         let paths = t.trans().paths();
         let KeyVal(v) = paths[self.path].peek_slot(u).expect("a slot always has a key");
         unsafe { BkeySC::from_parts(u, v) }
     }
 
-    /// The node the iterator's path holds at its level, under a borrow of the
-    /// path table: None with no btree node held there.
     pub fn node<'a>(&self, t: &'a TransAttempt<'t>) -> Option<IterNode<'a>> {
         let paths = t.trans().paths();
         let level = paths[self.path].level()?;
@@ -2103,7 +1846,6 @@ impl<'t> BtreeIter<'t> {
         self.pos
     }
 
-    /// @k is a key at the iterator's level, above the leaves.
     pub fn prefetch_child(&self, t: &TransAttempt<'t>, k: &BkeyI) -> Result<(), BchError> {
         let trans = t.trans();
         let mut paths = trans.paths();
@@ -2113,13 +1855,11 @@ impl<'t> BtreeIter<'t> {
         trans.btree_node_prefetch(&mut paths, Some(self.path), k, btree, child)
     }
 
-    /// For an extents iterator: back to the start of the key it's at.
     pub fn set_pos_to_extent_start(&mut self) {
         debug_assert!(self.is_extents());
         self.pos = self.k.start_pos();
     }
 
-    /// Look in @snapshot, at the same position.
     pub fn set_snapshot(&mut self, snapshot: u32) {
         self.snapshot = snapshot;
         self.set_pos(self.pos.with_snapshot(snapshot));
@@ -2134,26 +1874,18 @@ impl<'t> BtreeIter<'t> {
         self.snapshot
     }
 
-    /// Whether it walks extents - keys covering a range, ending at their
-    /// position.
     pub fn is_extents(&self) -> bool {
         self.iter_flags().contains(BtreeIterFlags::IS_EXTENTS)
     }
 
-    /// Turn on @flags: for walking an iterator with flags it wasn't made
-    /// with - the loops peek with the iterator's own - as C's _continue
-    /// loops pass theirs.
     pub fn set_flags(&mut self, flags: BtreeIterFlags) {
         self.flags |= flags;
     }
 
-    /// Turn off @flags: for an iterator going on with flags it was made
-    /// without.
     pub fn clear_flags(&mut self, flags: BtreeIterFlags) {
         self.flags -= flags;
     }
 
-    /// A second iterator at the same position, sharing this one's paths.
     pub fn copy(&self) -> BtreeIter<'t> {
         let trans = self.trans;
         self.copy_in(&mut trans.paths())
@@ -2183,18 +1915,6 @@ impl<'t> BtreeIter<'t> {
                                      pos, 0, level, flags, crate::ret_ip!())
     }
 
-    // ── Peeking ──────────────────────────────────────────────────────────
-    //
-    // A key peeked borrows the iterator - its header is in it, iter->k, and
-    // its value in the node the iterator's path holds - and the attempt it
-    // was peeked in, @t: the next trans_begin() unlocks, and it's only the
-    // loop driving the attempt that begins again.
-    //
-    // Not expressed: a key is also stale after a commit, which changes the
-    // leaf nodes it wrote in place - a rule about order within the attempt,
-    // as "no work after a restart" is.
-
-    /// Peek with @peek, under attempt @t.
     fn peek_in<'k>(&'k mut self, t: &'k TransAttempt<'t>,
                    peek: impl FnOnce(&mut Self, &TransAttempt<'_>, &mut Paths<'_>) -> Peeked)
         -> Result<Option<BkeySC<'k>>, BchError>
@@ -2209,36 +1929,28 @@ impl<'t> BtreeIter<'t> {
         self.peek_in(t, |iter, t, paths| iter.peek_max_in(t, paths, end))
     }
 
-    /// At the iterator's level - new_level()'s; None if the btree isn't that deep.
     pub fn peek_node<'k>(&'k mut self, t: &'k TransAttempt<'t>) -> Result<Option<IterNode<'k>>, BchError> {
         self.peek_node_held(t, t.trans().paths())
     }
 
-    /// The key at the iterator's position, or a deleted key for a hole.
     pub fn peek_slot<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_slot_in(t, paths))
     }
 
-    /// peek_slot() with an end, past the position: for extents a hole ends
-    /// there at the latest, and with TRIM the key is cut to [position, @end).
     pub fn peek_slot_max<'k>(&'k mut self, t: &'k TransAttempt<'t>, end: Bpos)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.peek_slot_max_in(t, paths, end))
     }
 
-    /// Back one position, and the key there, or a deleted key for a hole -
-    /// None if there's nowhere further back to go.
     pub fn prev_slot<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<BkeySC<'k>>, BchError>
     {
         self.peek_in(t, |iter, t, paths| iter.prev_slot_in(t, paths))
     }
 
-    /// The key here as a @K, its value in place: ENOENT_bkey_type_mismatch if
-    /// it isn't one.
     pub fn peek_slot_typed<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<BkeySC<'k, In<K, Validated>>, BchError>
     {
@@ -2246,9 +1958,6 @@ impl<'t> BtreeIter<'t> {
         bkey_arm::<K>(t.fs(), k)
     }
 
-    /// As peek_slot(), for a key to update through this iterator: the
-    /// iterator comes back shared, for as long as the key is used, as
-    /// peek_slot_typed_shared().
     pub fn peek_slot_shared<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<(&'k Self, BkeySC<'k>), BchError>
     {
@@ -2256,9 +1965,6 @@ impl<'t> BtreeIter<'t> {
         Ok((this, k))
     }
 
-    /// As peek_slot_typed(), for a key to update through this iterator: the
-    /// iterator comes back shared, for as long as the key is used - as the
-    /// for_each loops pass it - so the key can't be moved out from under.
     pub fn peek_slot_typed_shared<'k, K: ?Sized + SumRefinement<AnyVal>>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<(&'k Self, BkeySC<'k, In<K, Validated>>), BchError>
     {
@@ -2273,9 +1979,6 @@ impl<'t> BtreeIter<'t> {
         self.peek_in(t, |iter, t, paths| iter.peek_max_type_in(t, paths, end, flags))
     }
 
-    /// Peek with @peek, under attempt @t: the key, and the iterator it
-    /// borrows, shared - both from the one &mut borrow, so neither outlives
-    /// it and nothing moves the iterator while they're in use.
     pub(super) fn peek_with<'k>(&'k mut self, t: &'k TransAttempt<'t>, paths: &mut Paths<'_>,
                                 peek: impl FnOnce(&mut Self, &TransAttempt<'_>, &mut Paths<'_>) -> Peeked)
         -> Result<Option<(&'k BtreeIter<'t>, BkeySC<'k>)>, BchError>
@@ -2285,8 +1988,6 @@ impl<'t> BtreeIter<'t> {
         Ok(this.key_of(k).map(|k| (this, k)))
     }
 
-    /// peek_slot(), and the iterator with the key, shared: for an update at
-    /// the key's position.
     pub fn peek_slot_with<'k>(&'k mut self, t: &'k TransAttempt<'t>)
         -> Result<Option<(&'k BtreeIter<'t>, BkeySC<'k>)>, BchError>
     {
@@ -2315,30 +2016,20 @@ impl<'t> BtreeIter<'t> {
         self.traverse_in(t, &mut t.trans().paths())
     }
 
-    /// traverse(), its path at the iterator's position, not its search key -
-    /// one past it, for extents.
     pub fn traverse_at_pos(&mut self, t: &TransAttempt<'t>) -> Result<(), BchError> {
         self.traverse_at_pos_in(t, &mut t.trans().paths())
     }
 
-    /// Step past the key just returned: false at the end of the btree.
     pub fn advance(&mut self) -> bool {
         let trans = self.trans;
         self.advance_in(&mut trans.paths())
     }
 
-    /// Step back past the key just returned, for walking backwards: false at
-    /// the start of the btree.
     pub fn rewind(&mut self) -> bool {
         let trans = self.trans;
         self.rewind_in(&mut trans.paths())
     }
 
-    /// @f, under the write lock of the key cache entry at the iterator's
-    /// position, if there is one: cycling it advances the entry's lock
-    /// sequence, so the relock of anything that decided on the key fails.
-    /// The iterator holds its leaf intent locked, so an entry isn't created
-    /// meanwhile - the fill write locks the leaf.
     pub fn with_key_cache_write_lock<R>(&self, t: &TransAttempt<'_>, f: impl FnOnce() -> R)
         -> Result<R, BchError>
     {
@@ -2396,28 +2087,24 @@ impl<'t> BtreeNodeIter<'t> {
         self.raw.peek_node_held(t, t.trans().paths())
     }
 
-    /// peek(), the node held to update its key: btree_node_update_key()
-    /// takes it, with iter().
     #[inline(never)]
     pub(crate) fn peek_ref(&mut self, t: &TransAttempt<'t>) -> Result<Option<BtreeNodeRef>, BchError> {
         Ok(self.peek(t)?.map(|n| BtreeNodeRef::from(n.node())))
     }
 
-    /// At node @b, it and its parent intent locked - not every node to the root,
-    /// which every node write's completion would queue on; btree_node_dying if
-    /// @b's been freed. @b's key is stable - the caller holds @b, or is writing
-    /// it - or what's found may be another node.
+    // @b's key must be stable - @b held, or being written by the caller - or
+    // the node found may be another
     pub(crate) fn at_node(t: &'t TransAttempt<'t>, b: &BtreeNode) -> Result<Self, BchError> {
         let level = b.c.level();
         let pos = Bpos::from(b.key_peek().k.p);
+        // intent on its parent too, not every node to the root: every node
+        // write's completion would queue on that
         let mut iter = BtreeNodeIter::new(t, b.c.btree_id.get(), pos, u32::from(b.c.level.get()) + 2,
                                           b.c.level.get().into(), BtreeIterFlags::INTENT);
         iter.raw.traverse(t)?;
 
-        /* has node been freed? */
         let at = t.trans().paths()[iter.raw.path].l[level].b.as_ptr();
         if !ptr::eq(at.cast_const().cast(), b) {
-            /* node has been freed: */
             assert!(b.flags.dying(Relaxed), "a node no longer where its key is, and not dying");
             return Err(t.fs().err(Errcode::btree_node_dying));
         }
@@ -2443,16 +2130,12 @@ impl<'t> BtreeNodeIter<'t> {
 
 }
 
-/// A node of the cache's, held or not: its memory is there as long as the
-/// filesystem, but once it's let go it may be reused as another node.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BtreeNodeRef {
     raw: NonNull<BtreeNode>,
 }
 
 impl BtreeNodeRef {
-    /// The node's identity, for telling whether it's the same node as
-    /// before.
     pub(crate) fn addr(&self) -> usize {
         self.raw.as_ptr() as usize
     }
@@ -2461,22 +2144,17 @@ impl BtreeNodeRef {
         self.raw.as_ptr()
     }
 
-    /// Whatever node is there now, unless something keeps it this one.
     pub(crate) fn node<'f>(&self, fs: &'f Fs) -> &'f BtreeNode {
         unsafe { cached_node(fs, self.raw.as_ptr()) }
     }
 }
 
-/// A node an iterator returned - backpointer_get_node()'s, say: held by that
-/// iterator's path, as peek_ref()'s is.
 impl From<LockedNode<'_, BtreeNode>> for BtreeNodeRef {
     fn from(b: LockedNode<'_, BtreeNode>) -> Self {
         Self { raw: NonNull::from(b.node()) }
     }
 }
 
-/// The node an iterator's path holds at a level, under a borrow of the path
-/// table: nothing unlocks it while it's had.
 pub struct IterNode<'a> {
     paths: Paths<'a>,
     path:  PathIdx,
@@ -2492,9 +2170,7 @@ impl IterNode<'_> {
         BkeySC::from(self.node().key()).arm::<BtreePtrs>().expect("a btree node's key, its pointer")
     }
 
-    /// Where the bset search tree failed at the path's key, if it did:
-    /// the node's bfloat_to_text(). Peeks the node iterator, moving it past deleted
-    /// keys.
+    // moves the node iterator past deleted keys
     pub fn bfloat_to_text(&mut self, out: &mut Printbuf) {
         let (b, iter) = self.paths[self.path].locked_level_mut(self.level).expect("a node, held by its iterator's path");
         b.btree_node_iter_bfloat_to_text(b.contents(), out, iter);
