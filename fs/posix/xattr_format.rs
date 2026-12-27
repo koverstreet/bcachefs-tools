@@ -16,7 +16,10 @@ pub enum XattrType {
 }
 
 #[sum_refinements::summand]
-#[whole(tail = x_name_and_value: [u8], bkey)]
+#[whole(bkey, sections(
+    name:  [u8] len(x_name_len),
+    value: [u8] len(x_val_len),
+))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Xattr {
@@ -30,5 +33,4 @@ pub struct Xattr {
      * __counted_by(x_name_len) previously caused a false positive
      * detection of an out of bounds write.
      */
-    pub x_name_and_value: [u8; 0],
 }

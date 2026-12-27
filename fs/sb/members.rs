@@ -247,13 +247,13 @@ impl Members<'_> {
 
 impl<S: InPlace> SbFieldMembersV2<S> {
     fn members(&self) -> Option<Strided<'_, Member>> {
-        Strided::new(&self._members, self.member_bytes.get().into())
+        Strided::new(self._members(), self.member_bytes.get().into())
     }
 }
 
 impl<S: InPlace> SbFieldMembersV1<S> {
     fn members(&self) -> Option<Strided<'_, Member>> {
-        Strided::new(&self._members, V1_BYTES)
+        Strided::new(self._members(), V1_BYTES)
     }
 }
 
@@ -267,7 +267,7 @@ pub fn members_v1<S: SbState>(sb: &Sb<S>) -> Option<Members<'_>> {
 
 fn members_v2_mut(mi: &mut SbFieldMembersV2<Validated>) -> Option<StridedMut<'_, Member>> {
     let stride = mi.member_bytes.get().into();
-    StridedMut::new(&mut mi._members, stride)
+    StridedMut::new(mi._members_mut(), stride)
 }
 
 impl DiskSb {
@@ -299,7 +299,7 @@ pub trait SbMembersMut: SbResize {
         for i in 0..nr {
             let m = members_v2(self.sb()).and_then(|v2| v2.get(i)).expect("members_v2: every member");
             let v1 = self.field_mut::<SbFieldMembersV1>().expect("members_v1: just sized");
-            put_member_v1(&mut v1._members, i, &m);
+            put_member_v1(v1._members_mut(), i, &m);
         }
         Ok(())
     }
@@ -318,14 +318,14 @@ pub trait SbMembersMut: SbResize {
             for i in 0..nr {
                 let m = members_v1(self.sb()).and_then(|v1| v1.get(i)).unwrap_or_else(zeroed);
                 let v2 = self.field_mut::<SbFieldMembersV2>().expect("members_v2: just sized");
-                put_member_v1(&mut v2._members, i, &m);
+                put_member_v1(v2._members_mut(), i, &m);
             }
         }
 
         let stride: usize = self.field::<SbFieldMembersV2>()?.member_bytes.get().into();
         if stride < member {
             let mi = self.field_resize::<SbFieldMembersV2>(u64s)?;
-            StridedMut::<Member>::grow(&mut mi._members, nr as usize, stride, member)
+            StridedMut::<Member>::grow(mi._members_mut(), nr as usize, stride, member)
                 .expect("members_v2: validated, and just sized");
             mi.member_bytes = (member as u16).into();
         }
@@ -1467,7 +1467,7 @@ mod tests {
         let u64s = sb_field_u64s::<SbFieldMembersV1>(V1_BYTES * 3);
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
-            put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
+            put_member_v1(sb.field_mut::<SbFieldMembersV1>().unwrap()._members_mut(), i.into(), &member(i));
         }
 
         sb.members_v2_make_whole().unwrap();
@@ -1503,7 +1503,7 @@ mod tests {
         let u64s = sb_field_u64s::<SbFieldMembersV1>(V1_BYTES * 3);
         sb.field_resize::<SbFieldMembersV1>(u64s).unwrap();
         for i in 0..3 {
-            put_member_v1(&mut sb.field_mut::<SbFieldMembersV1>().unwrap()._members, i.into(), &member(i));
+            put_member_v1(sb.field_mut::<SbFieldMembersV1>().unwrap()._members_mut(), i.into(), &member(i));
         }
 
         let mut out = Printbuf::new();

@@ -327,13 +327,13 @@ pub trait BtreePtrVal<'a, S: EntryState>: HasPtrsMut<'a, S> {}
 
 impl<'a, S: EntryState> HasPtrs<'a, S> for &'a Stripe<S> {
     fn entries(self) -> KeyEntries<'a, S> {
-        KeyEntries::Stripe(self.try_block_ptrs().unwrap_or_else(|e| S::err(e).have))
+        KeyEntries::Stripe(S::or_have(self.block_ptrs()))
     }
 }
 
 impl<'a, S: EntryState> HasPtrsEdit<'a, S> for &'a mut Stripe<S> {
     fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
-        KeyEntriesMut::Stripe(self.try_block_ptrs_mut().unwrap_or_else(|e| S::err(e).have))
+        KeyEntriesMut::Stripe(S::or_have(self.block_ptrs_mut()))
     }
 }
 
@@ -341,25 +341,25 @@ macro_rules! entry_lists {
     ($($ty:ident),*) => { $(
         impl<'a, S: EntryState> HasPtrs<'a, S> for &'a $ty<S> {
             fn entries(self) -> KeyEntries<'a, S> {
-                KeyEntries::List(&self.start)
+                KeyEntries::List(self.start())
             }
         }
 
         impl<'a, S: EntryState> HasPtrsEdit<'a, S> for &'a mut $ty<S> {
             fn into_entries_mut(self) -> KeyEntriesMut<'a, S> {
-                KeyEntriesMut::List(&mut self.start)
+                KeyEntriesMut::List(self.start_mut())
             }
         }
 
         impl<'a, S: EntryState> HasPtrsMut<'a, S> for &'a $ty<S> {
             fn list(self) -> &'a EntryList<S> {
-                &self.start
+                self.start()
             }
         }
 
         impl<'a, S: EntryState> HasPtrsMutEdit<'a, S> for &'a mut $ty<S> {
             fn into_list_mut(self) -> &'a mut EntryList<S> {
-                &mut self.start
+                self.start_mut()
             }
         }
     )* };

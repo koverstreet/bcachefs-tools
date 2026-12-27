@@ -39,7 +39,7 @@ use crate::data_structures::dst_room::{collect, DstInit};
 use sum_refinements::sum_refinement;
 use crate::data_structures::dst_room::DstRoomIn;
 use crate::os::{unicode::UnicodeMap, kernel::random_u64};
-use crate::util::vstructs::{InPlace, Unvalidated, Validated};
+use crate::util::vstructs::{InPlace, Unsized, Unvalidated, Validated};
 use crate::c;
 use crate::util::errno::Errno;
 use crate::data::reconcile::format::ExtentReconcile;
@@ -182,7 +182,7 @@ macro_rules! inode_fields_v3 { ($m:ident) => { crate::posix::inode_format::BCH_I
 /// Where an inode_v3's packed fields start, in its value - past the fixed
 /// fields. Unpack reads them from here, not from INODEv3_FIELDS_START, as C
 /// always has: the validate check on that field is all it's used for.
-const V3_FIELDS_OFFSET: usize = offset_of!(InodeV3, repr.fields);
+const V3_FIELDS_OFFSET: usize = <InodeV3<Validated> as Unsized>::TAIL;
 
 /// The packed fields an inode's value ends with, decoded into @u: the first
 /// @nr_fields, in inode_fields_v3!() order if @v3, else inode_fields_v2!(),
@@ -301,7 +301,7 @@ fn try_unpack(k: BkeySC<'_, Inodes<Unvalidated>>)
             u.set_str_hash(v.str_hash());
             u.bi_mode        = umode_t(v.bi_mode.get());
 
-            unpack_fields(&mut u, false, fields_at(offset_of!(InodeV2, repr.fields)),
+            unpack_fields(&mut u, false, fields_at(<InodeV2<Validated> as Unsized>::TAIL),
                           v.nr_fields() as usize, varint_field)
         }
         InodesTyped::inode(i) => {
@@ -311,7 +311,7 @@ fn try_unpack(k: BkeySC<'_, Inodes<Unvalidated>>)
             u.set_str_hash(v.str_hash());
             u.bi_mode        = umode_t(v.bi_mode.get());
 
-            let in_ = fields_at(offset_of!(Inode, repr.fields));
+            let in_ = fields_at(<Inode<Validated> as Unsized>::TAIL);
             let nr_fields = v.nr_fields() as usize;
 
             if v.new_varint() {

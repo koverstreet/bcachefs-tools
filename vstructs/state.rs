@@ -126,6 +126,12 @@ pub trait State: 'static {
     fn map_err<E, F>(e: Self::Err<E>, f: impl FnOnce(E) -> F) -> Self::Err<F>;
 
     fn err<E>(e: Self::Err<E>) -> E;
+
+    type Checked<T, E>;
+
+    fn checked<T, E>(r: Result<T, Self::Err<E>>) -> Self::Checked<T, E>;
+
+    fn or_have<T>(c: Self::Checked<T, Partial<T>>) -> T;
 }
 
 #[inline(always)]
@@ -167,6 +173,16 @@ impl State for Unvalidated {
     fn err<E>(e: E) -> E {
         e
     }
+
+    type Checked<T, E> = Result<T, E>;
+
+    fn checked<T, E>(r: Result<T, E>) -> Result<T, E> {
+        r
+    }
+
+    fn or_have<T>(c: Result<T, Partial<T>>) -> T {
+        c.unwrap_or_else(|p| p.have)
+    }
 }
 
 /// A state validate made: its checks can't fail.
@@ -200,6 +216,19 @@ macro_rules! validated_state {
 
             fn err<E>(e: Infallible) -> E {
                 match e {}
+            }
+
+            type Checked<T, E> = T;
+
+            #[inline(always)]
+            fn checked<T, E>(r: Result<T, Infallible>) -> T {
+                let Ok(v) = r;
+                v
+            }
+
+            #[inline(always)]
+            fn or_have<T>(c: T) -> T {
+                c
             }
         }
     };
@@ -299,6 +328,61 @@ pub fn get_mut<S: State, T>(s: &mut [T], r: Range<usize>) -> Result<&mut [T], S:
     }
 }
 
+/// The T at @r - bytes from the start of a value in state S - of @b, its
+/// memory from @at: a #[whole] type's section.
+///
+/// # Safety
+/// The value is at T's alignment, as long as a multiple of it, and @r starts
+/// at a multiple of it; and its bytes there are a T in S - any are a [Plain],
+/// and a Validated value's List is one its validate checked.
+#[inline(always)]
+pub unsafe fn section<S: State, T: ?Sized + Unsized>(b: &[u8], at: usize, r: Range<usize>)
+    -> Result<&T, S::Err<Partial<&T>>>
+{
+    let of = |b: &[u8]| unsafe { &*T::from_raw(b.as_ptr(), b.len()) };
+    get::<S, _>(b, r.start.wrapping_sub(at)..r.end.saturating_sub(at))
+        .map(of).map_err(|e| S::map_err(e, |p| Partial { have: of(p.have), err: p.err }))
+}
+
+/// # Safety
+/// As section()'s.
+#[inline(always)]
+pub unsafe fn section_mut<S: State, T: ?Sized + Unsized>(b: &mut [u8], at: usize, r: Range<usize>)
+    -> Result<&mut T, S::Err<Partial<&mut T>>>
+{
+    let of = |b: &mut [u8]| unsafe { &mut *T::from_raw_mut(b.as_mut_ptr(), b.len()) };
+    get_mut::<S, _>(b, r.start.wrapping_sub(at)..r.end.saturating_sub(at))
+        .map(of).map_err(|e| S::map_err(e, |p| Partial { have: of(p.have), err: p.err }))
+}
+
+/// Each section of @ranges within the value, @len bytes long, and none
+/// starting before the end of the one before, or of its fields, @tail.
+pub fn check_sections(tail: usize, len: usize, ranges: impl IntoIterator<Item = (&'static str, Option<Range<usize>>)>)
+    -> Result<(), VStructError>
+{
+    let mut end = tail;
+    for (ty, r) in ranges {
+        let Some(r) = r else { continue };
+        if r.start < end {
+            return Err(VStructError::Overlap { ty, at: r.start, end });
+        }
+        end = r.end.max(r.start);
+        if end > len {
+            return Err(VStructError::Overrun { ty, want: end, have: len });
+        }
+    }
+    Ok(())
+}
+
+/// What validate checks of every value before its type's validate: a
+/// #[whole] type's sections each within it, none before the one before - the
+/// ranges its accessors don't check in a value validate made.
+pub trait Sections {
+    fn check_sections(&self) -> Result<(), VStructError> {
+        Ok(())
+    }
+}
+
 pub(crate) fn overrun<T: ?Sized>(r: Range<usize>, have: usize) -> VStructError {
     VStructError::Overrun { ty: core::any::type_name::<T>(), want: r.end, have }
 }
@@ -346,6 +430,7 @@ macro_rules! vstruct_family {
     // as @len, of the header @h, says
     (unsized $name:ident, $head:ident, |$h:ident| $len:expr) => {
         $crate::vstruct_family!(@in_state $name);
+        impl<S: $crate::State> $crate::Sections for $name<S> {}
         $crate::vstruct_family!(@self_sized $name, $head, |$h| $len);
         $crate::vstruct_family!(@state $name, Unvalidated);
         $crate::vstruct_family!(@state $name, Validated);
@@ -727,4 +812,18 @@ macro_rules! vstruct_family {
             const INFO: &'static $crate::typeinfo::StructInfo = <$whole as $crate::typeinfo::TypeInfo>::INFO;
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_sections_bounds() {
+        assert!(matches!(check_sections(8, 16, [("a", Some(24..16))]),
+                         Err(VStructError::Overrun { want: 24, have: 16, .. })));
+        assert!(matches!(check_sections(8, 16, [("a", Some(8..12)), ("b", Some(4..16))]),
+                         Err(VStructError::Overlap { at: 4, end: 12, .. })));
+        assert!(check_sections(8, 16, [("a", Some(8..12)), ("b", None), ("c", Some(16..16))]).is_ok());
+    }
 }

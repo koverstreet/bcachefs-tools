@@ -179,24 +179,24 @@ fn to_text<E: ErrorEntry>(out: &mut Printbuf, entries: &[E]) {
 impl SbFieldOps for SbFieldErrors<Validated> {
     fn validate(_sb: &Sb<Unvalidated>, f: &SbFieldErrors<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        validate(&f.entries, err)
+        validate(f.entries(), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldErrors<Unvalidated>) {
-        to_text(out, &f.entries)
+        to_text(out, f.entries())
     }
 }
 
 impl SbFieldOps for SbFieldErrorsV2<Validated> {
     fn validate(_sb: &Sb<Unvalidated>, f: &SbFieldErrorsV2<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        validate(&f.entries, err)
+        validate(f.entries(), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldErrorsV2<Unvalidated>) {
-        to_text(out, &f.entries)
+        to_text(out, f.entries())
     }
 
     /// The counts, both sections'. Both present means the filesystem was
@@ -206,8 +206,8 @@ impl SbFieldOps for SbFieldErrorsV2<Validated> {
     /// counted twice across a downgrade and upgrade - and the next superblock
     /// write folds everything back into v2.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
-        let v2: &[SbFieldErrorEntryV2] = sb.field::<SbFieldErrorsV2>().map_or(&[], |f| &f.entries);
-        let v1: &[SbFieldErrorEntry]    = sb.field::<SbFieldErrors>().map_or(&[], |f| &f.entries);
+        let v2: &[SbFieldErrorEntryV2] = sb.field::<SbFieldErrorsV2>().map_or(&[], |f| f.entries());
+        let v1: &[SbFieldErrorEntry]    = sb.field::<SbFieldErrors>().map_or(&[], |f| f.entries());
 
         let mut counts = fs.errors.counts.lock();
         counts.clear();
@@ -240,7 +240,7 @@ impl SbFieldOps for SbFieldErrorsV2<Validated> {
         let Some(f) = sb.field_resize::<SbFieldErrorsV2>(u64s) else { return Ok(()) };
 
         // what the resize left there doesn't matter: each entry is overwritten
-        for (d, s) in f.entries.iter_mut().zip(counts.iter()) {
+        for (d, s) in f.entries_mut().iter_mut().zip(counts.iter()) {
             *d = s.into();
         }
 

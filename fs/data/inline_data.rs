@@ -7,7 +7,7 @@
 //! checksum can't say which of its keys went bad.
 
 use crate::alloc::capacity::DiskReservation;
-use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOps, In};
+use crate::btree::bkey::{AnyVal, BkeyS, BkeySC, BkeyV, BkeyVal, BkeyVMut, BkeyOps, In, KeyState};
 use crate::data_structures::dst_room::{collect, DstInit};
 use crate::os::bio::BioRange;
 use sum_refinements::sum_refinement;
@@ -40,36 +40,56 @@ pub trait InlineVal<'a> {
 }
 
 #[sum_refinement(AnyVal)]
-pub trait InlineValMut<'a> {
-    fn into_inline_data_mut(self) -> InlineDataMut<'a>;
+pub trait InlineValMut<'a, S: InPlace> {
+    fn into_inline_data_mut(self) -> InlineDataMut<'a, S>;
 }
 
 macro_rules! inline_vals {
     ($($ty:ident),*; $($csum_ty:ident),*) => {
         $(impl<'a, S: InPlace> InlineVal<'a> for &'a $ty<S> {
             fn inline_data(self) -> InlineDataRef<'a> {
-                InlineDataRef { csum: None, data: &self.data }
+                InlineDataRef { csum: None, data: self.data() }
             }
         }
 
-        impl<'a, S: InPlace> InlineValMut<'a> for &'a mut $ty<S> {
-            fn into_inline_data_mut(self) -> InlineDataMut<'a> {
-                InlineDataMut { csum: None, data: &mut self.data }
+        impl<'a, S: InPlace> InlineValMut<'a, S> for &'a mut $ty<S> {
+            fn into_inline_data_mut(self) -> InlineDataMut<'a, S> {
+                InlineDataMut::$ty(self)
             }
         })*
 
         $(impl<'a, S: InPlace> InlineVal<'a> for &'a $csum_ty<S> {
             fn inline_data(self) -> InlineDataRef<'a> {
-                InlineDataRef { csum: Some(&self.csum), data: &self.data }
+                InlineDataRef { csum: Some(&self.csum), data: self.data() }
             }
         }
 
-        impl<'a, S: InPlace> InlineValMut<'a> for &'a mut $csum_ty<S> {
-            fn into_inline_data_mut(self) -> InlineDataMut<'a> {
-                let v = &mut **self;
-                InlineDataMut { csum: Some(&mut v.csum), data: &mut v.data }
+        impl<'a, S: InPlace> InlineValMut<'a, S> for &'a mut $csum_ty<S> {
+            fn into_inline_data_mut(self) -> InlineDataMut<'a, S> {
+                InlineDataMut::$csum_ty(self)
             }
         })*
+
+        pub enum InlineDataMut<'a, S: InPlace> {
+            $($ty(&'a mut $ty<S>),)*
+            $($csum_ty(&'a mut $csum_ty<S>),)*
+        }
+
+        impl<S: InPlace> InlineDataMut<'_, S> {
+            pub fn data(&mut self) -> &mut [u8] {
+                match self {
+                    $(Self::$ty(v) => v.data_mut(),)*
+                    $(Self::$csum_ty(v) => v.data_mut(),)*
+                }
+            }
+
+            pub fn csum(&mut self) -> Option<&mut InlineDataCsum> {
+                match self {
+                    $(Self::$ty(_) => None,)*
+                    $(Self::$csum_ty(v) => Some(&mut v.csum),)*
+                }
+            }
+        }
     };
 }
 inline_vals!(InlineData, IndirectInlineData; InlineDataV2, IndirectInlineDataV2);
@@ -84,7 +104,7 @@ impl InlineData {
 impl InlineDataV2 {
     /// An inline_data_v2's value: @data, collected, and @csum, its checksum.
     pub fn new(csum: InlineDataCsum, data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
-        collect(InlineDataV2Whole { v: Val { __nothing: [] }, csum, data: [] }, data)
+        collect(InlineDataV2Whole { v: Val { __nothing: [] }, csum }, data)
     }
 }
 
@@ -100,7 +120,7 @@ impl IndirectInlineDataV2 {
     /// An indirect_inline_data_v2's value: no references yet, @data,
     /// collected, and @csum, its checksum.
     pub fn new(csum: InlineDataCsum, data: impl DstInit<[u8]>) -> impl DstInit<In<Self, Validated>> {
-        let head = IndirectInlineDataV2Whole { v: Val { __nothing: [] }, refcount: Le64::new(0), csum, data: [] };
+        let head = IndirectInlineDataV2Whole { v: Val { __nothing: [] }, refcount: Le64::new(0), csum };
         collect(head, data)
     }
 }
@@ -161,15 +181,9 @@ impl<'a> InlineDataRef<'a> {
     }
 }
 
-/// The same, to change: a cut's, or a sanitized dump's.
-pub struct InlineDataMut<'a> {
-    pub csum: Option<&'a mut InlineDataCsum>,
-    pub data: &'a mut [u8],
-}
-
-impl<'a> InlineDataMut<'a> {
+impl<'a, S: InPlace + KeyState> InlineDataMut<'a, S> {
     /// None if it isn't inline data.
-    pub fn of<V: ?Sized + BkeyVal<State: InPlace>>(k: BkeyS<'a, V>) -> Option<Self> {
+    pub fn of<V: ?Sized + BkeyVal<State = S>>(k: BkeyS<'a, V>) -> Option<Self> {
         Some(k.arm::<Inline>()?.into_inline_data_mut())
     }
 }
@@ -261,7 +275,8 @@ async fn poison_task(fs: &Fs, key: BtreeKeyBuf, read_pos: Bpos, record: bool) {
         let Some(k) = iter.peek_slot(t)?.filter(|k| k.and_val_eq(read)) else { return Ok(()) };
 
         let mut n = t.bkey_make_mut_noupdate(k)?;
-        let h = InlineDataMut::of(n.as_s()).and_then(|d| d.csum).expect("inline data with a checksum");
+        let mut d = InlineDataMut::of(n.as_s()).expect("inline data");
+        let h = d.csum().expect("inline data with a checksum");
         if h.poisoned() {
             return Ok(());
         }

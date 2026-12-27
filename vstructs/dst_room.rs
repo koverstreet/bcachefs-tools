@@ -270,6 +270,42 @@ pub fn round_end<A: ?Sized + Unsized>(end: usize, offsets: usize, align: usize) 
     }
 }
 
+/// A #[whole] type's sections, as its with_sections() makes them: zeroes from
+/// @from to @at, bytes from the value's start, then @part, a P made there,
+/// then @rest.
+pub struct SectionsInit<P: ?Sized, I, R> {
+    from: usize,
+    at:   usize,
+    part: I,
+    rest: R,
+    _p:   PhantomData<fn() -> *const P>,
+}
+
+impl<P: ?Sized + Unsized, I: DstInit<P>, R> SectionsInit<P, I, R> {
+    pub fn new(from: usize, at: usize, part: I, rest: R) -> Self {
+        const { assert!(P::ALIGN <= 8, "a section aligned past its value's slot") };
+        assert!(from <= at && at % P::ALIGN == 0, "a section made at {at}, after {from}, or not at its alignment");
+        SectionsInit { from, at, part, rest, _p: PhantomData }
+    }
+}
+
+unsafe impl<P: ?Sized + Unsized, I: DstInit<P>, R: DstInit<[u8]>> DstInit<[u8]> for SectionsInit<P, I, R> {
+    #[inline]
+    fn size(&self) -> usize {
+        self.at - self.from + self.part.size() + self.rest.size()
+    }
+
+    #[inline]
+    fn init(self, mut slot: Slot<'_, [u8]>) -> usize {
+        let gap = self.at - self.from;
+        crate::invariant!(gap <= slot.room());
+        unsafe { slot.base().write_bytes(0, gap) };
+        let n = self.part.init(unsafe { slot.part::<P>(gap) });
+        let m = self.rest.init(unsafe { slot.part::<[u8]>(gap + n) });
+        gap + n + m
+    }
+}
+
 pub fn collect<T, A, I>(head: T::Head, tail: I) -> Collect<T, A, I>
 where
     T: ?Sized + Unsized + SetLen,

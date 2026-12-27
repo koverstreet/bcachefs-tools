@@ -49,7 +49,7 @@ use zerocopy::byteorder::little_endian as le;
  */
 nest! {
     #[sum_refinements::summand]
-    #[whole(tail = name_block: [u8], bkey)]
+    #[whole(bkey, sections(name_block: [u8] to_end))]
     #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]*
     #[derive(BitfieldMembers)]
     #[repr(C, align(8))]
@@ -87,7 +87,6 @@ nest! {
          * C's name block: a union of d_name[] and, with d_casefold set,
          * d_cf_name_block - the arms of DirentNames.
          */
-        pub name_block: [u8; 0],
     }
 }
 
@@ -110,16 +109,14 @@ pub fn dirent_casefold<S: InPlace>(d: &Dirent<S>) -> u8 {
 
 /// The name block of a dirent whose name isn't casefolded: d_name, NUL
 /// padded to the end of the value.
-#[whole(tail = d_name: [u8])]
+#[whole(sections(d_name: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
-pub struct DirentPlain {
-    pub d_name: [u8; 0],
-}
+pub struct DirentPlain {}
 
 /// A casefolded dirent's: C's d_cf_name_block - the names' lengths, then the
 /// name and its casefolded form, d_names[].
-#[whole(tail = d_names: [u8])]
+#[whole(sections(d_names: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
 pub struct DirentCf {
@@ -131,7 +128,6 @@ pub struct DirentCf {
     pub __d_name_len_align: u8,
     pub d_name_len: le::U16,
     pub d_cf_name_len: le::U16,
-    pub d_names: [u8; 0],
 }
 
 /// What a dirent names: its target's file type, as the kernel's DT_* say it -
@@ -232,17 +228,16 @@ impl Dirent {
         bits.set_d_type(d_type);
         bits.set_d_casefold(cf.is_some().into());
 
-        let head = DirentWhole { v: Val { __nothing: [] }, target, bits, name_block: [] };
+        let head = DirentWhole { v: Val { __nothing: [] }, target, bits };
         Ok(match cf {
             None => Either::Left(collect::<In<Self, Validated>, DirentPlain<Validated>, _>(
-                head, collect(DirentPlainWhole { d_name: [] }, name.iter().copied()))),
+                head, collect(DirentPlainWhole {}, name.iter().copied()))),
             Some(cf) => {
                 let lens = DirentCfWhole {
                     d_pad:              0,
                     __d_name_len_align: 0,
                     d_name_len:         (name.len() as u16).into(),
                     d_cf_name_len:      (cf.len() as u16).into(),
-                    d_names:            [],
                 };
                 Either::Right(collect::<In<Self, Validated>, DirentCf<Validated>, _>(
                     head, collect(lens, name.iter().chain(cf).copied())))
@@ -320,9 +315,9 @@ impl<'k> RawNames<'k> {
     /// @k's, a dirent in any state.
     pub fn new<S: KeyState + InPlace>(k: BkeySC<'k, Dirent<S>>) -> Self {
         let (block, lens) = match k.v().typed().expect("a dirent's arm, as either d_casefold has one") {
-            DirentNamesRef::plain(p) => (&p.d_name[..], None),
+            DirentNamesRef::plain(p) => (p.d_name(), None),
             DirentNamesRef::casefold(c) =>
-                (&c.d_names[..], Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
+                (c.d_names(), Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
         };
         let block_len = unpadded(block);
         let (name_len, cf_len) = lens.unwrap_or((block_len, 0));

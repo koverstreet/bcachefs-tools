@@ -326,9 +326,7 @@ impl PersistentCounter {
     }
 }
 
-#[whole(tail = d: [Le64])]
-#[repr(C)]
+#[whole(sections(d: [Le64] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldCounters {
-    pub d: [Le64; 0],
-}
+pub struct SbFieldCounters {}

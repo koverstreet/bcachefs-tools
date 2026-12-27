@@ -1245,7 +1245,7 @@ pub fn entry_btree_id(entry: &Head<JsetEntry>) -> Option<Btree> {
 
 pub fn entry_log_msg(entry: &JsetEntry) -> &[u8] {
     let Ok(JsetEntryRef::log(l)) = entry.typed() else { return &[] };
-    let data = &l.d;
+    let data = l.d();
     let len = data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
     &data[..len]
 }

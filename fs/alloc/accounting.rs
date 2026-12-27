@@ -309,7 +309,7 @@ impl BkeyOps for Accounting {
         bkey_fsck_err_on!(v, pos.as_bytes()[end..].iter().any(|&b| b != 0),
                           accounting_key_junk_at_end, "junk at end of accounting key")?;
 
-        let nr_counters = v.k.v().d.len();
+        let nr_counters = v.k.v().d().len();
         bkey_fsck_err_on!(v, nr_counters == 0 || nr_counters > MAX_COUNTERS,
                           accounting_key_nr_counters_wrong,
                           "accounting key with {nr_counters} counters, should be {}", pos.nr_counters())
@@ -318,11 +318,11 @@ impl BkeyOps for Accounting {
     #[cold]
     fn to_text(out: &mut Printbuf, fs: Option<&Fs>, k: BkeySC<'_, Accounting<Unvalidated>>) {
         key_to_text(out, fs, &DiskAccountingPos::from_bpos(k.k.p));
-        write!(out, " {}", Join(" ", k.v().d.iter().map(|&d| d as i64)));
+        write!(out, " {}", Join(" ", k.v().d().iter().map(|&d| d as i64)));
     }
 
     fn swab(_fs: Option<&Fs>, k: BkeyS<'_, Accounting<Unvalidated>>) {
-        for d in &mut k.into_v_mut().d {
+        for d in k.into_v_mut().d_mut() {
             *d = d.swap_bytes();
         }
     }
@@ -337,7 +337,7 @@ pub(crate) fn mod_normal(t: &TransAttempt<'_>, pos: &DiskAccountingPos, d: &[u64
             return None;
         }
 
-        let counters = &mut k.arm::<Accounting>().expect("an accounting key").v_mut().d;
+        let counters = k.arm::<Accounting>().expect("an accounting key").v_mut().d_mut();
         (counters.len() == d.len()).then(|| {
             for (c, &d) in counters.iter_mut().zip(d) {
                 *c = c.wrapping_add(d);
@@ -400,12 +400,12 @@ pub fn nr_inodes(fs: &Fs) -> u64 {
 }
 
 pub fn is_zero(k: BkeySC<'_>) -> bool {
-    k.arm::<Accounting>().expect("an accounting key").v().d.iter().all(|&d| d == 0)
+    k.arm::<Accounting>().expect("an accounting key").v().d().iter().all(|&d| d == 0)
 }
 
 pub fn accumulate(dst: &mut BkeyI, src: BkeySC<'_>) {
-    let s = &src.arm::<Accounting>().expect("an accounting key").v().d;
-    for (d, s) in dst.arm::<Accounting>().expect("an accounting key").v_mut().d.iter_mut().zip(s) {
+    let s = src.arm::<Accounting>().expect("an accounting key").v().d();
+    for (d, s) in dst.arm::<Accounting>().expect("an accounting key").v_mut().d_mut().iter_mut().zip(s) {
         *d = d.wrapping_add(*s);
     }
 
@@ -428,7 +428,7 @@ impl Fs {
             iter.for_each_max_norestart(t, end, |_, k| {
                 let Some(a) = k.arm::<Accounting>() else { return Ok(LoopFlow::Continue) };
                 if let Ok(DiskAccountingPosRef::dev_data_type(arm)) = DiskAccountingPos::from_bpos(k.k.p).get() {
-                    let d = DevDataTypeCounters::<u64>::from_slice(&a.v().d).map(|v| (v as i64).wrapping_neg());
+                    let d = DevDataTypeCounters::<u64>::from_slice(a.v().d()).map(|v| (v as i64).wrapping_neg());
                     add(t, *arm, d, false)?;
                 }
                 Ok(LoopFlow::Continue)
@@ -477,7 +477,7 @@ pub fn verify_accounting_clean(fs: &Fs) {
     let mut iter = BtreeIter::new(&trans, format::Btree::accounting, POS_MIN, BtreeIterFlags::ALL_SNAPSHOTS);
     let _ = iter.for_each(&trans, |_, _, k| {
         let Some(a) = k.arm::<Accounting>() else { return Ok(LoopFlow::Continue) };
-        let d = &a.v().d;
+        let d = a.v().d();
         let nr = d.len();
 
         let acc_k = DiskAccountingPos::from_bpos(k.k.p);

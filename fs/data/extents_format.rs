@@ -163,11 +163,11 @@ impl ExtentEntryType {
 
 /// An entry's type, from its first word: u32::MAX if it has none.
 pub(crate) fn extent_entry_type<S: InPlace>(e: &AnyExtentEntry<S>) -> u32 {
-    e._data.first().map_or(u32::MAX, |&w| ExtentEntryType::from_one_hot(w).0)
+    e._data().first().map_or(u32::MAX, |&w| ExtentEntryType::from_one_hot(w).0)
 }
 
 pub(crate) fn set_extent_entry_type<S: InPlace>(e: &mut AnyExtentEntry<S>, ty: u32) {
-    if let Some(w) = e._data.first_mut() {
+    if let Some(w) = e._data_mut().first_mut() {
         *w = (*w & !2u64.wrapping_shl(ty).wrapping_sub(1)) | 1u64.wrapping_shl(ty);
     }
 }
@@ -328,15 +328,13 @@ pub struct ExtentFlagsEntry {
 /// An extent entry: as long as the arm its type selects, not the union - or,
 /// of a type newer than this code, as long as the superblock's table says.
 /// A value's entries are a List of them, walked by that table (data/ptrs.rs).
-#[whole(tail = _data: [u64])]
+#[whole(sections(_data: [u64] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct AnyExtentEntry {
-    pub _data: [u64; 0],
-}
+pub struct AnyExtentEntry {}
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
+#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreePtr {
@@ -344,7 +342,7 @@ pub struct BtreePtr {
 }
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
+#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct BtreePtrV2 {
@@ -367,7 +365,7 @@ pub struct BtreePtrV2Flags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, ExtentVal, AllocationVal, DataVal,
                            UserDataVal)]
-#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
+#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Extent {
@@ -428,12 +426,11 @@ pub struct Reservation {
 }
 
 #[sum_refinements::summand(InlineVal, InlineValMut, ExtentVal, AllocationVal, DataVal, UserDataVal)]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InlineData {
     pub v: Val,
-    pub data: [u8; 0],
 }
 
 /*
@@ -465,11 +462,10 @@ pub enum InlineDataCsumFlag {
 }
 
 #[sum_refinements::summand(InlineVal, InlineValMut, ExtentVal, AllocationVal, DataVal, UserDataVal)]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct InlineDataV2 {
     pub v: Val,
     pub csum: InlineDataCsum,
-    pub data: [u8; 0],
 }

@@ -470,6 +470,7 @@ pub enum SbErrorId {
     inline_data_csum_type_bad = 441,
     journal_entry_btree_root_bad_level = 442,
     reflink_p_idx_bad = 443,
+    bkey_val_sections_bad = 448,
 }
 
 #[repr(C)]
@@ -479,12 +480,10 @@ pub struct SbFieldErrorEntry {
     pub last_error_time: Le64,
 }
 
-#[whole(tail = entries: [SbFieldErrorEntry])]
-#[repr(C)]
+#[whole(sections(entries: [SbFieldErrorEntry] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldErrors {
-    pub entries: [SbFieldErrorEntry; 0],
-}
+pub struct SbFieldErrors {}
 
 #[bitfield(Le64)]
 pub struct SbFieldErrorEntryV {
@@ -522,12 +521,10 @@ nest! {
     }
 }
 
-#[whole(tail = entries: [SbFieldErrorEntryV2])]
-#[repr(C)]
+#[whole(sections(entries: [SbFieldErrorEntryV2] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldErrorsV2 {
-    pub entries: [SbFieldErrorEntryV2; 0],
-}
+pub struct SbFieldErrorsV2 {}
 
 impl SbFieldErrorEntryV2 {
     pub const NR_MAX: u64 = (1 << 32) - 1;

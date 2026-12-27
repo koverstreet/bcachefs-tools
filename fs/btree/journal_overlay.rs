@@ -937,8 +937,8 @@ pub(crate) fn keys_sort(fs: &Fs) -> Result<(), BchError> {
         for entry in j.start.iter() {
             let rewind = seq_rewound && entry.level == 0 && !btree_id_is_alloc(entry.btree_id.into());
             let entry_keys = match entry.typed() {
-                Ok(JsetEntryRef::btree_keys(k)) if !rewind => k.start.iter(),
-                Ok(JsetEntryRef::overwrite(k))  if rewind  => k.start.iter(),
+                Ok(JsetEntryRef::btree_keys(k)) if !rewind => k.start().iter(),
+                Ok(JsetEntryRef::overwrite(k))  if rewind  => k.start().iter(),
                 _ => continue,
             };
 

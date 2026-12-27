@@ -39,7 +39,7 @@ pub(crate) struct Delta<'a> {
 
 impl<'a> From<BkeySC<'a, Accounting<Validated>>> for Delta<'a> {
     fn from(k: BkeySC<'a, Accounting<Validated>>) -> Self {
-        Delta { p: k.k.p.into(), d: &k.v().d }
+        Delta { p: k.k.p.into(), d: k.v().d() }
     }
 }
 
@@ -327,7 +327,7 @@ pub(crate) fn accounting_gc_free(fs: &Fs, mark: &mut MarkWrite<'_>) {
 
 fn read_key(fs: &Fs, entries: &mut Vec<Entry>, k: BkeySC<'_>) -> Result<(), BchError> {
     let Some(a) = k.arm::<Accounting>() else { return Ok(()) };
-    let d = &a.v().d;
+    let d = a.v().d();
     let pos = DiskAccountingPos::from_bpos(k.k.p);
 
     if let Some(r) = replicas_entry(&pos).filter(|_| d.iter().any(|&v| v != 0)) {

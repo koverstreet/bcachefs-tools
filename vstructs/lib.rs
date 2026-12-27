@@ -475,6 +475,9 @@ pub enum VStructError {
     Ragged { ty: &'static str, len: usize },
     /// Its tag is @tag, of which its Measure's table has no length.
     UnknownTag { ty: &'static str, tag: u64 },
+    /// @ty, a section of a value, starts at @at, before @end, where what's
+    /// before it ends - the value's fields, or the section before.
+    Overlap { ty: &'static str, at: usize, end: usize },
 }
 
 impl core::fmt::Display for VStructError {
@@ -490,6 +493,8 @@ impl core::fmt::Display for VStructError {
                 write!(f, "{ty}: its header says {len} bytes, not a whole number of its elements or alignment"),
             Self::UnknownTag { ty, tag } =>
                 write!(f, "{ty}: of type {tag}, which its table has no length for"),
+            Self::Overlap { ty, at, end } =>
+                write!(f, "{ty}: at byte {at}, before {end}, where what's before it ends"),
         }
     }
 }

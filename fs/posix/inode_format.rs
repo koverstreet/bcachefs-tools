@@ -10,7 +10,7 @@ pub const BLOCKDEV_INODE_MAX: u32 = 4096;
 pub const BCACHEFS_ROOT_INO: u32 = 4096;
 
 #[sum_refinements::summand(InodeVal, InodeValMut)]
-#[whole(tail = fields: [u8], bkey)]
+#[whole(bkey, sections(fields: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
 pub struct Inode {
@@ -20,11 +20,10 @@ pub struct Inode {
     #[members]
     pub bi_flags: InodeBiFlags,
     pub bi_mode: Le16,
-    pub fields: [u8; 0],
 }
 
 #[sum_refinements::summand(InodeVal, InodeValMut)]
-#[whole(tail = fields: [u8], bkey)]
+#[whole(bkey, sections(fields: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo, BitfieldMembers)]
 pub struct InodeV2 {
@@ -35,11 +34,10 @@ pub struct InodeV2 {
     #[members]
     pub bi_flags: InodeV2BiFlags,
     pub bi_mode: Le16,
-    pub fields: [u8; 0],
 }
 
 #[sum_refinements::summand(InodeVal, InodeValMut)]
-#[whole(tail = fields: [u8], bkey)]
+#[whole(bkey, sections(fields: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct InodeV3 {
@@ -52,7 +50,6 @@ pub struct InodeV3 {
     pub bi_sectors: Le64,
     pub bi_size: Le64,
     pub bi_version: Le64,
-    pub fields: [u8; 0],
 }
 
 #[allow(non_upper_case_globals)]

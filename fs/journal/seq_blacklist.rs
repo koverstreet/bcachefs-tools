@@ -50,12 +50,12 @@ type Section = SbFieldJournalSeqBlacklist<Validated>;
 impl SbFieldOps for Section {
     fn validate(_sb: &Sb<Unvalidated>, f: &SbFieldJournalSeqBlacklist<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        for (i, e) in f.start.iter().enumerate() {
+        for (i, e) in f.start().iter().enumerate() {
             let (start, end) = (e.start.get(), e.end.get());
             sb_err_on!(err, start >= end, invalid_sb_journal_seq_blacklist,
                        "entry {i} start >= end ({start} >= {end})")?;
 
-            if let Some(next) = f.start.get(i + 1).filter(|n| end > n.start.get()) {
+            if let Some(next) = f.start().get(i + 1).filter(|n| end > n.start.get()) {
                 write!(err, "entry {} out of order with next entry ({end} > {})", i + 1, next.start.get());
                 return Err(Errcode::invalid_sb_journal_seq_blacklist.into());
             }
@@ -65,7 +65,7 @@ impl SbFieldOps for Section {
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldJournalSeqBlacklist<Unvalidated>) {
-        out.join(" ", &f.start, |out, e| write!(out, "{}-{}", e.start.get(), e.end.get()));
+        out.join(" ", f.start(), |out, e| write!(out, "{}-{}", e.start.get(), e.end.get()));
         out.newline();
     }
 
@@ -73,7 +73,7 @@ impl SbFieldOps for Section {
     /// no section: nothing's published, and lookups find nothing.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let Some(bl) = sb.field::<Section>() else { return Ok(()) };
-        table_set(fs, sb, &bl.start)
+        table_set(fs, sb, bl.start())
     }
 }
 
@@ -198,7 +198,7 @@ impl Fs {
     pub(crate) fn journal_seq_blacklist_write(&self) -> Result<(), BchError> {
         let mut sb = self.sb_lock();
         let bl = &self.journal_seq_blacklist;
-        let section = sb.field::<Section>().map_or(&[][..], |f| &f.start[..]);
+        let section = sb.field::<Section>().map_or(&[][..], |f| f.start());
         let nr = bl.with(|t| t.len());
         if bl.with(|t| nr == section.len() && Eytzinger0::of(t).iter().zip(section)
                    .all(|(i, e)| t[i].start == e.start.get() && t[i].end == e.end.get())) {
@@ -212,7 +212,7 @@ impl Fs {
             let Some(f) = sb.field_resize::<Section>(sb_field_u64s::<Section>(nr)) else {
                 return self.throw(Errcode::ENOSPC_sb_journal_seq_blacklist);
             };
-            bl.with(|t| for (e, i) in f.start.iter_mut().zip(Eytzinger0::of(t).iter()) {
+            bl.with(|t| for (e, i) in f.start_mut().iter_mut().zip(Eytzinger0::of(t).iter()) {
                 *e = JournalSeqBlacklistEntry { start: Le64::new(t[i].start), end: Le64::new(t[i].end) };
             });
             sb.sb_mut().features |= SbFeatures::journal_seq_blacklist_v3;
@@ -227,7 +227,7 @@ pub fn blacklist_table_initialize(fs: &Fs) -> Result<(), BchError> {
     let sb = fs.sb_lock();
     let Some(bl) = sb.field::<Section>() else { return Ok(()) };
     let newest = usize::from(fs.opts.journal_ignore_blacklist.get());
-    table_set(fs, &sb, &bl.start[..bl.start.len() - newest])
+    table_set(fs, &sb, &bl.start()[..bl.start().len() - newest])
 }
 
 /// At the end of recovery: drop the ranges nothing was found in that are
@@ -236,7 +236,7 @@ pub fn blacklist_table_initialize(fs: &Fs) -> Result<(), BchError> {
 pub(crate) fn blacklist_entries_gc(fs: &Fs, guard: &mut SbLockGuard<'_>) -> bool {
     let mut sb = fs.sb_resize(guard);
     let Some(f) = sb.field_mut::<Section>() else { return false };
-    let bl = &mut f.start;
+    let bl = f.start_mut();
     let nr = bl.len();
 
     let oldest = fs.journal.oldest_seq_found_ondisk.get();

@@ -7,14 +7,13 @@ use cstruct_macros::{bitfield, grown, sized_val, whole, xmacro, BitfieldMembers,
     Plain, TypeInfo};
 
 #[sum_refinements::summand]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct Alloc {
     pub v: Val,
     pub fields: u8,
     pub generation: u8,
-    pub data: [u8; 0],
 }
 
 xmacro! {
@@ -31,7 +30,7 @@ xmacro! {
 }
 
 #[sum_refinements::summand]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct AllocV2 {
@@ -40,7 +39,6 @@ pub struct AllocV2 {
     pub generation: u8,
     pub oldest_gen: u8,
     pub data_type: Le8<DataType>,
-    pub data: [u8; 0],
 }
 
 xmacro! {
@@ -55,7 +53,7 @@ xmacro! {
 }
 
 #[sum_refinements::summand]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct AllocV3 {
@@ -67,7 +65,6 @@ pub struct AllocV3 {
     pub generation: u8,
     pub oldest_gen: u8,
     pub data_type: Le8<DataType>,
-    pub data: [u8; 0],
 }
 
 #[bitfield(Le32)]

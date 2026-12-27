@@ -277,13 +277,14 @@ impl<C: KeyCursor> TransBkey<'_, '_, Extents, C> {
                 v.update_idx(|i| i + sub);
             }
             _ if k.is::<Inline>() => {
-                let d = InlineDataMut::of(k.as_s()).expect("inline data");
-                if let Some(h) = d.csum {
+                let mut d = InlineDataMut::of(k.as_s()).expect("inline data");
+                if let Some(h) = d.csum() {
                     h.offset.set(h.offset.get() + sub as u32);
                 } else {
-                    let sub = (sub << 9).min(d.data.len() as u64) as usize;
+                    let data = d.data();
+                    let sub = (sub << 9).min(data.len() as u64) as usize;
 
-                    d.data.copy_within(sub.., 0);
+                    data.copy_within(sub.., 0);
                     new_val_u64s -= sub / size_of::<u64>();
                 }
             }

@@ -287,9 +287,7 @@ pub struct RecoveryPassEntryFlags {
     __:             u31,
 }
 
-#[whole(tail = start: [RecoveryPassEntry])]
-#[repr(C)]
+#[whole(sections(start: [RecoveryPassEntry] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldRecoveryPasses {
-    pub start: [RecoveryPassEntry; 0],
-}
+pub struct SbFieldRecoveryPasses {}

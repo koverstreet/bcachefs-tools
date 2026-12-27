@@ -11,12 +11,13 @@
 use crate::btree::bkey::prelude::*;
 pub use crate::posix::xattr_format::XattrType;
 use core::ffi::CStr;
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 
 use crate::posix::{acl, inode};
+use crate::util::vstructs::Unsized;
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{pos, BKEY_U64S, BkeyI, BkeySC, In, POS_MIN};
-use crate::data_structures::dst_room::{collect, DstInit};
+use crate::data_structures::dst_room::DstInit;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags, TransAttempt, UpdateTriggerFlags};
 use crate::types::Le16;
 use crate::format::MetadataVersion;
@@ -84,7 +85,7 @@ pub struct XattrKey<'k> {
 // ── The value ────────────────────────────────────────────────────────────
 
 /// Where the name starts - the value follows it.
-const NAME_OFFSET: usize = offset_of!(Xattr, repr.x_name_and_value);
+const NAME_OFFSET: usize = <Xattr<Validated> as Unsized>::TAIL;
 
 /// The u64s of value an xattr with these takes: as xattr_val_u64s().
 pub fn val_u64s(name_len: usize, val_len: usize) -> usize {
@@ -127,10 +128,6 @@ impl<S: InPlace> Xattr<S> {
 }
 
 impl Xattr<Validated> {
-    pub fn name(&self) -> &[u8] {
-        &self.x_name_and_value[..self.x_name_len as usize]
-    }
-
     /// What it's hashed and looked up by.
     fn key(&self) -> (XattrType, &[u8]) {
         (self.ty(), self.name())
@@ -139,8 +136,7 @@ impl Xattr<Validated> {
 
 /// @k's value - @k an xattr, valid.
 pub fn value(k: BkeySC<'_, Xattr<Validated>>) -> &[u8] {
-    let x = k.v();
-    &x.x_name_and_value[x.x_name_len as usize..][..x.x_val_len.get() as usize]
+    k.v().value()
 }
 
 impl Xattr {
@@ -157,9 +153,8 @@ impl Xattr {
                 x_type:           ty.0 as u8,
                 x_name_len:       name.len() as u8,
                 x_val_len:        Le16::from(val_len as u16),
-                x_name_and_value: [],
             };
-            collect(head, name.iter().copied().chain(val))
+            Self::with_sections(head, name.iter().copied(), val)
         })
     }
 }
@@ -181,11 +176,8 @@ pub fn to_text(out: &mut Printbuf, k: BkeySC<'_, Xattr<Unvalidated>>) {
         None                         => write!(out, "(unknown type {})", ty.0),
     }
 
-    let bytes    = &x.x_name_and_value;
-    let name_len = (x.x_name_len as usize).min(bytes.len());
-    let val_len  = (x.x_val_len.get() as usize).min(bytes.len() - name_len);
-    let (name, value) = bytes.split_at(name_len);
-    let value = &value[..val_len];
+    let name  = x.name().unwrap_or_else(|p| p.have);
+    let value = x.value().unwrap_or_else(|p| p.have);
 
     out.write_bytes(to_nul(name));
     write!(out, ":");
@@ -217,7 +209,7 @@ impl crate::btree::bkey::BkeyOps for Xattr {
                           "invalid type ({})", x.x_type)?;
 
         // within the value, by the size checked above
-        let name = &x.x_name_and_value[..name_len];
+        let name = x.name().unwrap_or_else(|p| p.have);
         bkey_fsck_err_on!(v, name.contains(&0), xattr_name_invalid_chars,
                           "xattr name has invalid characters")
     }
@@ -562,4 +554,28 @@ pub fn bcachefs_set(v: &InodeInfo, name: &[u8], value: Option<&[u8]>,
         v.v.casefold_changed();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::btree::bkey_buf::BkeyBuf;
+    use crate::format::Bkey;
+    use crate::util::vstructs::ArmRef;
+
+    #[test]
+    fn sections_where_c_has_them() {
+        assert_eq!(NAME_OFFSET, 4);
+
+        let k = BkeyBuf::from_key(BkeyI::with_header(Bkey::new(),
+            Xattr::new(XattrType::USER, b"name", *b"value").expect("a small xattr")));
+        let k = BkeySC::from(&k);
+        let x = k.arm::<Xattr>().expect("an xattr");
+        assert_eq!((x.v().name(), x.v().value()), (&b"name"[..], &b"value"[..]));
+        assert_eq!(&k.val_bytes()[4..13], b"namevalue");
+
+        let short = <Xattr<Unvalidated> as ArmRef>::arm_ref(&k.val_bytes()[..8]).expect("an xattr's head");
+        assert_eq!(short.name().ok(), Some(&b"name"[..]));
+        assert!(matches!(short.value(), Err(p) if p.have.is_empty()));
+    }
 }

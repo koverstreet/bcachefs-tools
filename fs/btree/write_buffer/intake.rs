@@ -221,7 +221,7 @@ impl<'a> Intake<'a> {
          * compact / sort — run with inc.lock held).
          */
         for i in self.btree(WbBtree::accounting).inc.accounting.iter_mut() {
-            (&mut i.k).arm::<accounting::Accounting>().expect("an accounting key").v_mut().d.fill(0);
+            (&mut i.k).arm::<accounting::Accounting>().expect("an accounting key").v_mut().d_mut().fill(0);
         }
     }
 
@@ -388,7 +388,7 @@ impl<'a> Intake<'a> {
     pub fn entry(&mut self, i: &mut JsetEntry) -> Result<(), BchError> {
         let btree = Btree(i.btree_id.into());
         let keys = i.arm::<jset_entry_write_buffer_keys<Validated>>().expect("a write buffer keys entry");
-        for k in keys.start.iter() {
+        for k in keys.start().iter() {
             self.key_to_wb(btree, k)?;
         }
 

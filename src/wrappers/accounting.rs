@@ -119,7 +119,7 @@ fn parse_accounting_entries(data: &[u8]) -> anyhow::Result<Vec<AccountingEntry>>
             if need_swab {
                 p.swab();
             }
-            Ok(AccountingEntry { pos: DiskAccountingPos::from_bpos(p), counters: a.v().d.to_vec() })
+            Ok(AccountingEntry { pos: DiskAccountingPos::from_bpos(p), counters: a.v().d().to_vec() })
         })
         .collect()
 }

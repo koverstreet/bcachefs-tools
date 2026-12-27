@@ -2568,11 +2568,11 @@ mod tests {
 
         let mut sb = SbHandle::default();
         sb.sb_realloc(0).unwrap();
-        for (i, e) in sb.field_resize::<E>(sb_field_u64s::<E>(2)).unwrap().entries.iter_mut().enumerate() {
+        for (i, e) in sb.field_resize::<E>(sb_field_u64s::<E>(2)).unwrap().entries_mut().iter_mut().enumerate() {
             e.v.set_id(SbErrorId(3 + i as u32));
             e.v.set_nr(1);
         }
-        for (i, d) in sb.field_resize::<Ctrs>(sb_field_u64s::<Ctrs>(3)).unwrap().d.iter_mut().enumerate() {
+        for (i, d) in sb.field_resize::<Ctrs>(sb_field_u64s::<Ctrs>(3)).unwrap().d_mut().iter_mut().enumerate() {
             *d = (100 + i as u64).into();
         }
         sb.field_resize::<E>(sb_field_u64s::<E>(2) + 1);
@@ -2596,10 +2596,10 @@ mod tests {
 
         let sb = sb_in(plain_bytes_mut(&mut *s));
         assert_eq!(sb.as_bytes().len(), len - 8);
-        let ids: Vec<SbErrorId> = Unvalidated::field::<SbFieldErrorsV2>(sb).unwrap().entries.iter()
+        let ids: Vec<SbErrorId> = Unvalidated::field::<SbFieldErrorsV2>(sb).unwrap().entries().iter()
             .map(|e| e.v.id()).collect();
         assert_eq!(ids, [SbErrorId(3), SbErrorId(4)]);
-        let d: Vec<u64> = Unvalidated::field::<SbFieldCounters>(sb).unwrap().d.iter().map(|d| d.get()).collect();
+        let d: Vec<u64> = Unvalidated::field::<SbFieldCounters>(sb).unwrap().d().iter().map(|d| d.get()).collect();
         assert_eq!(d, [100, 101, 102]);
     }
 }

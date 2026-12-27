@@ -106,8 +106,8 @@ fn journal_entries<R>(t: &TransAttempt<'_>,
 /// A btree_keys or write_buffer_keys entry's keys: none of any other's.
 fn entry_keys<'e>(e: &'e JsetEntry<Validated>) -> impl Iterator<Item = &'e BkeyI> {
     match e.typed() {
-        Ok(JsetEntryRef::btree_keys(k))        => Some(k.start.iter()),
-        Ok(JsetEntryRef::write_buffer_keys(k)) => Some(k.start.iter()),
+        Ok(JsetEntryRef::btree_keys(k))        => Some(k.start().iter()),
+        Ok(JsetEntryRef::write_buffer_keys(k)) => Some(k.start().iter()),
         _ => None,
     }.into_iter().flatten()
 }
@@ -295,7 +295,7 @@ impl BtreeTrans<'_> {
                     break;
                 }
                 let a = k.arm::<Accounting>().expect("an accounting key");
-                accounting_mem::trans_commit_revert(t, mark, a.k.p.into(), &a.v.d, flags);
+                accounting_mem::trans_commit_revert(t, mark, a.k.p.into(), a.v.d(), flags);
             }
         })
     }
@@ -486,7 +486,7 @@ impl BtreeTrans<'_> {
 
         self.accounting.with(|keys| keys.iter().with_offsets().try_for_each(|(at, k)| {
             let a = k.arm::<Accounting>().expect("an accounting key");
-            let usage = mem_add(self.fs(), Delta { p: a.k.p.into(), d: &a.v.d }, false, mark).map_err(|err| (err, at))?;
+            let usage = mem_add(self.fs(), Delta { p: a.k.p.into(), d: a.v.d() }, false, mark).map_err(|err| (err, at))?;
             self.fs_usage_delta_add(usage);
             Ok(())
         }))
@@ -813,7 +813,7 @@ impl BtreeTrans<'_> {
 
             let hooked = self.accounting.try_for_each_mut(|at, k| {
                 let a = k.arm::<Accounting>().expect("an accounting key");
-                accounting_mem::trans_commit_hook(t, &mut mark, res, &mut a.k, &a.v.d, at / size_of::<u64>(), flags)
+                accounting_mem::trans_commit_hook(t, &mut mark, res, &mut a.k, a.v.d(), at / size_of::<u64>(), flags)
                     .map_err(|err| (err, at))
             });
             if let Err((err, at)) = hooked {

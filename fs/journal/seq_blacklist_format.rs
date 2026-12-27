@@ -10,9 +10,7 @@ pub struct JournalSeqBlacklistEntry {
     pub end: Le64,
 }
 
-#[whole(tail = start: [JournalSeqBlacklistEntry])]
-#[repr(C)]
+#[whole(sections(start: [JournalSeqBlacklistEntry] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldJournalSeqBlacklist {
-    pub start: [JournalSeqBlacklistEntry; 0],
-}
+pub struct SbFieldJournalSeqBlacklist {}

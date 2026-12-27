@@ -255,8 +255,8 @@ impl<S: SbState> Sb<S> {
     pub fn replicas_entries(&self) -> impl Iterator<Item = SbEntry<'_>> {
         let v1 = S::field::<SbFieldReplicas>(self);
         let v0 = v1.is_none().then(|| S::field::<SbFieldReplicasV0>(self)).flatten();
-        v1.into_iter().flat_map(|f| f.start.iter().map(SbEntry::from))
-            .chain(v0.into_iter().flat_map(|f| f.start.iter().map(SbEntry::from)))
+        v1.into_iter().flat_map(|f| f.start().iter().map(SbEntry::from))
+            .chain(v0.into_iter().flat_map(|f| f.start().iter().map(SbEntry::from)))
     }
 
     pub fn has_journal(&self) -> bool {
@@ -533,12 +533,12 @@ impl ReplicasCpu {
         if self.entries().any(|e| e.nr_required != 1) {
             let bytes = self.entries().map(|e| e.as_bytes().len()).sum();
             let Some(f) = section::<SbFieldReplicas>(sb, bytes, SbFieldType::replicas_v0) else { return false };
-            f.start.rewrite(|w| self.entries().try_for_each(|e| w.push(CopyOf(e)))).expect(what);
+            f.start_mut().rewrite(|w| self.entries().try_for_each(|e| w.push(CopyOf(e)))).expect(what);
         } else {
             // v0's entries are v1's without nr_required
             let bytes = self.entries().map(|e| e.as_bytes().len() - 1).sum();
             let Some(f) = section::<SbFieldReplicasV0>(sb, bytes, SbFieldType::replicas) else { return false };
-            f.start.rewrite(|w| self.entries().try_for_each(|e| {
+            f.start_mut().rewrite(|w| self.entries().try_for_each(|e| {
                 let mut h = Head::<ReplicasEntryV0>::default();
                 h.data_type.set(e.data_type.get());
                 w.push(collect(h, e.devs.iter().copied()))
@@ -615,12 +615,12 @@ fn section_to_text<'a>(out: &mut Printbuf, entries: impl Iterator<Item = SbEntry
 impl SbFieldOps for SbFieldReplicas<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldReplicas<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        section_validate(sb, || f.start.iter().map(SbEntry::from), err)
+        section_validate(sb, || f.start().iter().map(SbEntry::from), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldReplicas<Unvalidated>) {
-        section_to_text(out, f.start.iter().map(SbEntry::from))
+        section_to_text(out, f.start().iter().map(SbEntry::from))
     }
 
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
@@ -632,23 +632,23 @@ impl SbFieldOps for SbFieldReplicas<Validated> {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        Some(SECTION_HEAD + SbFieldReplicas::<Unvalidated>::arm_ref(b)?.start.entries_len())
+        Some(SECTION_HEAD + SbFieldReplicas::<Unvalidated>::arm_ref(b)?.start().entries_len())
     }
 }
 
 impl SbFieldOps for SbFieldReplicasV0<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldReplicasV0<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        section_validate(sb, || f.start.iter().map(SbEntry::from), err)
+        section_validate(sb, || f.start().iter().map(SbEntry::from), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldReplicasV0<Unvalidated>) {
-        section_to_text(out, f.start.iter().map(SbEntry::from))
+        section_to_text(out, f.start().iter().map(SbEntry::from))
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        Some(SECTION_HEAD + SbFieldReplicasV0::<Unvalidated>::arm_ref(b)?.start.entries_len())
+        Some(SECTION_HEAD + SbFieldReplicasV0::<Unvalidated>::arm_ref(b)?.start().entries_len())
     }
 }
 

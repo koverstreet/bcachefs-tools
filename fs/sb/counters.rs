@@ -202,7 +202,7 @@ impl SbFieldOps for SbFieldCounters<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldCounters<Unvalidated>) {
         for &c in PersistentCounter::ALL {
-            if let Some(v) = f.d.get(slot(c)) {
+            if let Some(v) = f.d().get(slot(c)) {
                 prt!(out, "{c} \t{}\n", v.get());
             }
         }
@@ -210,7 +210,7 @@ impl SbFieldOps for SbFieldCounters<Validated> {
 
     /// The counts now; those it has no slot for are left as they are.
     fn to_cpu(fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
-        let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| &f.d);
+        let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| f.d());
         for &c in PersistentCounter::ALL {
             if let Some(v) = d.get(slot(c)) {
                 fs.counters.set_now(c, v.get());
@@ -229,7 +229,7 @@ impl SbFieldOps for SbFieldCounters<Validated> {
         let Some(f) = sb.field_mut::<SbFieldCounters>() else { return Ok(()) };
 
         for &c in PersistentCounter::ALL {
-            if let Some(d) = f.d.get_mut(slot(c)) {
+            if let Some(d) = f.d_mut().get_mut(slot(c)) {
                 *d = Le64::new(fs.counters.now(c));
             }
         }
@@ -253,7 +253,7 @@ pub fn counters_init(fs: &Fs) {
     let mut sb = fs.sb_lock();
     let _ = SbFieldCounters::<Validated>::to_cpu(fs, &mut sb);
 
-    let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| &f.d);
+    let d: &[Le64] = sb.field::<SbFieldCounters>().map_or(&[], |f| f.d());
     for &c in PersistentCounter::ALL {
         fs.counters.mount[c].store(d.get(slot(c)).map_or(0, |v| v.get()), Relaxed);
     }

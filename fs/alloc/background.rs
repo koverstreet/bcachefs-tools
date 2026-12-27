@@ -512,7 +512,7 @@ use crate::opts::data_type_str;
 use crate::os::kernel::{outline_cold, unlikely, READ, WRITE};
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::rcu::read_lock;
-use crate::util::vstructs::{InPlace, Unvalidated, Validated};
+use crate::util::vstructs::{InPlace, Unsized, Unvalidated, Validated};
 use crate::util::{varint, Join, Printbuf, ToText};
 use crate::{bkey_fsck_err_on, btree_trans, prt};
 
@@ -604,7 +604,7 @@ BCH_ALLOC_FIELDS_V1!(alloc_v1_fields);
 impl AllocUnpacked {
     fn v1(a: BkeySC<'_, Alloc<Unvalidated>>) -> Self {
         let v = a.v();
-        Self { generation: v.generation, ..Default::default() }.v1_fields(v.fields, &v.data)
+        Self { generation: v.generation, ..Default::default() }.v1_fields(v.fields, v.data())
     }
 
     fn v2(a: BkeySC<'_, AllocV2<Unvalidated>>) -> Option<Self> {
@@ -614,7 +614,7 @@ impl AllocUnpacked {
             oldest_gen: v.oldest_gen,
             data_type:  v.data_type.to_int(),
             ..Default::default()
-        }.varint_fields(&v.data, v.nr_fields)
+        }.varint_fields(v.data(), v.nr_fields)
     }
 
     fn v3(a: BkeySC<'_, AllocV3<Unvalidated>>) -> Option<Self> {
@@ -626,7 +626,7 @@ impl AllocUnpacked {
             data_type:    v.data_type.to_int(),
             need_discard: v.need_discard(),
             ..Default::default()
-        }.varint_fields(&v.data, v.nr_fields)
+        }.varint_fields(v.data(), v.nr_fields)
     }
 
     /// @k, an alloc key before v4 - zeroed, if it isn't one.
@@ -650,7 +650,7 @@ fn alloc_v1_val_u64s(a: &Alloc<Unvalidated>) -> usize {
         .filter(|&(i, _)| a.fields & 1 << i != 0)
         .map(|(_, &bytes)| bytes)
         .sum();
-    (offset_of!(Alloc, repr.data) + fields).div_ceil(size_of::<u64>())
+    (<Alloc<Validated> as Unsized>::TAIL + fields).div_ceil(size_of::<u64>())
 }
 
 /// Alloc key @k, of whatever version, as a current one - one that isn't an

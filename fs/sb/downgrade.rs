@@ -31,7 +31,7 @@ impl SbFieldOps for Section {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldDowngrade<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
         let sb_major = sb.version.get().major();
-        for e in f.start.iter() {
+        for e in f.start().iter() {
             let major = e.version.get().major();
             sb_err_on!(err, major != sb_major, invalid_sb_downgrade,
                        "downgrade entry with mismatched major version ({major} != {sb_major})")?;
@@ -45,7 +45,7 @@ impl SbFieldOps for Section {
             out.tabstop_push(16);
         }
 
-        for e in f.start.iter() {
+        for e in f.start().iter() {
             prt!(out, "version:\t{}\n", e.version.get());
 
             prt!(out, "recovery passes:\t{}\n", e.recovery_passes);
@@ -57,7 +57,7 @@ impl SbFieldOps for Section {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        Some(SECTION_HEAD + SbFieldDowngrade::<Unvalidated>::arm_ref(b)?.start.entries_len())
+        Some(SECTION_HEAD + SbFieldDowngrade::<Unvalidated>::arm_ref(b)?.start().entries_len())
     }
 
     /// downgrade_entries(): what this version knows. As C, failing leaves
@@ -90,7 +90,7 @@ impl SbFieldOps for Section {
             let _ = fs.err(Errcode::ENOSPC_sb_downgrade);
             return Ok(());
         };
-        d.start.rewrite(|w| table.iter().try_for_each(|e| w.push(collect(e.head, e.errors.iter().copied()))))
+        d.start_mut().rewrite(|w| table.iter().try_for_each(|e| w.push(collect(e.head, e.errors.iter().copied()))))
             .expect("a downgrade section sized for its entries");
         Ok(())
     }
@@ -342,7 +342,7 @@ pub(crate) fn sb_set_downgrade(sb: &mut SbLockGuard<'_>, new_minor: u32, old_min
 
     let mut passes = RecoveryPassStables::empty();
     let mut silent = SbErrorIds::empty();
-    for e in d.start.iter() {
+    for e in d.start().iter() {
         let minor = e.version.get().minor();
         if !(new_minor < minor && minor <= old_minor) {
             continue;

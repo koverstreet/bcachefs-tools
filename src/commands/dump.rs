@@ -227,10 +227,10 @@ fn sanitize_val(fs: &Fs, mut k: AnyKeyS<'_, Unvalidated>, opts: SanitizeOpts) ->
     match k.k.key_type() {
         BTREE_PTR | BTREE_PTR_V2 if opts.single_replica => derep(fs, k),
         _ if opts.sanitize && k.is::<Inline>() => {
-            if let Some(d) = InlineDataMut::of(k.as_s()) {
-                d.data.fill(0);
+            if let Some(mut d) = InlineDataMut::of(k.as_s()) {
+                d.data().fill(0);
                 // zeroed, so no checksum: else every read of it fails
-                if let Some(h) = d.csum {
+                if let Some(h) = d.csum() {
                     *h = InlineDataCsum { flags: h.flags, offset: h.offset, ..Default::default() };
                 }
             }
@@ -242,7 +242,7 @@ fn sanitize_val(fs: &Fs, mut k: AnyKeyS<'_, Unvalidated>, opts: SanitizeOpts) ->
             let (casefold, len) = (raw.casefold, raw.name_len + raw.cf_len);
 
             let v = d.into_v_mut();
-            let names = if casefold { &mut v.casefold_mut().d_names } else { &mut v.plain_mut().d_name };
+            let names = if casefold { v.casefold_mut().d_names_mut() } else { v.plain_mut().d_name_mut() };
             let len = len.min(names.len());
             names[..len].fill(b'X');
             true

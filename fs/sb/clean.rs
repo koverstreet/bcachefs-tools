@@ -38,7 +38,7 @@ impl SbFieldOps for Section {
         write!(out, "flags:          {:x}\n", f.flags.get());
         write!(out, "journal_seq:    {}\n", f.journal_seq.get());
 
-        for e in f.start.iter() {
+        for e in f.start().iter() {
             if e.type_() == JsetEntryType::btree_keys && e.u64s() == 0 {
                 continue;
             }
@@ -48,7 +48,7 @@ impl SbFieldOps for Section {
     }
 
     fn entries_end(b: &[u8]) -> Option<usize> {
-        Some(SECTION_HEAD + SbFieldClean::<Unvalidated>::arm_ref(b)?.start.entries_len())
+        Some(SECTION_HEAD + SbFieldClean::<Unvalidated>::arm_ref(b)?.start().entries_len())
     }
 }
 
@@ -65,7 +65,7 @@ fn validate_late(fs: &Fs, version: MetadataVersion, big_endian: bool, f: &mut Se
     from.set_from(BkeyValidateFrom::superblock);
     from.set_flags(if write { ValidateFlags::write } else { ValidateFlags::empty() });
 
-    for e in f.start.iter_mut() {
+    for e in f.start_mut().iter_mut() {
         journal_entry_validate(fs, plain_bytes_mut(unsafe { unvalidated_mut(e) }), version, big_endian, from)?;
     }
     Ok(())
@@ -106,7 +106,7 @@ fn btree_root<'a>(mut entries: impl Iterator<Item = &'a JsetEntry>, id: u32)
         Ok(JsetEntryRef::btree_root(r)) if u32::from(e.btree_id) == id => Some((e, r)),
         _ => None,
     })?;
-    Some((e.level, r.start.iter().next()))
+    Some((e.level, r.start().iter().next()))
 }
 
 /// A btree root's key in an error message.
@@ -136,7 +136,7 @@ impl Fs {
         }
 
         for id in 0..Btree::NR {
-            let sb = btree_root(clean.start.iter(), id);
+            let sb = btree_root(clean.start().iter(), id);
             let journal = btree_root(j.start.iter(), id);
             if sb.is_none() && journal.is_none() {
                 continue;
@@ -208,7 +208,7 @@ pub(crate) fn fs_mark_clean(fs: &Fs, guard: &mut SbLockGuard<'_>) {
     // Trying to catch outstanding bug:
     assert!(f.journal_seq.get() <= i64::MAX as u64, "journal seq {} past S64_MAX", f.journal_seq.get());
 
-    if f.start.rewrite(|w| super_entries_add_common(fs, w)
+    if f.start_mut().rewrite(|w| super_entries_add_common(fs, w)
                                .and_then(|()| btree_roots_to_journal_entries(fs, w, Btrees::empty())))
         .is_err() {
         fs.log().err(message!(
@@ -234,7 +234,7 @@ pub fn strip_alloc(fs: &Fs, guard: &mut SbLockGuard<'_>) {
         let mut sb = fs.sb_resize(guard);
 
         let f = sb.field_mut::<Section>().expect("a clean filesystem's clean section");
-        let kept = f.start.retain_front(|e| !(e.type_() == JsetEntryType::btree_root &&
+        let kept = f.start_mut().retain_front(|e| !(e.type_() == JsetEntryType::btree_root &&
                                                btree_id_is_alloc(e.btree_id.into())));
         sb.field_resize::<Section>(((SECTION_HEAD + kept) / size_of::<u64>()) as u32);
 

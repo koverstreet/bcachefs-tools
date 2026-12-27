@@ -2,9 +2,7 @@
 
 use cstruct_macros::{whole, MaybeZeroable, Plain, TypeInfo};
 
-#[whole(tail = d: [u8])]
+#[whole(sections(d: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldExtentTypeU64s {
-    pub d: [u8; 0],
-}
+pub struct SbFieldExtentTypeU64s {}

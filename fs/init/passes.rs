@@ -261,7 +261,7 @@ impl SbFieldOps for SbFieldRecoveryPasses<Validated> {
         }
 
         write!(out, "Pass\tLast run\tLast runtime\n");
-        for (stable, e) in r.start.iter().enumerate().filter(|(_, e)| e.last_run.get() != 0) {
+        for (stable, e) in r.start().iter().enumerate().filter(|(_, e)| e.last_run.get() != 0) {
             prt!(out, "{}\t{}\t{}{}\n", RecoveryPassStable(stable as u32), DateTime(e.last_run.get() as i64),
                  Nsecs(u64::from(e.last_runtime.get()) * NSEC_PER_SEC),
                  if e.no_ratelimit() { " (no ratelimit)" } else { "" });
@@ -274,7 +274,7 @@ type Section = SbFieldRecoveryPasses<Validated>;
 const SELF_HEAL_RATELIMIT: u32 = 100;
 
 fn entry(sb: &Sb, pass: Pass) -> Option<RecoveryPassEntry> {
-    sb.field::<Section>()?.start.get(pass.stable().0 as usize).copied()
+    sb.field::<Section>()?.start().get(pass.stable().0 as usize).copied()
 }
 
 fn entry_mut<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, pass: Pass) -> Option<&'a mut RecoveryPassEntry> {
@@ -284,7 +284,7 @@ fn entry_mut<'a>(fs: &Fs, sb: &'a mut SbLockGuard<'_>, pass: Pass) -> Option<&'a
         fs.log().err(message!("error creating recovery_passes sb section"));
         return None;
     }
-    Some(&mut sb.field_mut::<Section>().expect("recovery_passes: just made").start[stable])
+    Some(&mut sb.field_mut::<Section>().expect("recovery_passes: just made").start_mut()[stable])
 }
 
 pub fn entry_ratelimited(e: &RecoveryPassEntry, runtime_fraction: u32) -> bool {

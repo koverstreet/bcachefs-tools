@@ -182,18 +182,16 @@ pub enum MemberInitialized {
     pre_journal_alloc = 4,
 }
 
-#[whole(tail = _members: [u8])]
-#[repr(C)]
+/* Members are now variable size */
+#[whole(sections(_members: [u8] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldMembersV1 {
-    pub _members: [Member; 0], //Members are now variable size
-}
+pub struct SbFieldMembersV1 {}
 
-#[whole(tail = _members: [u8])]
-#[repr(C)]
+#[whole(sections(_members: [u8] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldMembersV2 {
     pub member_bytes: Le16, //size of single member entry
     pub pad: [u8; 6],
-    pub _members: [Member; 0],
 }

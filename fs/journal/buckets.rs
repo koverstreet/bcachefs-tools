@@ -388,8 +388,8 @@ fn sb_buckets(sb: &Sb) -> impl Iterator<Item = u64> + '_ {
     let v2 = sb.field::<SbFieldJournalV2>();
     let v1 = sb.field::<SbFieldJournal>().filter(|_| v2.is_none());
 
-    v2.into_iter().flat_map(|j| &j.d).flat_map(|d| d.start.get()..d.start.get() + d.nr.get())
-        .chain(v1.into_iter().flat_map(|j| &j.buckets).map(|b| b.get()))
+    v2.into_iter().flat_map(|j| j.d()).flat_map(|d| d.start.get()..d.start.get() + d.nr.get())
+        .chain(v1.into_iter().flat_map(|j| j.buckets()).map(|b| b.get()))
 }
 
 /// @ca's buckets, from its superblock @sb, the first time it comes online.

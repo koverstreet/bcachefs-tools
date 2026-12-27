@@ -841,12 +841,10 @@ pub const SINGLE_DEVICE_SB_FIELDS: SbFieldTypes =
 
 /* BCH_SB_FIELD_journal: */
 
-#[whole(tail = buckets: [Le64])]
-#[repr(C)]
+#[whole(sections(buckets: [Le64] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldJournal {
-    pub buckets: [Le64; 0],
-}
+pub struct SbFieldJournal {}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
@@ -855,12 +853,10 @@ pub struct SbFieldJournalV2Entry {
     pub nr: Le64,
 }
 
-#[whole(tail = d: [SbFieldJournalV2Entry])]
-#[repr(C)]
+#[whole(sections(d: [SbFieldJournalV2Entry] to_end))]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldJournalV2 {
-    pub d: [SbFieldJournalV2Entry; 0],
-}
+pub struct SbFieldJournalV2 {}
 
 /* BCH_SB_FIELD_crypt: */
 
@@ -1020,7 +1016,7 @@ pub struct JsetEntry {
     pub _data: [u64; 0],
 }
 
-#[whole(tail = start: [u64], entries = JsetEntry)]
+#[whole(sections(start: List<JsetEntry> to_end))]
 #[repr(C)]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldClean {
@@ -1818,7 +1814,7 @@ tagged_union! {
 /* The entries whose payload is keys: */
 macro_rules! jset_entry_keys {
     ($($name:ident),*) => { $(
-        #[whole(tail = start: [u64], entries = AnyKey)]
+        #[whole(sections(start: List<AnyKey> to_end))]
         #[repr(C, align(8))]
         #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
         pub struct $name {}
@@ -1854,11 +1850,11 @@ impl JsetEntry<Validated> {
     /// Its keys, if its payload is keys: None for any other entry.
     pub fn keys(&self) -> Option<Entries<'_, AnyKey<Validated>, Validated>> {
         Some(match self.typed().ok()? {
-            JsetEntryRef::btree_keys(e)        => e.start.iter(),
-            JsetEntryRef::btree_root(e)        => e.start.iter(),
-            JsetEntryRef::overwrite(e)         => e.start.iter(),
-            JsetEntryRef::write_buffer_keys(e) => e.start.iter(),
-            JsetEntryRef::log_bkey(e)          => e.start.iter(),
+            JsetEntryRef::btree_keys(e)        => e.start().iter(),
+            JsetEntryRef::btree_root(e)        => e.start().iter(),
+            JsetEntryRef::overwrite(e)         => e.start().iter(),
+            JsetEntryRef::write_buffer_keys(e) => e.start().iter(),
+            JsetEntryRef::log_bkey(e)          => e.start().iter(),
             _ => return None,
         })
     }
@@ -1868,24 +1864,26 @@ impl JsetEntry<Unvalidated> {
     /// keys(), mutably, each checked against what's left of the entry.
     pub fn keys_mut(&mut self) -> Option<EntriesMut<'_, AnyKey<Unvalidated>, Unvalidated>> {
         Some(match JsetEntryType(self.type_.into()) {
-            JsetEntryType::btree_keys        => self.arm_mut::<jset_entry_btree_keys<Unvalidated>>()?.start.iter_mut(),
-            JsetEntryType::btree_root        => self.arm_mut::<jset_entry_btree_root<Unvalidated>>()?.start.iter_mut(),
-            JsetEntryType::overwrite         => self.arm_mut::<jset_entry_overwrite<Unvalidated>>()?.start.iter_mut(),
+            JsetEntryType::btree_keys        =>
+                self.arm_mut::<jset_entry_btree_keys<Unvalidated>>()?.start_mut().iter_mut(),
+            JsetEntryType::btree_root        =>
+                self.arm_mut::<jset_entry_btree_root<Unvalidated>>()?.start_mut().iter_mut(),
+            JsetEntryType::overwrite         =>
+                self.arm_mut::<jset_entry_overwrite<Unvalidated>>()?.start_mut().iter_mut(),
             JsetEntryType::write_buffer_keys =>
-                self.arm_mut::<jset_entry_write_buffer_keys<Unvalidated>>()?.start.iter_mut(),
-            JsetEntryType::log_bkey          => self.arm_mut::<jset_entry_log_bkey<Unvalidated>>()?.start.iter_mut(),
+                self.arm_mut::<jset_entry_write_buffer_keys<Unvalidated>>()?.start_mut().iter_mut(),
+            JsetEntryType::log_bkey          =>
+                self.arm_mut::<jset_entry_log_bkey<Unvalidated>>()?.start_mut().iter_mut(),
             _ => return None,
         })
     }
 }
 
 /* Legacy, no longer written: */
-#[whole(tail = _data: [u64])]
-#[repr(C)]
+#[whole(sections(_data: [u64] to_end))]
+#[repr(C, align(8))]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct JsetEntryPrioPtrs {
-    pub _data: [u64; 0],
-}
+pub struct JsetEntryPrioPtrs {}
 
 /*
  * Journal sequence numbers can be blacklisted: bsets record the max sequence
@@ -1954,7 +1952,7 @@ pub struct JsetEntryDevUsageType {
     pub fragmented: Le64,
 }
 
-#[whole(tail = d: [JsetEntryDevUsageType])]
+#[whole(sections(d: [JsetEntryDevUsageType] to_end))]
 #[repr(C)]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct JsetEntryDevUsage {
@@ -1963,16 +1961,12 @@ pub struct JsetEntryDevUsage {
 
     pub _buckets_ec: Le64, /* No longer used */
     pub _buckets_unavailable: Le64, /* No longer used */
-
-    pub d: [JsetEntryDevUsageType; 0],
 }
 
-#[whole(tail = d: [u8])]
+#[whole(sections(d: [u8] to_end))]
 #[repr(C, align(8))]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct JsetEntryLog {
-    pub d: [u8; 0],
-}
+pub struct JsetEntryLog {}
 
 impl JsetEntryLog<Validated> {
     /// @msg, zero padded to a u64.

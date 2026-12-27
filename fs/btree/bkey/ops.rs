@@ -13,7 +13,7 @@ use crate::format::{Bkey, BkeyType, Bpos, Btree, Cookie, Deleted, DiskBpos, Erro
 use crate::fs::{Fs, FsFlag};
 use crate::init::error::BkeyValidate;
 use crate::prt;
-use crate::util::{vstructs::Unvalidated, Printbuf, ToText};
+use crate::util::{vstructs::{Sections, Unvalidated}, Printbuf, ToText};
 use sum_refinements::{sum_refinement, SumRefinement};
 use cstruct_macros::{stable_enum, bitfield, BitfieldMembers, MaybeZeroable};
 use nestify::nest;
@@ -237,13 +237,18 @@ pub fn bkey_val_to_text<'k>(out: &mut Printbuf, fs: Option<&Fs>, k: impl Into<An
 }
 
 /// The value, by its type's validate - checked first that it's as long as
-/// the type's shortest.
+/// the type's shortest, and that its sections are within it.
 pub fn bkey_val_validate(v: &BkeyValidate<'_, '_>) -> Result<(), BchError> {
     if v.fs.flags.get(FsFlag::no_invalid_checks) {
         return Ok(());
     }
 
-    AnyVal_match!(v.k.typed(), T(k) => T::validate(&BkeyValidate { fs: v.fs, k, from: v.from }),
+    AnyVal_match!(v.k.typed(), T(k) => {
+                      if let Err(err) = k.v().check_sections() {
+                          return Err(crate::bkey_fsck_err!(v, bkey_val_sections_bad, "{err}"));
+                      }
+                      T::validate(&BkeyValidate { fs: v.fs, k, from: v.from })
+                  },
                   unknown(k) => crate::bkey_fsck_err_on!(v, k.k.key_type().info().is_some(), bkey_val_size_too_small,
                                                          "bad val size ({} < {})",
                                                          k.k.val_bytes(), k.k.key_type().min_val_size()))

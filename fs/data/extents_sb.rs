@@ -40,7 +40,7 @@ fn sizes_to_cpu(theirs: &[u8]) -> ([u8; 31], u8) {
 impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
     fn validate(_sb: &Sb<Unvalidated>, e: &SbFieldExtentTypeU64s<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        for (ty, (&theirs, ours)) in sizes(&e.d).iter().zip(ours()).enumerate() {
+        for (ty, (&theirs, ours)) in sizes(e.d()).iter().zip(ours()).enumerate() {
             sb_err_on!(err, theirs != ours, invalid_sb_extent_type_u64s,
                        "extent_type_u64s for {} does not match in-mem ({theirs} != {ours})",
                        ExtentEntryType(ty as u32).name().unwrap())?;
@@ -50,7 +50,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 e: &SbFieldExtentTypeU64s<Unvalidated>) {
-        for (ty, &u64s) in sizes(&e.d).iter().enumerate() {
+        for (ty, &u64s) in sizes(e.d()).iter().enumerate() {
             match ExtentEntryType(ty as u32).name() {
                 Some(name) => write!(out, "{name}"),
                 None       => write!(out, "(unknown type {ty})"),
@@ -62,7 +62,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
     /// c->sb's extent entry sizes.
     fn to_cpu(_fs: &Fs, sb: &mut SbLockGuard<'_>) -> Result<(), BchError> {
         let (handle, cpu) = sb.parts();
-        let theirs = handle.field::<SbFieldExtentTypeU64s>().map_or(&[][..], |e| sizes(&e.d));
+        let theirs = handle.field::<SbFieldExtentTypeU64s>().map_or(&[][..], |e| sizes(e.d()));
         let (u64s, known) = sizes_to_cpu(theirs);
 
         set_all(&cpu.extent_type_u64s, u64s);
@@ -80,7 +80,7 @@ impl SbFieldOps for SbFieldExtentTypeU64s<Validated> {
             return fs.throw(Errcode::ENOSPC_sb_extent_type_u64s);
         };
 
-        for (d, s) in e.d.iter_mut().zip(ours()) {
+        for (d, s) in e.d_mut().iter_mut().zip(ours()) {
             *d = s;
         }
         Ok(())

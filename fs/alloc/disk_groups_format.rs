@@ -67,9 +67,7 @@ pub struct DiskGroupFlags {
     __:                         u40,
 }
 
-#[whole(tail = entries: [DiskGroupEntry])]
+#[whole(sections(entries: [DiskGroupEntry] to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
-pub struct SbFieldDiskGroups {
-    pub entries: [DiskGroupEntry; 0],
-}
+pub struct SbFieldDiskGroups {}

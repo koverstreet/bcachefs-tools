@@ -18,10 +18,9 @@ use cstruct_macros::{whole, MaybeZeroable, Plain, TypeInfo};
  * keys count per-inode.
  */
 #[sum_refinements::summand]
-#[whole(tail = entries: [SbFieldErrorEntryV2], bkey)]
+#[whole(bkey, sections(entries: [SbFieldErrorEntryV2] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Damage {
     pub v: Val,
-    pub entries: [SbFieldErrorEntryV2; 0],
 }

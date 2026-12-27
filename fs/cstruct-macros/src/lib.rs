@@ -61,6 +61,7 @@ mod bitfield_atomic;
 mod in_place;
 mod detach;
 mod rcu_head;
+mod sections;
 mod counters;
 mod options;
 mod init;

@@ -22,7 +22,7 @@ pub struct SbFieldDowngradeEntry {
 
 /* Each entry is 2 byte aligned and the section's length a multiple of 8, so up
  * to 6 bytes past the last are padding */
-#[whole(tail = start: [u64], entries = SbFieldDowngradeEntry)]
+#[whole(sections(start: List<SbFieldDowngradeEntry> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldDowngrade {}

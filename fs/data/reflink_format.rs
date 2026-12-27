@@ -35,7 +35,7 @@ pub struct ReflinkPIdxFlags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, IndirectVal, IndirectValMut,
                            ExtentVal, AllocationVal, DataVal)]
-#[whole(tail = start: [u64], bkey, entries = AnyExtentEntry)]
+#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ReflinkV {
@@ -45,23 +45,21 @@ pub struct ReflinkV {
 
 #[sum_refinements::summand(IndirectVal, IndirectValMut, InlineVal, InlineValMut, ExtentVal, AllocationVal,
                            DataVal)]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IndirectInlineData {
     pub v: Val,
     pub refcount: Le64,
-    pub data: [u8; 0],
 }
 
 #[sum_refinements::summand(IndirectVal, IndirectValMut, InlineVal, InlineValMut, ExtentVal, AllocationVal,
                            DataVal)]
-#[whole(tail = data: [u8], bkey)]
+#[whole(bkey, sections(data: [u8] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct IndirectInlineDataV2 {
     pub v: Val,
     pub refcount: Le64,
     pub csum: InlineDataCsum,
-    pub data: [u8; 0],
 }

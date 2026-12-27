@@ -489,7 +489,7 @@ impl EntryOps for JsetEntryDevUsage<Unvalidated> {
         prt!(out, "dev={}", self.dev.get());
         let mut out = out.indent(2);
 
-        for (i, d) in self.d.iter().enumerate() {
+        for (i, d) in self.d().iter().enumerate() {
             out.newline();
             DataType(i as u32).to_text(&mut out);
             prt!(&mut out, ": buckets={} sectors={} fragmented={}",
@@ -500,8 +500,9 @@ impl EntryOps for JsetEntryDevUsage<Unvalidated> {
 
 impl EntryOps for JsetEntryLog<Unvalidated> {
     fn to_text(&self, _e: &JsetEntry<Unvalidated>, out: &mut Printbuf, _fs: Option<&Fs>) {
-        let len = self.d.iter().position(|&b| b == 0).unwrap_or(self.d.len());
-        out.write_bytes(&self.d[..len]);
+        let d = self.d();
+        let len = d.iter().position(|&b| b == 0).unwrap_or(d.len());
+        out.write_bytes(&d[..len]);
     }
 }
 

@@ -56,14 +56,14 @@ fn runs_validate<S: SbState>(sb: &Sb<S>, mut runs: Vec<Range<u64>>, err: &mut Pr
 impl SbFieldOps for SbFieldJournal<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldJournal<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        let runs = Vec::try_from_iter(f.buckets.iter().map(|b| b.get()..b.get().saturating_add(1)))?;
+        let runs = Vec::try_from_iter(f.buckets().iter().map(|b| b.get()..b.get().saturating_add(1)))?;
         runs_validate(sb, runs, err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldJournal<Unvalidated>) {
         prt!(out, "Buckets: ");
-        for b in &f.buckets {
+        for b in f.buckets() {
             prt!(out, " {}", b.get());
         }
         prt!(out, "\n");
@@ -73,8 +73,8 @@ impl SbFieldOps for SbFieldJournal<Validated> {
 impl SbFieldOps for SbFieldJournalV2<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldJournalV2<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        let mut runs = Vec::with_capacity(f.d.len())?;
-        for d in &f.d {
+        let mut runs = Vec::with_capacity(f.d().len())?;
+        for d in f.d() {
             let (start, nr) = (d.start.get(), d.nr.get());
             let Some(end) = start.checked_add(nr).filter(|&end| end > start) else {
                 prt!(err, "journal buckets entry with bad nr: {start}+{nr}");
@@ -88,7 +88,7 @@ impl SbFieldOps for SbFieldJournalV2<Validated> {
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldJournalV2<Unvalidated>) {
         prt!(out, "Buckets: ");
-        for d in &f.d {
+        for d in f.d() {
             prt!(out, " {}-{}", d.start.get(), d.start.get().wrapping_add(d.nr.get()));
         }
         prt!(out, "\n");
@@ -115,7 +115,7 @@ pub(crate) fn buckets_to_sb(fs: &Fs, mut dev_sb: DevSbMut<'_>, buckets: &[u64]) 
         return fs.throw(Errcode::ENOSPC_sb_journal);
     };
 
-    for (d, run) in j.d.iter_mut().zip(runs()) {
+    for (d, run) in j.d_mut().iter_mut().zip(runs()) {
         d.start = Le64::new(run[0]);
         d.nr    = Le64::new(run.len() as u64);
     }
@@ -137,7 +137,7 @@ pub(crate) fn sb_journal_sort(fs: &Fs) -> Result<(), BchError> {
         let Some(dev_sb) = fs.dev_sb_mut(&mut sb, &ca) else { continue };
         let Some(j) = dev_sb.sb().field::<SbFieldJournalV2>() else { continue };
 
-        if !j.d.is_sorted_by_key(|d| d.start.get()) ||
+        if !j.d().is_sorted_by_key(|d| d.start.get()) ||
            dev_sb.sb().field::<SbFieldJournal>().is_some() {
             // As C: if it fails, the superblock's as it was, and still valid
             let _ = buckets::sort(fs, dev_sb, &ca);

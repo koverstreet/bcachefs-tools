@@ -8,7 +8,11 @@ use nestify::nest;
 
 nest! {
     #[sum_refinements::summand(HasPtrs, HasPtrsEdit)]
-    #[whole(tail = ptrs: [u8], bkey)]
+    #[whole(bkey, sections(
+        block_ptrs:  [ExtentPtr] len(nr_blocks),
+        checksums:   [u8]        len_if(self.checksums_len()),
+        blockcounts: [Le16]      len(nr_blocks),
+    ))]
     #[repr(C, align(8))]
     #[derive(Clone, Copy, Default, MaybeZeroable, BitfieldMembers, Plain, TypeInfo)]
     pub struct Stripe {
@@ -62,8 +66,6 @@ nest! {
          * Currently we aren't able to access the block sector counts if the
          * checksum type is unknown.
          */
-
-        pub ptrs: [ExtentPtr; 0],
     }
 }
 

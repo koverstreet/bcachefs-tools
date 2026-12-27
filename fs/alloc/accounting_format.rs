@@ -48,12 +48,11 @@ use cstruct_macros::{stable_enum, counters, tagged_union, whole, MaybeZeroable, 
  */
 
 #[sum_refinements::summand]
-#[whole(tail = d: [u64], bkey)]
+#[whole(bkey, sections(d: [u64] to_end))]
 #[repr(C)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Accounting {
     pub v: Val,
-    pub d: [u64; 0],
 }
 
 impl Accounting {

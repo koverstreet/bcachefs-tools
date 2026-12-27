@@ -15,8 +15,7 @@ use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_eq, pos, AnyKeyWords, BkeyI, BkeySC, BkeyV, In, POS_MIN, BkeyOps};
 use crate::data_structures::dst_room::{collect, Cursor, DstInit};
-use crate::util::vstructs::{get, get_mut, InPlace, Partial, Plain, State, Unvalidated, cast_plain_slice,
-    cast_plain_slice_mut, plain_bytes, plain_bytes_mut, Validated};
+use crate::util::vstructs::{Unvalidated, plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeRedundancy, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
@@ -27,20 +26,17 @@ use crate::format::{BKEY_PTRS_MAX, Csum, Bkey, BkeyType, CsumType, Deleted};
 use crate::fs::Fs;
 use crate::btree::{iter::TransAttempt, trigger::TriggerOp};
 use crate::init::error::BkeyValidate;
-use crate::types::Le16;
 use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
 use crate::util::{Printbuf, ToText};
 use crate::data_structures::dst_room::DstRoomIn;
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 use core::ops::{Range, RangeInclusive};
 
 pub(crate) const MAX_BLOCKS: usize = BKEY_PTRS_MAX as usize;
 
 /// A set of a stripe's blocks, by index.
 pub type StripeBlockMask = bitvec::BitArr!(for MAX_BLOCKS, in u16);
-
-const STRIPE_PTRS: usize = offset_of!(Stripe, repr.ptrs);
 
 /// The header alone, so any stripe's, in any state. Unsigned arithmetic, as
 /// C's: nr_redundant past nr_blocks is damage validate doesn't catch, and wraps
@@ -74,29 +70,23 @@ impl StripeWhole {
         u32::from(self.sectors.get()).div_ceil(1 << self.csum_granularity_bits)
     }
 
-    fn csum_bytes(&self) -> Option<u32> {
+    fn csum_size(&self) -> Option<u32> {
         self.csum_type.get().bytes()
     }
 
-    fn ptrs_bytes(&self) -> usize {
-        usize::from(self.nr_blocks) * size_of::<ExtentPtr>()
-    }
-
-    fn csums_at(&self) -> Option<Range<usize>> {
-        let start = self.ptrs_bytes();
-        Some(start..start + (u32::from(self.nr_blocks) * self.csums_per_device() * self.csum_bytes()?) as usize)
-    }
-
-    fn blockcounts_at(&self) -> Option<Range<usize>> {
-        let start = self.csums_at()?.end;
-        Some(start..start + usize::from(self.nr_blocks) * size_of::<u16>())
+    /// None where they can't be found: of a type this version doesn't know,
+    /// or of a granularity validate rejects.
+    pub(crate) fn checksums_len(&self) -> Option<usize> {
+        (self.csum_granularity_bits < 31).then_some(())?;
+        Some((u32::from(self.nr_blocks) * self.csums_per_device() * self.csum_size()?) as usize)
     }
 
     /// A checksum type this version doesn't know counts as 16 bytes wide, the
     /// widest it knows.
     pub(crate) fn val_u64s(&self) -> u32 {
-        let csums = u32::from(self.nr_blocks) * self.csums_per_device() * self.csum_bytes().unwrap_or(16);
-        (STRIPE_PTRS as u32 + self.ptrs_bytes() as u32 + csums + u32::from(self.nr_blocks) * 2).div_ceil(8)
+        let ptrs = u32::from(self.nr_blocks) * size_of::<ExtentPtr>() as u32;
+        let csums = u32::from(self.nr_blocks) * self.csums_per_device() * self.csum_size().unwrap_or(16);
+        (size_of::<StripeWhole>() as u32 + ptrs + csums + u32::from(self.nr_blocks) * 2).div_ceil(8)
     }
 }
 
@@ -110,83 +100,23 @@ impl Stripe {
     /// A new stripe of @head's shape: none of its blocks allocated yet - their
     /// pointers, checksums and sector counts zeroes.
     pub(crate) fn new(head: &Stripe) -> impl DstInit<In<Self, Validated>> + '_ {
-        head.csums_at().expect("a new stripe's checksum type");
-        let tail = head.val_u64s() as usize * size_of::<u64>() - STRIPE_PTRS;
+        head.checksums_len().expect("a new stripe's checksum type");
+        let tail = head.val_u64s() as usize * size_of::<u64>() - size_of::<StripeWhole>();
         collect(head.repr, core::iter::repeat_n(0, tail))
-    }
-}
-
-/// Past the end of an Unvalidated stripe's value: a bounds error, with the
-/// whole Ts it has room for.
-fn section<S: State, T: Plain>(b: &[u8], r: Range<usize>) -> Result<&[T], S::Err<Partial<&[T]>>> {
-    fn whole<T: Plain>(b: &[u8]) -> &[T] {
-        cast_plain_slice(&b[..b.len() / size_of::<T>() * size_of::<T>()]).expect("a stripe's section, aligned")
-    }
-    get::<S, _>(b, r).map(whole).map_err(|e| S::map_err(e, |p| Partial { have: whole(p.have), err: p.err }))
-}
-
-fn section_mut<S: State, T: Plain>(b: &mut [u8], r: Range<usize>)
-    -> Result<&mut [T], S::Err<Partial<&mut [T]>>>
-{
-    fn whole<T: Plain>(b: &mut [u8]) -> &mut [T] {
-        let n = b.len() / size_of::<T>() * size_of::<T>();
-        cast_plain_slice_mut(&mut b[..n]).expect("a stripe's section, aligned")
-    }
-    get_mut::<S, _>(b, r).map(whole).map_err(|e| S::map_err(e, |p| Partial { have: whole(p.have), err: p.err }))
-}
-
-/// An Unvalidated stripe's nr_blocks may run past its value.
-impl<S: InPlace> Stripe<S> {
-    pub fn try_block_ptrs(&self) -> Result<&[ExtentPtr], S::Err<Partial<&[ExtentPtr]>>> {
-        section::<S, _>(&self.ptrs, 0..self.ptrs_bytes())
-    }
-
-    pub fn try_block_ptrs_mut(&mut self) -> Result<&mut [ExtentPtr], S::Err<Partial<&mut [ExtentPtr]>>> {
-        let n = self.ptrs_bytes();
-        section_mut::<S, _>(&mut self.ptrs, 0..n)
-    }
-
-    /// None where they can't be found: past checksums of a type this version
-    /// doesn't know, or of a granularity validate rejects.
-    pub fn try_blockcounts(&self) -> Option<Result<&[Le16], S::Err<Partial<&[Le16]>>>> {
-        S::check(self.csum_granularity_bits < 31, || ()).ok()?;
-        Some(section::<S, _>(&self.ptrs, self.blockcounts_at()?))
     }
 }
 
 /// For a checksum type this version doesn't know, csums() and blockcounts()
 /// are None, and the stripe can't be updated.
 impl Stripe<Validated> {
-    pub fn block_ptrs(&self) -> &[ExtentPtr] {
-        let Ok(p) = self.try_block_ptrs();
-        p
-    }
-
-    pub fn block_ptrs_mut(&mut self) -> &mut [ExtentPtr] {
-        let Ok(p) = self.try_block_ptrs_mut();
-        p
-    }
-
     pub fn csums(&self) -> Option<StripeCsums<&[u8]>> {
-        let at = self.csums_at()?;
-        Some(StripeCsums { bytes: &self.ptrs[at], csum_bytes: self.csum_bytes()? as usize,
+        Some(StripeCsums { bytes: self.checksums()?, csum_bytes: self.csum_size()? as usize,
                            per_device: self.csums_per_device() as usize })
     }
 
     pub fn csums_mut(&mut self) -> Option<StripeCsums<&mut [u8]>> {
-        let (at, csum_bytes, per_device) = (self.csums_at()?, self.csum_bytes()? as usize,
-                                            self.csums_per_device() as usize);
-        Some(StripeCsums { bytes: &mut self.ptrs[at], csum_bytes, per_device })
-    }
-
-    pub fn blockcounts(&self) -> Option<&[Le16]> {
-        let Ok(c) = self.try_blockcounts()?;
-        Some(c)
-    }
-
-    pub fn blockcounts_mut(&mut self) -> Option<&mut [Le16]> {
-        let at = self.blockcounts_at()?;
-        Some(cast_plain_slice_mut(&mut self.ptrs[at]).expect("a stripe's block counts, aligned"))
+        let (csum_bytes, per_device) = (self.csum_size()? as usize, self.csums_per_device() as usize);
+        Some(StripeCsums { bytes: self.checksums_mut()?, csum_bytes, per_device })
     }
 
     fn data_blocks_empty(&self) -> Option<u32> {
@@ -378,11 +308,11 @@ impl BkeyOps for Stripe {
         let mut out = out.indent(2);
         let rcu = read_lock();
 
-        let (ptrs, mut short) = match s.try_block_ptrs() {
+        let (ptrs, mut short) = match s.block_ptrs() {
             Ok(p)  => (p, None),
             Err(p) => (p.have, Some("pointers")),
         };
-        let counts = match s.try_blockcounts() {
+        let counts = match s.blockcounts() {
             Some(Ok(c))  => c,
             Some(Err(c)) => { short = short.or(Some("sector counts")); c.have }
             None         => &[],

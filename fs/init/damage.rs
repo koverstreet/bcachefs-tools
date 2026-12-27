@@ -67,7 +67,7 @@ impl BkeyOps for Damage {
         bkey_fsck_err_on!(v, val_bytes % ENTRY != 0,
                           damage_entries_bad, "val size {val_bytes} not a multiple of entry size")?;
 
-        let entries = &v.k.v().entries;
+        let entries = v.k.v().entries();
         bkey_fsck_err_on!(v, entries.is_empty(), damage_entries_bad, "no entries")?;
 
         let mut prev = 0;
@@ -86,7 +86,7 @@ impl BkeyOps for Damage {
 
     #[cold]
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, k: BkeySC<'_, Damage<Unvalidated>>) {
-        for (i, e) in k.v().entries.iter().enumerate() {
+        for (i, e) in k.v().entries().iter().enumerate() {
             if i != 0 {
                 out.newline();
             }
@@ -117,7 +117,7 @@ pub fn accumulate(t: &TransAttempt<'_>, inum: u64, mut snapshot: u32)
         let mut iter = BtreeIter::new(t, Btree::damage, spos(0, inum, snapshot), BtreeIterFlags::NOPRESERVE);
         let Some(d) = iter.peek_slot(t)?.and_then(|k| k.arm::<Damage>()) else { break };
 
-        for e in d.v().entries.iter() {
+        for e in d.v().entries().iter() {
             match out.binary_search_by_key(&e.id(), |o| o.id()) {
                 Ok(j)  => out[j] = merge(out[j], e.into()),
                 Err(j) => out.insert(j, e.into())?,
@@ -150,7 +150,7 @@ pub fn record(t: &TransAttempt<'_>, pos: Bpos, err: SbErrorId) -> Result<(), Bch
     let mut iter = BtreeIter::new(t, Btree::damage, at,
                                   BtreeIterFlags::ALL_SNAPSHOTS | BtreeIterFlags::INTENT);
     let cur = iter.peek_slot(t)?.and_then(|k| k.arm::<Damage>());
-    let old = cur.as_ref().map_or(&[][..], |d| &d.v().entries);
+    let old = cur.as_ref().map_or(&[][..], |d| d.v().entries());
     let (idx, found) = match old.binary_search_by_key(&err.0, |e| e.id().0) {
         Ok(i)  => (i, true),
         Err(i) => (i, false),
@@ -271,8 +271,8 @@ pub fn keys_merge<'a, 't>(
     a:   BkeySC<'_>,
     b:   BkeySC<'_>,
 ) -> Result<TransBkey<'a, 't, Damage<Validated>>, BchError> {
-    let ea = &a.arm::<Damage>().expect("a damage key").v().entries;
-    let eb = &b.arm::<Damage>().expect("a damage key").v().entries;
+    let ea = a.arm::<Damage>().expect("a damage key").v().entries();
+    let eb = b.arm::<Damage>().expect("a damage key").v().entries();
 
     let (mut i, mut j) = (0, 0);
     let merged = core::iter::from_fn(move || {

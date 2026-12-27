@@ -165,7 +165,7 @@ mod vstructs {
         let f = unsafe { AnySbField::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
         let clean = f.arm::<SbFieldClean<Validated>>().expect("a clean section");
         assert_eq!(clean.as_bytes().len(), buf.len() * 8 - hdr);
-        let es: Vec<_> = clean.start.iter().collect();
+        let es: Vec<_> = clean.start().iter().collect();
         assert_eq!(es.len(), 1);
         assert_eq!((es[0].u64s(), es[0].as_bytes().len()), (1, 16));
     }

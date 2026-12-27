@@ -196,7 +196,7 @@ fn disk_path_to_text_in<G: GroupEntry>(out: &mut Printbuf, groups: &[G], mut v: 
 }
 
 fn sb_groups<S: SbState>(sb: &Sb<S>) -> &[DiskGroupEntry] {
-    S::field::<SbFieldDiskGroups>(sb).map_or(&[], |g| &g.entries)
+    S::field::<SbFieldDiskGroups>(sb).map_or(&[], |g| g.entries())
 }
 
 /// "ssd.fast." is "ssd.fast".
@@ -231,7 +231,7 @@ fn groups_reserve(sb: &mut (impl SbResize + ?Sized), n: usize) -> Result<(), Bch
     let groups = sb.field_resize::<SbFieldDiskGroups>(u64s)
         .ok_or(BchError::from(Errcode::ENOSPC_disk_label_add))?;
 
-    for g in &mut groups.entries[nr..] {
+    for g in &mut groups.entries_mut()[nr..] {
         g.flags0.set_deleted(true);
     }
     Ok(())
@@ -241,9 +241,9 @@ fn groups_reserve(sb: &mut (impl SbResize + ?Sized), n: usize) -> Result<(), Bch
 fn group_add(sb: &mut (impl SbResize + ?Sized), parent: u32, name: &[u8]) -> u32 {
     let groups = sb.field_mut::<SbFieldDiskGroups>()
         .expect("disk groups section: reserved");
-    let i = groups.entries.iter().position(|g| g.deleted())
+    let i = groups.entries().iter().position(|g| g.deleted())
         .expect("disk groups section: reserved");
-    let g = &mut groups.entries[i];
+    let g = &mut groups.entries_mut()[i];
 
     g.label = Default::default();
     g.label[..name.len()].copy_from_slice(name);
@@ -647,12 +647,12 @@ fn disk_groups_validate<S: SbState>(sb: &Sb<S>, groups: &[DiskGroupEntry], err: 
 impl SbFieldOps for SbFieldDiskGroups<Validated> {
     fn validate(sb: &Sb<Unvalidated>, f: &SbFieldDiskGroups<Unvalidated>,
                 _flags: ValidateFlags, err: &mut Printbuf) -> Result<(), BchError> {
-        disk_groups_validate(sb, &f.entries, err)
+        disk_groups_validate(sb, f.entries(), err)
     }
 
     fn to_text(out: &mut Printbuf, _fs: Option<&Fs>, _sb: &Sb<Unvalidated>,
                 f: &SbFieldDiskGroups<Unvalidated>) {
-        out.join(" ", f.entries.iter(), |out, g| {
+        out.join(" ", f.entries().iter(), |out, g| {
             if g.deleted() {
                 write!(out, "[deleted]");
             } else {
@@ -668,7 +668,7 @@ impl SbFieldOps for SbFieldDiskGroups<Validated> {
         let Some(groups) = sb.field::<SbFieldDiskGroups>() else {
             return Ok(());
         };
-        let src = &groups.entries;
+        let src = groups.entries();
 
         sb.writer::<crate::field!(disk_groups)>().rebuild(src.len(), |dst| groups_to_cpu(dst, src, sb.sb()))
             .map_err(|_| fs.err(Errcode::ENOMEM_disk_groups_to_cpu))
@@ -786,7 +786,7 @@ mod tests {
         let mut sb = new_sb();
         sb.disk_path_find_or_create(b"a_longer_label").unwrap();
         sb.disk_path_find_or_create(b"b").unwrap();
-        sb.field_mut::<SbFieldDiskGroups>().unwrap().entries[0].flags0.set_deleted(true);
+        sb.field_mut::<SbFieldDiskGroups>().unwrap().entries_mut()[0].flags0.set_deleted(true);
 
         assert_eq!(sb.disk_path_find(b"a_longer_label"), None);
         assert_eq!(sb.disk_path_find_or_create(b"c").unwrap(), 0);
