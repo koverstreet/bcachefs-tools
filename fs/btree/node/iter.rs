@@ -46,7 +46,7 @@ fn prefetch_four_cachelines(p: *const u64) {
 }
 
 impl NodeContentsView<'_> {
-    #[inline(always)]
+    #[inline(never)]
     fn btree_node_iter_cmp(&self, l: KeyIterSet, r: KeyIterSet) -> Ordering {
         self.contents().bkey_iter_cmp(self.key_at(l.k), self.key_at(r.k))
     }
@@ -275,6 +275,7 @@ impl KeyIter {
         ret
     }
 
+    #[inline(always)]
     pub fn sort(&mut self, keys: &NodeContentsView<'_>) {
         /* unrolled bubble sort: */
 
