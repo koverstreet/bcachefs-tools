@@ -118,7 +118,6 @@ const UNBLOCKLISTED: &[&str] = &[
     "linux/cacheflush.h",		// flush_dcache_folio(): a no-op, or the arch's
     "asm/cacheflush.h",
     "linux/rmap.h",			// folio_mkclean()
-    "linux/mm_types.h",			// folio_get_private()
     "linux/key.h",			// request_key()
     "keys/user-type.h",			// key_type_user
     "linux/srcu.h",			// srcu_read_lock(), srcu_read_unlock()
@@ -151,7 +150,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     "mnt_want_write_file", "mnt_drop_write_file", "generic_setlease",
     "rust_page_folio", "rust_folio_page_idx", "folio_size",
     // vfs/folio.rs: folios, mappings and readahead
-    "folio_get_private", "rust_filemap_alloc_folio", "folio_pos", "folio_nr_pages",
+    "rust_filemap_alloc_folio", "folio_pos", "folio_nr_pages",
     "folio_get", "folio_put", "folio_detach_private", "folio_test_uptodate", "folio_test_dirty",
     "folio_mark_uptodate", "folio_end_read", "filemap_add_folio", "readahead_gfp_mask",
     "mapping_min_folio_order", "mapping_max_folio_order", "__readahead_folio", "xa_load", "xa_is_value",

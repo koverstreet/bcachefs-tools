@@ -40,8 +40,7 @@ use crate::os::ops::from_raw;
 use crate::os::super_block::IsInode;
 use crate::os::bio::FolioHold;
 use crate::types::CStatic;
-use crate::util::{alloc::KBox, ffi::Opaque, place::Path, refcount::SharedHold, thin::{ThinBox, ThinRef},
-    vstructs::{NonZeroWord, SelfSized}};
+use crate::util::{alloc::KBox, ffi::Opaque, vstructs::NonZeroWord};
 use core::borrow::Borrow;
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -50,18 +49,42 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{ControlFlow, Deref};
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use kernel::page::PAGE_SHIFT;
 
-/// A folio's private data: made for a folio of a size - a SelfSized DST, say,
-/// as long as its sectors - held by the folio as a ThinBox's address, and
-/// freed as one.
-pub trait FolioPrivate: SelfSized {
-    /// One for a folio of @size bytes; None if it can't be allocated.
-    fn alloc(size: usize) -> Option<ThinBox<Self>>;
+/// A folio's private data: the word at folio->private, made for a folio of a
+/// size and freed by its filesystem - what the word holds is the
+/// filesystem's alone.
+pub trait FolioPrivate<A> {
+    /// The word for a folio of @size bytes; None if it can't be made.
+    fn alloc(size: usize) -> Option<NonNull<c_void>>;
+
+    /// @word, alloc()'s, freed.
+    ///
+    /// # Safety
+    /// It's detached from its folio, and nothing has it.
+    unsafe fn free(word: NonNull<c_void>);
 
     /// A read's last count put, its folio still locked: whether it's
     /// uptodate.
-    fn read_ended(&self) -> bool;
+    fn read_ended(folio: &Folio<A>) -> bool;
+
+    /// A hold's first count, and whether the hold is the count's to end - the
+    /// hold itself is the folio's, and HoldRef makes it again. Panics if a
+    /// count is held.
+    fn hold_start(folio: &Folio<A>, hold: HoldKind, owned: bool);
+
+    /// Another count: the caller holds one.
+    fn hold_get(folio: &Folio<A>, hold: HoldKind);
+
+    /// A count put: if it was the last, whether the hold was owned.
+    fn hold_put(folio: &Folio<A>, hold: HoldKind) -> Option<bool>;
+}
+
+#[derive(Clone, Copy)]
+pub enum HoldKind {
+    Read,
+    Writeback,
 }
 
 /// An inode whose page cache is its own: it implements the address space
@@ -180,11 +203,12 @@ impl<A> Folio<A> {
 }
 
 impl<A: AddressSpaceOps> Folio<A> {
-    /// Its private data, if it has any.
-    pub fn private(&self) -> Option<&A::Private> {
-        let p = NonNull::new(unsafe { c::folio_get_private(self.as_ptr()) })?;
-        // create_private()'s ThinBox, till free_private()
-        Some(unsafe { ThinRef::<A::Private>::from_raw(p.cast()) }.get())
+    /// Its private data's word, if it has any.
+    pub fn private(&self) -> Option<&AtomicPtr<c_void>> {
+        let word = unsafe {
+            AtomicPtr::from_ptr(&raw mut (*self.as_ptr()).__bindgen_anon_1.__bindgen_anon_1.__bindgen_anon_3.private)
+        };
+        (!word.load(Relaxed).is_null()).then_some(word)
     }
 
     /// Its private data, if it has any, detached and freed.
@@ -193,8 +217,8 @@ impl<A: AddressSpaceOps> Folio<A> {
     /// Nothing borrowed of its private data is used after: the caller holds
     /// it as what every borrow of it is of.
     unsafe fn free_private(&self) {
-        if let Some(p) = NonNull::new(unsafe { c::folio_detach_private(self.as_ptr()) }) {
-            drop(unsafe { ThinBox::<A::Private>::from_raw(p.cast()) })
+        if let Some(word) = NonNull::new(unsafe { c::folio_detach_private(self.as_ptr()) }) {
+            unsafe { A::Private::free(word) }
         }
     }
 }
@@ -215,12 +239,12 @@ impl<A> FolioLocked<A> {
 
 impl<A: AddressSpaceOps> FolioLocked<A> {
     /// Its private data, made if it has none; None if that fails.
-    pub fn create_private(&self) -> Option<&A::Private> {
-        if let Some(p) = self.private() {
-            return Some(p);
+    pub fn create_private(&self) -> Option<&AtomicPtr<c_void>> {
+        if let Some(word) = self.private() {
+            return Some(word);
         }
-        let p = ThinBox::into_raw(A::Private::alloc(self.size())?);
-        unsafe { c::folio_attach_private(self.as_ptr(), p.as_ptr().cast()) };
+        let word = A::Private::alloc(self.size())?;
+        unsafe { c::folio_attach_private(self.as_ptr(), word.as_ptr()) };
         self.private()
     }
 }
@@ -373,13 +397,20 @@ impl<A> Drop for FolioWriteback<A> {
 }
 
 /// A hold on a folio - a read's lock, or its writeback - that its ios share,
-/// by a count at its private data's field of the hold's name: what the last
-/// put does with it. Ours alone, as HoldRef trusts where its count is.
+/// by a count its private data keeps: what the last put does with it. Ours
+/// alone, as HoldRef trusts where its count is.
 pub trait Hold<A: AddressSpaceOps>: sealed::Hold + NonZeroWord + Sized {
-    fn shared(p: &A::Private) -> &SharedHold<Self>;
+    const KIND: HoldKind;
+
+    /// Given up to its folio's count, which adopt() takes it back from.
+    fn give_up(self);
+
+    /// # Safety
+    /// @folio's hold of this kind was given up, and nothing else has it.
+    unsafe fn adopt(folio: &'static Folio<A>) -> Self;
 
     /// The last count put: @hold ended, if it isn't its caller's.
-    fn end(_: &A::Private, hold: Option<Self>) {
+    fn end(_: &Folio<A>, hold: Option<Self>) {
         drop(hold);
     }
 }
@@ -391,30 +422,35 @@ mod sealed {
 impl<A> sealed::Hold for FolioGuard<'static, A> {}
 impl<A> sealed::Hold for FolioWriteback<A> {}
 
-/// A read's, at its published reads: ended uptodate as
-/// FolioPrivate::read_ended() says.
-impl<A: AddressSpaceOps + 'static> Hold<A> for FolioGuard<'static, A>
-where
-    crate::field!(published.reads): Path<A::Private, To = SharedHold<Self>>,
-{
-    fn shared(p: &A::Private) -> &SharedHold<Self> {
-        <crate::field!(published.reads)>::get(p)
+/// A read's: ended uptodate as FolioPrivate::read_ended() says.
+impl<A: AddressSpaceOps + 'static> Hold<A> for FolioGuard<'static, A> {
+    const KIND: HoldKind = HoldKind::Read;
+
+    fn give_up(self) {
+        self.keep_locked();
     }
 
-    fn end(p: &A::Private, hold: Option<Self>) {
-        let uptodate = p.read_ended();
+    unsafe fn adopt(folio: &'static Folio<A>) -> Self {
+        unsafe { FolioGuard::adopt(NonNull::from(folio).cast()) }
+    }
+
+    fn end(folio: &Folio<A>, hold: Option<Self>) {
+        let uptodate = A::Private::read_ended(folio);
         if let Some(g) = hold {
             g.end_read(uptodate);
         }
     }
 }
 
-impl<A: AddressSpaceOps> Hold<A> for FolioWriteback<A>
-where
-    crate::field!(published.writeback): Path<A::Private, To = SharedHold<Self>>,
-{
-    fn shared(p: &A::Private) -> &SharedHold<Self> {
-        <crate::field!(published.writeback)>::get(p)
+impl<A: AddressSpaceOps> Hold<A> for FolioWriteback<A> {
+    const KIND: HoldKind = HoldKind::Writeback;
+
+    fn give_up(self) {
+        let _ = ManuallyDrop::new(self);
+    }
+
+    unsafe fn adopt(folio: &'static Folio<A>) -> Self {
+        FolioWriteback(NonNull::from(folio).cast(), PhantomData)
     }
 }
 
@@ -479,13 +515,13 @@ impl<A: AddressSpaceOps, H: Hold<A>> HoldRef<A, H> {
     /// The hold keeps @folio, and is had till the last count.
     unsafe fn start(folio: NonNull<c::folio>, hold: Option<H>) -> Self {
         let folio = unsafe { Folio::from_raw(folio) };
-        H::shared(folio.private().expect("a folio held with no private data")).start(hold);
+        A::Private::hold_start(folio, H::KIND, hold.map(H::give_up).is_some());
         HoldRef(folio, PhantomData)
     }
 
     /// A count for another io it's in.
     pub fn share(&self) -> Self {
-        H::shared(self.0.private().expect("a held folio with no private data")).get();
+        A::Private::hold_get(self.0, H::KIND);
         HoldRef(self.0, PhantomData)
     }
 }
@@ -500,9 +536,8 @@ impl<A: AddressSpaceOps, H: Hold<A>> Deref for HoldRef<A, H> {
 
 impl<A: AddressSpaceOps, H: Hold<A>> Drop for HoldRef<A, H> {
     fn drop(&mut self) {
-        let p = self.0.private().expect("a held folio with no private data");
-        if let Some(hold) = unsafe { H::shared(p).put() } {
-            H::end(p, hold);
+        if let Some(owned) = A::Private::hold_put(self.0, H::KIND) {
+            H::end(self.0, owned.then(|| unsafe { H::adopt(self.0) }));
         }
     }
 }
@@ -926,7 +961,7 @@ crate::vfs_ops! {
     // What write_begin() leaves write_end() of the write, in *@fsdata
     type FsData;
     // Its folios' private data
-    type Private: ?Sized + FolioPrivate;
+    type Private: ?Sized + FolioPrivate<Self>;
 
     /// @folio's data read in; its lock, the VFS's, given up either way.
     fn read_folio(_file: *mut c::file, folio: FolioGuard<'_, Self>) -> Result<(), Self::Error>;

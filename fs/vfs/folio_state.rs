@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! A page cache folio's bcachefs state: each sector's allocation state and
-//! replicas, the disk reservation it holds for writeback, and what a read and
-//! writeback of the folio share. Callers see only Folio's operations - queries,
-//! and transitions over a range of sectors; how it's stored is private to this
-//! file.
+//! replicas, the disk reservation it holds for writeback, and the read and
+//! writeback hold counts. Callers see only Folio's operations - queries, and
+//! transitions over a range of sectors; how it's stored is private to this file.
 //!
-//! It lives in a FolioSectors, and a transition runs under its lock. A
-//! transition only computes; its side effects - reservation moved, i_sectors
-//! changed - are applied from what it returns, afterwards.
+//! It lives in a FolioSectors that folio->private points to, and a transition
+//! runs under its lock. A transition only computes; its side effects -
+//! reservation moved, i_sectors changed - are applied from what it returns,
+//! afterwards.
 //!
 //! Operations walk sectors as runs: a range of identical sectors. A per-sector
 //! count or charge is multiplied by the run's length.
@@ -21,6 +21,9 @@
 //! The inode's replica count can change while folios are dirty, so whichever is
 //! lower is raised first.
 //!
+//! A hold - a read's folio lock, or writeback - is a count plus whether the
+//! count owns the hold; os/folio's HoldRef recreates the hold from the folio.
+//!
 //! A folio's state is created before it's read into, and partially_uptodate is
 //! the read path's to maintain.
 
@@ -28,10 +31,13 @@
 
 use core::cmp::{max, min};
 use core::ops::{Bound::{Excluded, Included, Unbounded}, Range, RangeBounds};
-use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
-use pin_init::init;
+use core::ffi::c_void;
+use core::mem;
+use core::ptr::NonNull;
+use core::sync::atomic::Ordering::Relaxed;
+use pin_init::{init, Zeroable};
 
-use cstruct_macros::{bitfield, stable_enum, BitfieldMembers, Fields, MaybeZeroable, TypeInfo};
+use cstruct_macros::{bitfield, stable_enum, BitfieldMembers, MaybeZeroable, TypeInfo};
 use nestify::nest;
 
 use crate::alloc::capacity::DiskReserved;
@@ -43,11 +49,10 @@ use crate::new_lock;
 use crate::locking::{Locked, SpinLockIrq};
 use crate::data_structures::dst_array::DstArray;
 use crate::util::alloc::AllocError;
-use crate::util::thin::ThinBox;
-use crate::util::refcount::SharedHold;
-use crate::os::folio::{FolioPrivate, FolioWriteback};
+use crate::util::thin::{ThinBox, ThinRef};
+use crate::os::folio::{FolioPrivate, HoldKind};
 
-use super::folio::{Folio, FolioGuard, ReadPart};
+use super::folio::{Folio, ReadPart};
 use crate::posix::inode_info::InodeInfo;
 use sum_refinements::Form;
 
@@ -117,10 +122,8 @@ nest! {
 pub const WRITEPAGE_BUF_BYTES: usize =
     ((crate::os::kernel::PAGE_SIZE >> 9) << crate::c::MAX_PAGECACHE_ORDER) * core::mem::size_of::<FolioSector>();
 
-/// A folio's sector state, under its FolioSectors' lock: written by writeback
-/// completion with the folio unlocked, so the folio lock doesn't cover it.
-/// The head of its sectors, a sector of the folio each.
-#[derive(MaybeZeroable, TypeInfo)]
+/// All of a folio's state but its sectors.
+#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
 pub struct FolioState {
     /* are the sectors up to date with the btree? says nothing about the data */
     state_uptodate: bool,
@@ -131,20 +134,11 @@ pub struct FolioState {
      * inode's count - see Folio::reserve_writeback().
      */
     reserved_degraded: bool,
-}
-
-/// A folio's bcachefs state: what's published, its holds and its read's,
-/// then its sectors', under the lock - as long as the folio, a sector each.
-pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>, FolioShared>;
-
-/// What of a folio's state is read and written with its lock not held.
-#[derive(Fields)]
-pub struct FolioShared {
-    pub writeback: SharedHold<FolioWriteback<InodeInfo>>,
-    pub reads: SharedHold<FolioGuard<'static>>,
+    reads: Hold,
+    writeback: Hold,
     /* the read's window handed out all of the folio from read_from on */
-    pub read_covered: AtomicBool,
-    pub read_failed: AtomicBool,
+    read_covered: bool,
+    read_failed: bool,
     /*
      * The data: sectors [0, partially_uptodate) are read but the folio
      * isn't uptodate. One offset suffices because reads start at the front
@@ -152,11 +146,32 @@ pub struct FolioShared {
      * stops inside the folio; cleared by the read's last count if it failed,
      * or read the rest.
      */
-    pub partially_uptodate: AtomicU16,
+    partially_uptodate: u16,
 }
 
-// holds and atomics: itself to anyone and to its lock's holder
-crate::publish_itself!(FolioShared);
+#[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+struct Hold {
+    count: u16,
+    owned: bool,
+}
+
+impl Hold {
+    fn start(&mut self, owned: bool) {
+        assert!(self.count == 0, "a folio's hold started again with {} counts held", self.count);
+        *self = Hold { count: 1, owned };
+    }
+
+    fn get(&mut self) {
+        self.count += 1;
+    }
+
+    fn put(&mut self) -> Option<bool> {
+        self.count = self.count.checked_sub(1).expect("a folio's hold put with no counts held");
+        (self.count == 0).then_some(self.owned)
+    }
+}
+
+pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>>;
 
 struct Sectors<'a>(&'a mut [FolioSector]);
 
@@ -213,28 +228,49 @@ impl FolioSector {
     }
 }
 
-impl FolioPrivate for FolioSectors {
-    fn alloc(size: usize) -> Option<ThinBox<Self>> {
-        let shared = FolioShared {
-            writeback:          SharedHold::new(),
-            reads:              SharedHold::new(),
-            read_covered:       AtomicBool::new(false),
-            read_failed:        AtomicBool::new(false),
-            partially_uptodate: AtomicU16::new(0),
-        };
-        let state = init!(FolioState { state_uptodate: false, replicas_reserved_at: 0, reserved_degraded: false }? AllocError);
-        ThinBox::pin_init(size >> 9, new_lock!(<- DstArray::new(state), shared, "FolioSectors")).ok()
+impl FolioPrivate<InodeInfo> for FolioSectors {
+    fn alloc(size: usize) -> Option<NonNull<c_void>> {
+        let state = init!(FolioState { ..Zeroable::init_zeroed() }? AllocError);
+        let b = ThinBox::<Self>::pin_init(size >> 9, new_lock!(<- DstArray::new(state), (), "FolioSectors")).ok()?;
+        Some(ThinBox::into_raw(b).cast())
+    }
+
+    unsafe fn free(word: NonNull<c_void>) {
+        drop(unsafe { ThinBox::<Self>::from_raw(word.cast()) })
     }
 
     /// Uptodate if the window covered it and no extent's read of it failed.
-    fn read_ended(&self) -> bool {
-        let failed = self.read_failed.swap(false, Relaxed);
-        let uptodate = self.read_covered.swap(false, Relaxed) && !failed;
-        /* what partially_uptodate says was read may be what failed: */
-        if uptodate || failed {
-            self.partially_uptodate.store(0, Relaxed);
+    fn read_ended(folio: &Folio) -> bool {
+        folio.with_state(|head, _| {
+            let failed = mem::take(&mut head.read_failed);
+            let uptodate = mem::take(&mut head.read_covered) && !failed;
+            /* what partially_uptodate says was read may be what failed: */
+            if uptodate || failed {
+                head.partially_uptodate = 0;
+            }
+            uptodate
+        })
+    }
+
+    fn hold_start(folio: &Folio, hold: HoldKind, owned: bool) {
+        folio.with_state(|head, _| head.hold(hold).start(owned))
+    }
+
+    fn hold_get(folio: &Folio, hold: HoldKind) {
+        folio.with_state(|head, _| head.hold(hold).get())
+    }
+
+    fn hold_put(folio: &Folio, hold: HoldKind) -> Option<bool> {
+        folio.with_state(|head, _| head.hold(hold).put())
+    }
+}
+
+impl FolioState {
+    fn hold(&mut self, hold: HoldKind) -> &mut Hold {
+        match hold {
+            HoldKind::Read      => &mut self.reads,
+            HoldKind::Writeback => &mut self.writeback,
         }
-        uptodate
     }
 }
 
@@ -252,28 +288,28 @@ impl SectorState {
 
 #[cstruct_macros::incoherent]
 impl Folio {
-    /// Panics if it has no bcachefs state.
-    pub fn partially_uptodate(&self) -> u16 {
-        self.private().expect("a folio's FolioSectors").partially_uptodate.load(Relaxed)
-    }
-
-    pub fn set_partially_uptodate(&self, sectors: u16) {
-        self.private().expect("a folio's FolioSectors").partially_uptodate.store(sectors, Relaxed)
-    }
-
     fn with_state<R>(&self, f: impl FnMut(&mut FolioState, &mut Sectors<'_>) -> R) -> R {
         self.with_state_if_any(f).expect("a folio's FolioSectors")
     }
 
     fn with_state_if_any<R>(&self, mut f: impl FnMut(&mut FolioState, &mut Sectors<'_>) -> R) -> Option<R> {
-        let mut s = self.private()?.lock();
+        let p = NonNull::new(self.private()?.load(Relaxed))?;
+        let mut s = unsafe { ThinRef::<FolioSectors>::from_raw(p.cast()) }.get().lock();
         let (head, each) = s.parts_mut();
         Some(f(head, &mut Sectors(each)))
     }
 
+    pub fn partially_uptodate(&self) -> u16 {
+        self.with_state(|head, _| head.partially_uptodate)
+    }
+
+    pub fn set_partially_uptodate(&self, sectors: u16) {
+        self.with_state(|head, _| head.partially_uptodate = sectors)
+    }
+
     /// An extent's read of part of it failed: its read ends not uptodate.
     pub fn read_failed(&self) {
-        self.private().expect("a folio read with no FolioSectors").read_failed.store(true, Relaxed);
+        self.with_state(|head, _| head.read_failed = true)
     }
 
     pub fn state_uptodate(&self) -> bool {
@@ -452,6 +488,6 @@ impl Folio {
 impl ReadPart {
     /// The window handed out all of it, from read_from on.
     pub fn covered(&self) {
-        self.private().expect("a folio read with no FolioSectors").read_covered.store(true, Relaxed);
+        self.with_state(|head, _| head.read_covered = true)
     }
 }
