@@ -107,11 +107,12 @@
  * allocation, as a last resort (below).
  *
  * \paragraph{How fast reclaim writes.} Reclaim keeps the journal, and its list
- * of entries, no more than half full. Past that, it keeps node writes in
+ * of entries, no more than half full. Past that, it keeps node write IOs in
  * flight, oldest first, as many as a regulator (util/regulator.rs) finds the
- * cache's dirtiness needs: dirty nodes not being written, between half the
- * cache and the three quarters that throttles updates. The more over half,
- * the more writes, up to 64 - found over seconds, so it writes no more than
+ * cache's dirtiness needs: nodes with updates no write has taken - a node
+ * being written counts again once updated - between half the cache and the
+ * three quarters that throttles updates. The more over half, the more
+ * writes, up to 64 - found over seconds, so it writes no more than
  * holds the cache in the band, and a burst doesn't start a rush of writes of
  * nodes about to be dirtied again. While it's writing, it sleeps between
  * passes till a node write completes, not for its timer or a kick. The oldest
@@ -190,10 +191,10 @@
  * Journal, or its list of entries, over half full
  *   & Reclaim writes nodes, oldest entry first, to bring it back. \\
  * More than half the cached nodes dirty
- *   & Not counting those being written: reclaim keeps node writes in
- *     flight, up to 64, as many as holds the cache below three quarters,
- *     woken by each one completing. Write buffer flushes write each leaf
- *     they're done with. \\
+ *   & Counting nodes with updates no write has taken: reclaim keeps node
+ *     write IOs in flight, up to 64, as many as holds the cache below three
+ *     quarters, woken by each one completing. Write buffer flushes write
+ *     each leaf they're done with. \\
  * 64 node write IOs in flight
  *   & Reclaim waits for fewer before writing more. \\
  * More than three quarters of the cached nodes dirty, or more than 64 node
@@ -470,6 +471,11 @@ pub struct FsBtreeCache {
     #[init(AtomicIsize::new(0))]
     pub writes_in_flight: AtomicIsize,
     pub write_ios_in_flight: AtomicIsize,
+    /*
+     * Nodes BTREE_NODE_dirty: with updates no write has taken - a write in
+     * flight or not, as an update in a node being written dirties it again
+     */
+    pub nr_unwritten: AtomicIsize,
     pub nr_in_flight_wait: EventCount,
     pub __should_throttle_align: CacheAligned,
     pub should_throttle: AtomicBool,
@@ -870,6 +876,7 @@ impl ToText for FsBtreeCache {
         prt_btree_cache_line(out, fs, "dirty:",     live[0].nr_dirty.get() + live[1].nr_dirty.get());
         prt_btree_cache_line(out, fs, "writes in flight:", self.writes_in_flight.load(Relaxed) as usize);
         prt_btree_cache_line(out, fs, "write IO in flight:", self.write_ios_in_flight.load(Relaxed) as usize);
+        prt_btree_cache_line(out, fs, "unwritten:", self.nr_unwritten.load(Relaxed) as usize);
         prt!(out, "cannibalize lock:\t{}\n", if self.alloc_lock.get().is_none() { "not held" } else { "held" });
         out.newline();
 

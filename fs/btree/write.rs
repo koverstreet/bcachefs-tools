@@ -157,7 +157,8 @@ fn write_done(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>) {
     });
 
     if start_next_write(done(old), true, true).is_some() {
-        /* Re-arm: bit stays set across the new write, no counter change. */
+        /* Re-arm: bit stays set across the new write, still one write in flight. */
+        took_updates(fs, old);
         submit_write(trans, b, old, old.write_type(), Instant::now());
     } else {
         fs.btree.cache.writes_in_flight.fetch_sub(1, Relaxed);
@@ -376,8 +377,18 @@ pub(crate) fn node_write(trans: &BtreeTrans<'_>, b: LockedNode<'_, BtreeNode>, m
         ty = old.write_type();
     }
 
+    took_updates(fs, old);
     fs.btree.cache.writes_in_flight.fetch_add(1, Relaxed);
     submit_write(trans, b, old, ty, start_time);
+}
+
+/// A write start_next_write() started, from @old, took the node's updates and
+/// left it not dirty - unless it's the pending one, which leaves it dirty with
+/// the updates since.
+fn took_updates(fs: &Fs, old: BtreeNodeFlags) {
+    if !old.prev_write_pending() {
+        fs.btree.cache.nr_unwritten.fetch_sub(1, Relaxed);
+    }
 }
 
 /// What a write start_next_write() claimed has of its node, beyond the
@@ -877,7 +888,7 @@ impl Fs {
             for i in 0..lists.live.len() {
                 let mut walk = unsafe { Walk::new(&mut lists, |l| &mut l.live[i].dirty) };
                 while let Some((lists, b)) = walk.next() {
-                    b.flags.set_dirty(false, Relaxed);
+                    self.btree_node_clear_dirty(b);
                     let _ = self.btree_node_transition_state(Some(lists), b, b.live_state());
                 }
             }

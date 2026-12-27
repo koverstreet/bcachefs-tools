@@ -99,7 +99,7 @@ impl Fs {
          */
         if b.flags.dirty(Relaxed) {
             crate::warn_on_once!(self.journal.error().is_ok());
-            b.flags.set_dirty(false, Relaxed);
+            self.btree_node_clear_dirty(b);
         }
         if b.flags.prev_write_pending(Relaxed) {
             drop(pending_write(b, updates).take());
@@ -177,6 +177,7 @@ impl PlacedDrop for FsBtreeCache {
             crate::warn_on!(bc.lock.nr_freeable.get() != 0);
             crate::warn_on!(bc.writes_in_flight.load(Relaxed) != 0);
             crate::warn_on!(bc.write_ios_in_flight.load(Relaxed) != 0);
+            crate::warn_on!(bc.nr_unwritten.load(Relaxed) != 0);
         }
 
         drop(core::mem::take(&mut bc.roots.lock().roots_extra));

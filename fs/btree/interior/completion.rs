@@ -154,7 +154,7 @@ impl InteriorUpdate<'_> {
             });
         }
 
-        b.flags.set_dirty(false, Relaxed);
+        fs.btree_node_clear_dirty(&b);
         b.flags.set_need_write(false, Relaxed);
         b.flags.set_write_blocked(false, Relaxed);
         b.flags.set_prev_write_blocked(false, Relaxed);

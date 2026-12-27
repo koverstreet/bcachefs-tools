@@ -170,7 +170,7 @@ impl Fs {
             prt!(msg, "dirty node in unhashed state transition {} -> {}\n", old as u32, new as u32);
             prt!(msg, "btree={} level={} cache_state={} flags=0x{:x} hash_val=0x{:x}\n",
                  b.c.btree_id.get(), b.c.level.get(), old as u32, b.flags.load(Relaxed).into_bits(), b.hash_val());
-            b.flags.set_dirty(false, Relaxed);
+            self.btree_node_clear_dirty(b);
         }
 
         if old == new {
@@ -269,8 +269,17 @@ impl Fs {
         if b.flags.swap_dirty(true, SeqCst) {
             return;
         }
+        self.btree.cache.nr_unwritten.fetch_add(1, Relaxed);
         if state_hashed(b.cache_state(&lists)) {
             self.transition_state_locked(&mut lists, b, State::DIRTY);
+        }
+    }
+
+    /// @b's BTREE_NODE_dirty cleared, other than by a write taking its
+    /// updates - counted off if it was set.
+    pub(crate) fn btree_node_clear_dirty(&self, b: &BtreeNode) {
+        if b.flags.swap_dirty(false, SeqCst) {
+            self.btree.cache.nr_unwritten.fetch_sub(1, Relaxed);
         }
     }
 

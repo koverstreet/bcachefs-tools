@@ -521,7 +521,7 @@ impl Journal {
 
             reclaim.published().last_flushed.set(Instant::now());
 
-            let fill = bc.writes_in_flight.load(Relaxed) < write_target as isize;
+            let fill = bc.write_ios_in_flight.load(Relaxed) < write_target as isize;
             let Some(mut flushing) = fill
                 .then(|| self.pins().next_to_flush(seq_to_flush, BTREE_PINS, BTREE_PINS))
                 .flatten()
@@ -629,16 +629,16 @@ impl Journal {
 
             let min_key_cache = kc.nr_keys_need_flush().min(128);
 
-            let in_flight = bc.writes_in_flight.load(Relaxed).max(0) as usize;
-            let pressure = pressure(btree_cache_dirty.saturating_sub(in_flight),
-                                    btree_cache_live / 2, btree_cache_live * 3 / 4);
+            let unwritten = bc.nr_unwritten.load(Relaxed).max(0) as usize;
+            let pressure = pressure(unwritten, btree_cache_live / 2, btree_cache_live * 3 / 4);
             let write_target = reclaim.writes.update(pressure, Instant::now());
             reclaim.published().write_target.set(write_target);
 
             fs.event_inc_trace(events::journal_reclaim_start, |out| {
                 prt!(out, "direct {} kicked {}\n", direct as u32, kicked as u32);
                 prt!(out, "seq to flush {seq_to_flush} oldest pin {}\n", self.pins().front());
-                prt!(out, "btree cache {btree_cache_dirty}/{btree_cache_live} min {min_nr} in flight {in_flight}\n");
+                prt!(out, "btree cache {btree_cache_dirty}/{btree_cache_live} min {min_nr} unwritten {unwritten} \
+                           ios {}\n", bc.write_ios_in_flight.load(Relaxed));
                 prt!(out, "pressure {}/65536 write target {write_target}\n", pressure);
                 prt!(out, "key cache {}/{} min {min_key_cache}\n",
                      kc.nr_dirty.load(Relaxed), kc.nr_keys.load(Relaxed));
