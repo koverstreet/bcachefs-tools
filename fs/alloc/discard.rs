@@ -51,6 +51,12 @@
 //! their deletions still in the write buffer. It's stopped going read-only;
 //! a pass holds a write ref and the device's write io ref.
 //!
+//! Buckets are invalidated in batches: their backpointers, scanned together,
+//! in the order of what they point to, so each leaf is read once a batch,
+//! not once a pointer. A bucket frees as its batch ends, so a batch is no
+//! more buckets than the device has free for allocations, at least one: with
+//! none, allocation is waiting on each bucket.
+//!
 //! The work items are ReffedWorks: the worker holds a write ref, a device's
 //! fast discard work the device's write io ref and a write ref - so going
 //! read-only, and a device going offline, wait for them.
@@ -63,7 +69,7 @@
 use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::alloc::background::alloc_to_v4;
-use crate::alloc::backpointers::{BpExtents, Extent};
+use crate::alloc::backpointers::{backpointer_get_key, BackpointerPos, BpExtents, BpScanIter, Extent};
 use crate::alloc::buckets::{bucket_to_u64, u64_to_bucket};
 use crate::alloc::capacity::DiskReservation;
 use crate::alloc::check_backpointers::check_one_bucket_backpointer_mismatch;
@@ -79,6 +85,7 @@ use crate::btree::trans::TransGuard;
 use crate::btree::write_buffer::WbMaybeFlush;
 use crate::c;
 use crate::data_structures::enum_array::{ArrayEnum, EnumArray};
+use crate::data_structures::sort::heapsort_by;
 use crate::util::errno::Errno;
 use crate::data::ptrs::Ptrs;
 use crate::debug::trace::events;
@@ -954,29 +961,42 @@ fn invalidate_one_bp(t: &TransAttempt<'_>, ca: &Dev, bp: BkeySC<'_, Backpointer>
     Ok(())
 }
 
-/// Invalidate @bucket of generation @generation: drop @ca's pointers from what each
-/// of its backpointers of that generation point to.
-///
 /// At the btree_copygc watermark: invalidating frees space and writes no
 /// data - it only shrinks keys - so it mustn't wait behind a reserve for a
 /// btree node. It's what copygc's btree node allocations get
 /// (watermark_hipri()), and no bucket reserve is below it.
+const INVALIDATE_COMMIT: CommitOpts = CommitOpts::new().watermark(Watermark::btree_copygc).flags(CommitFlags::NO_ENOSPC);
+
+/// Invalidate @bucket of generation @generation: drop @ca's pointers from what each
+/// of its backpointers of that generation point to.
 fn invalidate_one_bucket_by_bps(trans: &TransGuard<'_>, ca: &Dev, bucket: Bpos, generation: u8,
                                 last_flushed: &mut WbMaybeFlush) -> Result<(), BchError>
 {
     let res = DiskReservation::new(trans.fs());
 
     BpExtents::bucket(ca, bucket.offset, Some(generation), true)
-        .for_each_commit(trans, BtreeIterFlags::INTENT, last_flushed.borrow(), Some(&res),
-                         CommitOpts::new().watermark(Watermark::btree_copygc).flags(CommitFlags::NO_ENOSPC),
+        .for_each_commit(trans, BtreeIterFlags::INTENT, last_flushed.borrow(), Some(&res), INVALIDATE_COMMIT,
                          |t, bp, ext| invalidate_one_bp(t, ca, bp, ext))
 }
 
-/// Invalidate the bucket lru entry @lru_k is for, if it's still cached and
-/// still due - and count it off @nr.
-fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
-                         last_flushed: &mut WbMaybeFlush, nr: &mut i64) -> Result<InvalidateCount, BchError>
+/// A bucket an lru entry found due, and its generation: its backpointers of
+/// any other are a reuse's.
+struct DueBucket {
+    bucket:     Bpos,
+    generation: u8,
+}
+
+enum LruEntry {
+    Due(DueBucket),
+    Skipped(InvalidateCount),
+}
+
+/// The bucket lru entry @lru_k is for, if it's still cached and still due.
+fn due_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>, last_flushed: &mut WbMaybeFlush)
+    -> Result<LruEntry, BchError>
 {
+    use LruEntry::Skipped;
+
     let fs = t.fs();
     let lru_pos = Bpos::from(lru_k.k.p);
     let bucket = u64_to_bucket(lru_pos.offset);
@@ -986,11 +1006,11 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
                      "lru key points to nonexistent device:bucket {}:{}", { bucket.inode }, { bucket.offset })? {
             t.bit_mod_buffered(Btree::lru, lru_pos, false)?;
         }
-        return Ok(InvalidateCount::no_bucket);
+        return Ok(Skipped(InvalidateCount::no_bucket));
     }
 
     if fs.bucket_is_open_safe(bucket.inode as u32, bucket.offset) {
-        return Ok(InvalidateCount::open);
+        return Ok(Skipped(InvalidateCount::open));
     }
 
     let mut alloc_iter = BtreeIter::new(t, Btree::alloc, bucket, BtreeIterFlags::CACHED);
@@ -999,7 +1019,7 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
 
     // A harmless race: the write buffer
     if LruPos::from_bpos(lru_pos).time != a.lru_idx_read() {
-        return Ok(InvalidateCount::lru_race);
+        return Ok(Skipped(InvalidateCount::lru_race));
     }
 
     // lru_idx_read() is nonzero only for a cached bucket, and an lru entry's
@@ -1012,17 +1032,53 @@ fn invalidate_one_bucket(t: &TransAttempt<'_>, ca: &Dev, lru_k: BkeySC<'_>,
             check_one_bucket_backpointer_mismatch(trans, ca, bucket.offset, true, last_flushed.borrow())
         });
         let _ = fs.log().err_msg(r, message!("checking backpointers of bucket {}:{}", { bucket.inode }, { bucket.offset }));
-        return Ok(InvalidateCount::empty);
+        return Ok(Skipped(InvalidateCount::empty));
     }
 
-    let (orig, generation) = (BkeyBuf::from_key(alloc_k), a.generation);
-    t.close_continue(CommitFlags::empty(), |trans| invalidate_one_bucket_by_bps(trans, ca, bucket, generation, last_flushed))
-        .map(|()| {
-            let orig = BkeySC::from(&orig);
-            fs.event_inc_trace(events::bucket_invalidate, |out| prt!(out, "{}", orig.to_text(fs)));
-            *nr -= 1;
-            InvalidateCount::invalidated
-        })
+    fs.event_inc_trace(events::bucket_invalidate, |out| prt!(out, "{}", alloc_k.to_text(fs)));
+    Ok(LruEntry::Due(DueBucket { bucket, generation: a.generation }))
+}
+
+/// Invalidate @due: their backpointers in the order of what they point to,
+/// then any bucket that didn't come out empty by its own walk - which flushes
+/// the write buffer for those it's short of, and has them repaired.
+fn invalidate_batch(trans: &TransGuard<'_>, ca: &Dev, due: &mut Vec<DueBucket>,
+                    last_flushed: &mut WbMaybeFlush) -> Result<u64, BchError>
+{
+    let fs = trans.fs();
+    let res = DiskReservation::new(fs);
+
+    heapsort_by(due, |a, b| a.bucket.cmp(&b.bucket));
+
+    BpScanIter::ranges(Btree::backpointers, due.iter().map(|b| BackpointerPos::bucket_range(ca, b.bucket)), None)
+        .for_each(trans, last_flushed.borrow(), |t, bp, last_flushed| {
+            let bucket = BackpointerPos::from_bpos(fs, bp.k.p).bucket(ca);
+            let generation = due.binary_search_by(|b| b.bucket.cmp(&bucket)).ok().map(|i| due[i].generation);
+            if generation != Some(bp.v().bucket_gen) {
+                return Ok(());
+            }
+
+            res.put();
+            let mut iter = BtreeIter::uninit(t.trans());
+            let ext = backpointer_get_key(t, bp, &mut iter, BtreeIterFlags::INTENT, last_flushed)?;
+            invalidate_one_bp(t, ca, bp, ext)?;
+            t.commit(Some(&res), INVALIDATE_COMMIT)
+        })?;
+
+    let nr = due.len() as u64;
+    for b in due.drain(..) {
+        let cached = trans.lockrestart_do(|t| {
+            let mut iter = BtreeIter::new(t, Btree::alloc, b.bucket, BtreeIterFlags::CACHED);
+            let a = alloc_to_v4(iter.peek_slot(t)?.expect("a slot always has a key"));
+            Ok(a.generation == b.generation && a.data_type() == DataType::cached && a.cached_sectors != 0)
+        })?;
+        if cached {
+            invalidate_one_bucket_by_bps(trans, ca, b.bucket, b.generation, last_flushed)?;
+        }
+
+        fs.count_invalidate(InvalidateCount::invalidated);
+    }
+    Ok(nr)
 }
 
 fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
@@ -1033,26 +1089,40 @@ fn invalidate_dev(ca: &Dev, cursor: &mut u64, d: &Daemon) {
         let mut last_flushed = WbMaybeFlush::new();
         let _ = trans.write_buffer_tryflush();
 
-        let mut nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast()) as i64;
+        let mut nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast());
         let (dev, start) = (u16::from(ca.dev_idx), *cursor);
+        let mut due = Vec::new();
 
         for (from, to) in [(start, LRU_TIME_MAX), (0, start)] {
-            if nr == 0 || d.should_stop() {
-                break;
+            let mut pos = LruPos::new(dev, from, 0).to_bpos();
+            let end = LruPos::new(dev, to, u64::MAX).to_bpos();
+
+            while nr != 0 && !d.should_stop() {
+                let batch = ca.free_buckets_at(&ca.usage_read_fast(), Watermark::normal).clamp(1, nr);
+                let full = BtreeIter::new(&trans, Btree::lru, pos, BtreeIterFlags::empty())
+                    .for_each_max(&trans, end, |t, _, k| {
+                        let p = Bpos::from(k.k.p);
+                        (pos, *cursor) = (p.successor(), LruPos::from_bpos(p).time);
+                        match due_bucket(t, ca, k, &mut last_flushed)? {
+                            LruEntry::Due(b) => due.push(b)?,
+                            LruEntry::Skipped(c) => fs.count_invalidate(c),
+                        }
+                        last_flushed.inc();
+                        Ok(if due.len() as u64 >= batch || d.should_stop() {
+                            LoopFlow::Break(true)
+                        } else {
+                            LoopFlow::Continue
+                        })
+                    })?;
+
+                nr = nr.saturating_sub(invalidate_batch(&trans, ca, &mut due, &mut last_flushed)?);
+                if nr == 0 {
+                    nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast());
+                }
+                if !full {
+                    break;
+                }
             }
-            BtreeIter::new(&trans, Btree::lru, LruPos::new(dev, from, 0).to_bpos(), BtreeIterFlags::empty())
-                .for_each_max(&trans, LruPos::new(dev, to, u64::MAX).to_bpos(), |t, _, k| {
-                    *cursor = LruPos::from_bpos(Bpos::from(k.k.p)).time;
-                    fs.count_invalidate(invalidate_one_bucket(t, ca, k, &mut last_flushed, &mut nr)?);
-                    if nr == 0 {
-                        nr = ca.invalidate_to_stop_mark(&ca.usage_read_fast()) as i64;
-                    }
-                    if nr == 0 || d.should_stop() {
-                        return Ok(LoopFlow::Break(()));
-                    }
-                    last_flushed.inc();
-                    Ok(LoopFlow::Continue)
-                })?;
         }
         Ok(())
     })();
