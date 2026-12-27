@@ -11,7 +11,7 @@ use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{DataType, REPLICAS_MAX, SbFeature};
 use crate::fs::{Dev, FsFlag};
-use crate::journal::buckets::{JournalBucketStage::{JOURNAL_BUCKET_cur, JOURNAL_BUCKET_discard},
+use crate::journal::buckets::{JournalBucketStage::{JOURNAL_BUCKET_cur, JOURNAL_BUCKET_dirty, JOURNAL_BUCKET_discard},
     JournalDevice};
 use crate::journal::journal::{Journal, JournalCycleFlags, JournalFlag, JournalGuard};
 use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_TYPE_btree0,
@@ -63,10 +63,11 @@ pub struct ReclaimPublished {
     pub nr_direct_reclaim: u64,
     pub nr_background_reclaim: u64,
     pub write_target: u32,
+    pub write_limited: bool,
 }
 
 /// reclaim_lock's, reclaim's alone: what it's found the btree cache's
-/// dirtiness needs of node writes.
+/// dirtiness, or the journal's fullness, needs of node writes.
 pub struct ReclaimLocked {
     writes: Regulator<Local>,
 }
@@ -497,18 +498,27 @@ impl Journal {
      */
 
     /*
-     * returns the number of pins flushed. @write_target: node pins first,
-     * oldest first, past @seq_to_flush too, as long as fewer node writes than
-     * that are in flight - a node pin's flush only starts a write, and a key
-     * cache flush is a commit, which may read a node first
+     * returns the number of pins flushed, and whether it stopped at
+     * @write_target: with one, it flushes while fewer node write IOs than that
+     * - but always one - are in flight, so how fast it works through what's
+     * due is the regulator's; without - flush_done()'s, or direct reclaim's -
+     * all that's due. And
+     * node pins first, oldest first, past @seq_to_flush too, short of the
+     * target - a node pin's flush only starts a write, and a key cache flush
+     * is a commit, which may read a node first
      */
     fn flush_pins_locked(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, allowed_below_seq: JournalPinTypes,
-                         mut min_any: usize, mut min_key_cache: usize, write_target: u32) -> usize {
+                         mut min_any: usize, mut min_key_cache: usize, write_target: Option<u32>) -> (usize, bool) {
         let fs = self.fs();
         let bc = &fs.btree.cache;
         let mut nr_flushed = 0;
 
         loop {
+            let ios = bc.write_ios_in_flight.load(Relaxed);
+            if write_target.is_some_and(|t| ios >= t.max(1) as isize) {
+                return (nr_flushed, true);
+            }
+
             let allowed_above = if min_any != 0 {
                 JournalPinTypes::all()
             } else if min_key_cache != 0 {
@@ -521,7 +531,7 @@ impl Journal {
 
             reclaim.published().last_flushed.set(Instant::now());
 
-            let fill = bc.write_ios_in_flight.load(Relaxed) < write_target as isize;
+            let fill = write_target.is_some_and(|t| ios < t as isize);
             let Some(mut flushing) = fill
                 .then(|| self.pins().next_to_flush(seq_to_flush, BTREE_PINS, BTREE_PINS))
                 .flatten()
@@ -555,7 +565,7 @@ impl Journal {
             nr_flushed += 1;
         }
 
-        nr_flushed
+        (nr_flushed, false)
     }
 
     fn seq_to_flush(&self) -> u64 {
@@ -572,6 +582,29 @@ impl Journal {
 
         /* Also flush if the pin fifo is more than half full */
         seq_to_flush.max(fs.journal_cur_seq().saturating_sub(self.pin_limit() / 2))
+    }
+
+    /// How full the journal is, for reclaim's regulator, as seq_to_flush
+    /// measures it: the fullest device's ring - its buckets from the oldest
+    /// dirty to the current - or the list of entries, between half full, where
+    /// seq_to_flush starts, and three quarters.
+    fn fullness_pressure(&self) -> u32 {
+        let fs = self.fs();
+        let g = self.lock.lock();
+        let rcu = read_lock();
+
+        let rings = fs.rw_devs_rcu(&rcu)
+            .filter(|ca| ca.journal.nr() != 0)
+            .map(|ca| {
+                let (ring, nr) = (ca.journal_ring(&g), ca.journal.nr() as usize);
+                let used = (ring.idx(JOURNAL_BUCKET_cur) as usize + nr - ring.idx(JOURNAL_BUCKET_dirty) as usize) % nr;
+                pressure(used, (nr / 2).saturating_sub(1), nr * 3 / 4)
+            })
+            .max()
+            .unwrap_or(0);
+
+        let (pins, limit) = (self.pin_range().used() as usize, self.pin_limit() as usize);
+        rings.max(pressure(pins, (limit / 2).saturating_sub(1), limit * 3 / 4))
     }
 
     /*
@@ -630,7 +663,9 @@ impl Journal {
             let min_key_cache = kc.nr_keys_need_flush().min(128);
 
             let unwritten = bc.nr_unwritten.load(Relaxed).max(0) as usize;
-            let pressure = pressure(unwritten, btree_cache_live / 2, btree_cache_live * 3 / 4);
+            let cache_pressure = pressure(unwritten, btree_cache_live / 2, btree_cache_live * 3 / 4);
+            let journal_pressure = self.fullness_pressure();
+            let pressure = cache_pressure.max(journal_pressure);
             let write_target = reclaim.writes.update(pressure, Instant::now());
             reclaim.published().write_target.set(write_target);
 
@@ -639,15 +674,18 @@ impl Journal {
                 prt!(out, "seq to flush {seq_to_flush} oldest pin {}\n", self.pins().front());
                 prt!(out, "btree cache {btree_cache_dirty}/{btree_cache_live} min {min_nr} unwritten {unwritten} \
                            ios {}\n", bc.write_ios_in_flight.load(Relaxed));
-                prt!(out, "pressure {}/65536 write target {write_target}\n", pressure);
+                prt!(out, "pressure /65536: btree cache {cache_pressure} journal {journal_pressure} \
+                           write target {write_target}\n");
                 prt!(out, "key cache {}/{} min {min_key_cache}\n",
                      kc.nr_dirty.load(Relaxed), kc.nr_keys.load(Relaxed));
             });
 
-            let nr_flushed = self.flush_pins_locked(reclaim, seq_to_flush, JournalPinTypes::all(), min_nr, min_key_cache,
-                                                    write_target);
+            let (nr_flushed, limited) = self.flush_pins_locked(reclaim, seq_to_flush, JournalPinTypes::all(),
+                                                               min_nr, min_key_cache,
+                                                               (!direct).then_some(write_target));
 
             let p = reclaim.published();
+            p.write_limited.set(limited);
             let nr = if direct { &p.nr_direct_reclaim } else { &p.nr_background_reclaim };
             nr.set(nr.get() + nr_flushed as u64);
 
@@ -657,7 +695,7 @@ impl Journal {
                 self.reclaim_wait.wake();
             }
 
-            if !((min_nr != 0 || min_key_cache != 0 || write_target != 0) && nr_flushed != 0 && !direct) {
+            if limited || !((min_nr != 0 || min_key_cache != 0 || write_target != 0) && nr_flushed != 0 && !direct) {
                 break;
             }
         }
@@ -725,7 +763,7 @@ impl Journal {
     }
 
     fn flush_pins_or_still_flushing(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, types: JournalPinTypes) -> bool {
-        self.flush_pins_locked(reclaim, seq_to_flush, types, 0, 0, 0) != 0 ||
+        self.flush_pins_locked(reclaim, seq_to_flush, types, 0, 0, None).0 != 0 ||
             self.pins().still_flushing(seq_to_flush, types)
     }
 
@@ -1048,7 +1086,7 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
             (false, _)                 => return,
         };
 
-        if j.reclaim_lock.write_target.get() != 0 && bc.write_ios_in_flight.load(Relaxed) != 0 {
+        if j.reclaim_lock.write_limited.get() && bc.write_ios_in_flight.load(Relaxed) != 0 {
             reclaim_wait(j, me, kicks, seen, Some(written), deadline);
             return;
         }

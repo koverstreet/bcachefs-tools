@@ -106,16 +106,19 @@
  * first, and nothing else writes dirty nodes to get memory back, except node
  * allocation, as a last resort (below).
  *
- * \paragraph{How fast reclaim writes.} Reclaim keeps the journal, and its list
- * of entries, no more than half full. Past that, it keeps node write IOs in
- * flight, oldest first, as many as a regulator (util/regulator.rs) finds the
- * cache's dirtiness needs: nodes with updates no write has taken - a node
- * being written counts again once updated - between half the cache and the
- * three quarters that throttles updates. The more over half, the more
- * writes, up to 64 - found over seconds, so it writes no more than
- * holds the cache in the band, and a burst doesn't start a rush of writes of
- * nodes about to be dirtied again. While it's writing, it sleeps between
- * passes till a node write completes, not for its timer or a kick. The oldest
+ * \paragraph{How fast reclaim writes.} Reclaim flushes what holds the journal,
+ * or its list of entries, more than half full, oldest first; and when the
+ * cache is too dirty, nodes past that. How fast is a number of node write IOs
+ * it keeps in flight, at least one, found by a regulator (util/regulator.rs)
+ * from two pressures, whichever's higher: nodes with updates no write has
+ * taken - a node being written counts again once updated - between half the
+ * cache and the three quarters that throttles updates; and the journal's
+ * fullness - its fullest device's ring, or its list of entries, as what's due
+ * is measured - between half and three quarters. The further into its band,
+ * the more writes, up to 64 - found over seconds, so it writes no more than
+ * holds both in their
+ * bands, and a burst doesn't start a rush of writes of nodes about to be
+ * dirtied again. At its limit, it sleeps till a node write completes. The oldest
  * entry isn't always held by a node: when it's the write buffer's, reclaim
  * flushes the write buffer, which dirties more nodes.
  *
@@ -189,7 +192,9 @@
  * \begin{tabular}{p{0.45\textwidth}p{0.5\textwidth}}
  * \textbf{Threshold} & \textbf{Effect} \\ \hline
  * Journal, or its list of entries, over half full
- *   & Reclaim writes nodes, oldest entry first, to bring it back. \\
+ *   & Reclaim flushes its pins, oldest entry first, as fast as the node
+ *     write IOs it keeps in flight allow - more of them the fuller the
+ *     journal is, up to 64 at three quarters. \\
  * More than half the cached nodes dirty
  *   & Counting nodes with updates no write has taken: reclaim keeps node
  *     write IOs in flight, up to 64, as many as holds the cache below three
