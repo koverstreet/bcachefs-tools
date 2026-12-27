@@ -135,7 +135,7 @@ use crate::journal::buckets::drop_retired;
 use crate::journal::flush_wait::{BufWait, ChainedFlushWait, FlushEntry, FlushWait, JOURNAL_BUF_FLUSH,
     JOURNAL_BUF_FLUSH_NO_WAIT, JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT, Waiters};
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
-use crate::journal::reclaim::{JournalSpace, JournalSpaceFrom, ReclaimPublished};
+use crate::journal::reclaim::{JournalSpace, JournalSpaceFrom, ReclaimLocked, ReclaimPublished};
 use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, JournalBufBits,
     JournalWrite, JournalWriteRef, JsetBuf, JsetExtent, WriteAlloc};
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
@@ -605,8 +605,8 @@ nest! {
         pub write_alloc: Locked<Mutex, WriteAlloc>,
 
         #[pin]
-        #[init(new_lock!((), zeroed(), "Journal::reclaim_lock"))]
-        pub reclaim_lock: Locked<Mutex, (), ReclaimPublished>,
+        #[init(new_lock!(ReclaimLocked::new(), zeroed(), "Journal::reclaim_lock"))]
+        pub reclaim_lock: Locked<Mutex, ReclaimLocked, ReclaimPublished>,
         /*
          * Used for waiting until journal reclaim has freed up space in the
          * journal:

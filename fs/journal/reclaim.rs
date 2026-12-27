@@ -19,7 +19,7 @@ use crate::journal::pins::{JournalEntryPin, JournalPinType::{self, JOURNAL_PIN_T
 use crate::locking::{ExclusiveGuard, Guard as _, MemallocFlags, Mutex};
 use crate::os::blkdev;
 use crate::os::kernel::{cond_resched, totalram_bytes};
-use crate::os::time::{Coarse, Deadline, Duration, Instant, Slack};
+use crate::os::time::{Coarse, Deadline, Duration, Instant, Local, Slack};
 use crate::os::kthread::{self, Daemon};
 use crate::sb::members::DevWriteRefKind;
 use crate::util::alloc::flags;
@@ -30,6 +30,7 @@ use crate::util::rcu::read_lock;
 use crate::util::sleep::{Sleep, SleepError};
 use crate::util::task::{waiter, Select};
 use core::pin::pin;
+use crate::util::regulator::{pressure, Regulator};
 use crate::util::time_stats::{TimeStat, TimeStats};
 use crate::util::{Nsecs, Printbuf};
 use crate::{message, prt};
@@ -61,9 +62,27 @@ pub struct ReclaimPublished {
     pub last_flushed: Instant<Coarse>,
     pub nr_direct_reclaim: u64,
     pub nr_background_reclaim: u64,
+    pub write_target: u32,
 }
 
-type ReclaimGuard<'a> = ExclusiveGuard<'a, Mutex, (), ReclaimPublished>;
+/// reclaim_lock's, reclaim's alone: what it's found the btree cache's
+/// dirtiness needs of node writes.
+pub struct ReclaimLocked {
+    writes: Regulator<Local>,
+}
+
+impl ReclaimLocked {
+    pub const fn new() -> Self {
+        Self { writes: Regulator::new(BTREE_WRITE_IO_LIMIT, Duration::from_secs(1), Duration::from_secs(4)) }
+    }
+}
+
+type ReclaimGuard<'a> = ExclusiveGuard<'a, Mutex, ReclaimLocked, ReclaimPublished>;
+
+const BTREE_PINS: JournalPinTypes = JournalPinTypes::of(JournalPinType::JOURNAL_PIN_TYPE_btree0)
+    .union(JournalPinTypes::of(JournalPinType::JOURNAL_PIN_TYPE_btree1))
+    .union(JournalPinTypes::of(JournalPinType::JOURNAL_PIN_TYPE_btree2))
+    .union(JournalPinTypes::of(JournalPinType::JOURNAL_PIN_TYPE_btree3));
 
 impl Journal {
     /// The lowest watermark it takes reservations at, read without the
@@ -477,10 +496,16 @@ impl Journal {
      * data off of a specific device:
      */
 
-    /* returns true if we did work */
+    /*
+     * returns the number of pins flushed. @write_target: node pins first,
+     * oldest first, past @seq_to_flush too, as long as fewer node writes than
+     * that are in flight - a node pin's flush only starts a write, and a key
+     * cache flush is a commit, which may read a node first
+     */
     fn flush_pins_locked(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, allowed_below_seq: JournalPinTypes,
-                         mut min_any: usize, mut min_key_cache: usize) -> usize {
+                         mut min_any: usize, mut min_key_cache: usize, write_target: u32) -> usize {
         let fs = self.fs();
+        let bc = &fs.btree.cache;
         let mut nr_flushed = 0;
 
         loop {
@@ -496,8 +521,12 @@ impl Journal {
 
             reclaim.published().last_flushed.set(Instant::now());
 
-            let Some(mut flushing) =
-                self.pins().next_to_flush(seq_to_flush, allowed_below_seq.union(allowed_above), allowed_above) else {
+            let fill = bc.nr_in_flight.load(Relaxed) < write_target as isize;
+            let Some(mut flushing) = fill
+                .then(|| self.pins().next_to_flush(seq_to_flush, BTREE_PINS, BTREE_PINS))
+                .flatten()
+                .or_else(|| self.pins().next_to_flush(seq_to_flush, allowed_below_seq.union(allowed_above), allowed_above))
+            else {
                 break;
             };
             let ty = flushing.ty;
@@ -596,19 +625,27 @@ impl Journal {
              * make sure to flush at least one journal pin:
              */
             let min_nr = (self.reclaim_lock.last_flushed.get().elapsed() > delay ||
-                          self.flags.get(JournalFlag::med_on_space) ||
-                          bc.mostly_dirty()) as usize;
+                          self.flags.get(JournalFlag::med_on_space)) as usize;
 
             let min_key_cache = kc.nr_keys_need_flush().min(128);
 
+            let in_flight = bc.nr_in_flight.load(Relaxed).max(0) as usize;
+            let pressure = pressure(btree_cache_dirty.saturating_sub(in_flight),
+                                    btree_cache_live / 2, btree_cache_live * 3 / 4);
+            let write_target = reclaim.writes.update(pressure, Instant::now());
+            reclaim.published().write_target.set(write_target);
+
             fs.event_inc_trace(events::journal_reclaim_start, |out| {
                 prt!(out, "direct {} kicked {}\n", direct as u32, kicked as u32);
-                prt!(out, "btree cache {btree_cache_dirty}/{btree_cache_live} min {min_nr}\n");
+                prt!(out, "seq to flush {seq_to_flush} oldest pin {}\n", self.pins().front());
+                prt!(out, "btree cache {btree_cache_dirty}/{btree_cache_live} min {min_nr} in flight {in_flight}\n");
+                prt!(out, "pressure {}/65536 write target {write_target}\n", pressure);
                 prt!(out, "key cache {}/{} min {min_key_cache}\n",
                      kc.nr_dirty.load(Relaxed), kc.nr_keys.load(Relaxed));
             });
 
-            let nr_flushed = self.flush_pins_locked(reclaim, seq_to_flush, JournalPinTypes::all(), min_nr, min_key_cache);
+            let nr_flushed = self.flush_pins_locked(reclaim, seq_to_flush, JournalPinTypes::all(), min_nr, min_key_cache,
+                                                    write_target);
 
             let p = reclaim.published();
             let nr = if direct { &p.nr_direct_reclaim } else { &p.nr_background_reclaim };
@@ -620,7 +657,7 @@ impl Journal {
                 self.reclaim_wait.wake();
             }
 
-            if !((min_nr != 0 || min_key_cache != 0) && nr_flushed != 0 && !direct) {
+            if !((min_nr != 0 || min_key_cache != 0 || write_target != 0) && nr_flushed != 0 && !direct) {
                 break;
             }
         }
@@ -686,7 +723,7 @@ impl Journal {
     }
 
     fn flush_pins_or_still_flushing(&self, reclaim: &mut ReclaimGuard<'_>, seq_to_flush: u64, types: JournalPinTypes) -> bool {
-        self.flush_pins_locked(reclaim, seq_to_flush, types, 0, 0) != 0 ||
+        self.flush_pins_locked(reclaim, seq_to_flush, types, 0, 0, 0) != 0 ||
             self.pins().still_flushing(seq_to_flush, types)
     }
 
@@ -884,6 +921,7 @@ impl Journal {
 
         prt!(out, "nr direct reclaim:\t{}\n", self.reclaim_lock.nr_direct_reclaim.get());
         prt!(out, "nr background reclaim:\t{}\n", self.reclaim_lock.nr_background_reclaim.get());
+        prt!(out, "node write target:\t{}\n", self.reclaim_lock.write_target.get());
         prt!(out, "reclaim kicks:\t{}\n", self.reclaim_thread.kicks());
         prt!(out, "last flushed:\t{} ms ago\n", (now - self.reclaim_lock.last_flushed.get()).as_millis());
         prt!(out, "next reclaim:\t{} ms\n", (self.next_reclaim.get() - now).as_millis());
@@ -958,7 +996,7 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
         if fs.flags.get(FsFlag::rw) || me.should_stop() {
             break;
         }
-        reclaim_wait(j, me, me.kick_snapshot(), seen, None);
+        reclaim_wait(j, me, me.kick_snapshot(), seen, None, None);
     }
 
     j.reclaim_lock.lock().published().last_flushed.set(Instant::now());
@@ -991,8 +1029,11 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
  * journal's empty: whatever opens an entry wakes it
  */
 fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
+    let bc = &j.fs().btree.cache;
+
     while !me.should_stop() && !me.kicked_since(kicks) {
         let seen = j.reclaim_events.snapshot();
+        let written = bc.nr_in_flight_wait.snapshot();
         let journal_empty = {
             let _j = j.lock.lock();
             j.pin_range().used() == 0
@@ -1005,18 +1046,30 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
             (false, _)                 => return,
         };
 
-        reclaim_wait(j, me, kicks, seen, deadline);
+        if j.reclaim_lock.write_target.get() != 0 && bc.nr_in_flight_inner.load(Relaxed) != 0 {
+            reclaim_wait(j, me, kicks, seen, Some(written), deadline);
+            return;
+        }
+
+        reclaim_wait(j, me, kicks, seen, None, deadline);
     }
 }
 
-/* Till a kick since @kicks, the stop, a reclaim_events wake since @seen, or @deadline */
-fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, deadline: Option<Deadline<Coarse>>) {
+/*
+ * Till a kick since @kicks, the stop, a reclaim_events wake since @seen, a node
+ * write completing since @written, or @deadline
+ */
+fn reclaim_wait(j: &Journal, me: &Daemon, kicks: u32, seen: u32, written: Option<u32>,
+                deadline: Option<Deadline<Coarse>>) {
     let mut select = pin!(None);
-    let (mut wait, [kicked, stopped, woken]) = Select::new(select.as_mut(), waiter::Sync::current());
-    let (mut kick, mut stop, mut wake) = (pin!(None), pin!(None), pin!(None));
+    let (mut wait, [kicked, stopped, woken, wrote]) = Select::new(select.as_mut(), waiter::Sync::current());
+    let (mut kick, mut stop, mut wake, mut write) = (pin!(None), pin!(None), pin!(None), pin!(None));
     me.on_kick(kick.as_mut(), kicks, kicked);
     me.on_stop(stop.as_mut(), stopped);
     j.reclaim_events.input(wake.as_mut(), seen, woken);
+    if let Some(written) = written {
+        j.fs().btree.cache.nr_in_flight_wait.input(write.as_mut(), written, wrote);
+    }
 
     let _ = wait.wait(Sleep::IDLE.freezable().until(deadline));
 }

@@ -107,9 +107,14 @@
  * allocation, as a last resort (below).
  *
  * \paragraph{How fast reclaim writes.} Reclaim keeps the journal, and its list
- * of entries, no more than half full. When more than half the cached nodes are
- * dirty, it writes more: oldest first, until they're not, or it runs out of
- * things to flush. It waits while 64 node writes are in flight. The oldest
+ * of entries, no more than half full. Past that, it keeps node writes in
+ * flight, oldest first, as many as a regulator (util/regulator.rs) finds the
+ * cache's dirtiness needs: dirty nodes not being written, between half the
+ * cache and the three quarters that throttles updates. The more over half,
+ * the more writes, up to 64 - found over seconds, so it writes no more than
+ * holds the cache in the band, and a burst doesn't start a rush of writes of
+ * nodes about to be dirtied again. While it's writing, it sleeps between
+ * passes till a node write completes, not for its timer or a kick. The oldest
  * entry isn't always held by a node: when it's the write buffer's, reclaim
  * flushes the write buffer, which dirties more nodes.
  *
@@ -120,7 +125,8 @@
  *
  * \paragraph{What slows updates down.} While more than three quarters of the
  * cached nodes are dirty, or more than 64 node writes are in flight, ordinary
- * updates wait, so they can't get too far ahead of the writes. Work that frees
+ * updates wait, so they can't get too far ahead of the writes - and reclaim is
+ * kicked as they start to, since only its writes end the wait. Work that frees
  * what everything else is waiting on doesn't wait: write buffer and key cache
  * flushes, which free journal space (section~\ref{sec:journal}); copygc, which
  * frees disk space; and btree splits and merges - the nodes a split changes
@@ -183,14 +189,17 @@
  * Journal, or its list of entries, over half full
  *   & Reclaim writes nodes, oldest entry first, to bring it back. \\
  * More than half the cached nodes dirty
- *   & Reclaim writes more, oldest first, until it's no longer so. Write
- *     buffer flushes write each leaf they're done with. \\
+ *   & Not counting those being written: reclaim keeps node writes in
+ *     flight, up to 64, as many as holds the cache below three quarters,
+ *     woken by each one completing. Write buffer flushes write each leaf
+ *     they're done with. \\
  * 64 node writes in flight
  *   & Reclaim waits for fewer before writing more. \\
  * More than three quarters of the cached nodes dirty, or more than 64 node
  * writes in flight
  *   & Ordinary updates wait, until it's no longer so and fewer than 48 writes
- *     are in flight, or the journal's halted. Not during journal replay. \\
+ *     are in flight, or the journal's halted, and reclaim is kicked. Not
+ *     during journal replay. \\
  * Write buffer a quarter full
  *   & It flushes. \\
  * Under a quarter of RAM available, with the node cache over a quarter of the
@@ -585,6 +594,10 @@ impl FsBtreeCache {
 
         if throttle != self.should_throttle.load(Relaxed) {
             self.should_throttle.store(throttle, Relaxed);
+            /* what's throttled waits on node writes, and reclaim starts them */
+            if throttle {
+                self.container().container().journal.reclaim_kick();
+            }
         }
     }
 
