@@ -56,8 +56,9 @@ use kernel::page::PAGE_SHIFT;
 /// size and freed by its filesystem - what the word holds is the
 /// filesystem's alone.
 pub trait FolioPrivate<A> {
-    /// The word for a folio of @size bytes; None if it can't be made.
-    fn alloc(size: usize) -> Option<NonNull<c_void>>;
+    /// The word for a folio of @size bytes, of a filesystem with blocks of
+    /// @block_bytes; None if it can't be made.
+    fn alloc(size: usize, block_bytes: usize) -> Option<NonNull<c_void>>;
 
     /// @word, alloc()'s, freed.
     ///
@@ -239,11 +240,11 @@ impl<A> FolioLocked<A> {
 
 impl<A: AddressSpaceOps> FolioLocked<A> {
     /// Its private data, made if it has none; None if that fails.
-    pub fn create_private(&self) -> Option<&AtomicPtr<c_void>> {
+    pub fn create_private(&self, block_bytes: usize) -> Option<&AtomicPtr<c_void>> {
         if let Some(word) = self.private() {
             return Some(word);
         }
-        let word = A::Private::alloc(self.size())?;
+        let word = A::Private::alloc(self.size(), block_bytes)?;
         unsafe { c::folio_attach_private(self.as_ptr(), word.as_ptr()) };
         self.private()
     }

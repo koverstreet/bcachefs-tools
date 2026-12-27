@@ -181,7 +181,7 @@ impl InodeInfo {
             return Ok(false);
         }
 
-        if folio.create_private().is_none() {
+        if folio.create_private(fs.block_bytes() as usize).is_none() {
             return Err(Errcode::ENOMEM_truncate_folio_private.into());
         }
 

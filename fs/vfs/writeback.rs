@@ -310,7 +310,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     debug_assert!(folio.uptodate(), "writing back a folio that isn't uptodate");
 
     // dirty with no sector state: all of it's written - see dirty_stateless()
-    if folio.create_private().is_none() {
+    if folio.create_private(fs.block_bytes() as usize).is_none() {
         // nothing to redirty it with: it fails as a write would
         mapping.set_error(Errno::EIO.to_errno());
         let mut msg = crate::ratelimit!(fs.log()).msg();

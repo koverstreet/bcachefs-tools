@@ -89,8 +89,9 @@ impl ReadaheadIter {
 
     fn take(ra: &mut Readahead<'_>) -> Result<Self, BchError> {
         let mut folios = Fifo::new();
+        let block_bytes = ra.mapping().inode().fs().block_bytes() as usize;
         while let Some(folio) = ra.next() {
-            if folio.create_private().is_none() || folios.reserve(1).is_err() {
+            if folio.create_private(block_bytes).is_none() || folios.reserve(1).is_err() {
                 ra.unread(folio);
                 break;
             }
@@ -134,7 +135,8 @@ impl ReadaheadIter {
         let gfp = mapping.readahead_gfp();
         t.allocate_dropping_locks_norelock(|| self.folios.reserve(1).map_err(|_| enomem())).ok()?;
         let mut folio = t.allocate_dropping_locks_norelock(|| mapping.alloc_folio(gfp, order).ok_or_else(enomem)).ok()?;
-        t.allocate_dropping_locks_norelock(|| folio.create_private().map(drop).ok_or_else(enomem)).ok()?;
+        let block_bytes = mapping.inode().fs().block_bytes() as usize;
+        t.allocate_dropping_locks_norelock(|| folio.create_private(block_bytes).map(drop).ok_or_else(enomem)).ok()?;
         t.allocate_dropping_locks_norelock(|| Ok(mapping.add_folio(&mut folio, folio_offset, c::GFP_KERNEL)?)).ok()?;
 
         let folio = folio.into_cached().start_read();
@@ -360,7 +362,7 @@ pub(crate) fn readahead(mut ra: Readahead<'_>) {
 pub(crate) fn read_single_folio(folio: &FolioLocked, mapping: Mapping, extend: bool) -> Result<(), BchError> {
     assert!(!folio.uptodate() && !folio.dirty(), "reading a folio uptodate or dirty");
 
-    if folio.create_private().is_none() {
+    if folio.create_private(mapping.inode().fs().block_bytes() as usize).is_none() {
         return Err(BchError::from(Errno::ENOMEM));
     }
 

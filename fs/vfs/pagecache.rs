@@ -203,7 +203,7 @@ impl InodeInfo {
         self.ei_reserved_hits.store(hits, Relaxed);
 
         for f in folios.iter().map(folio) {
-            if f.create_private().is_none() {
+            if f.create_private(fs.block_bytes() as usize).is_none() {
                 return Err(Errcode::ENOMEM_read_folio_state_private.into());
             }
 

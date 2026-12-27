@@ -5,10 +5,16 @@
 //! writeback hold counts. Callers see only Folio's operations - queries, and
 //! transitions over a range of sectors; how it's stored is private to this file.
 //!
-//! It lives in a FolioSectors that folio->private points to, and a transition
-//! runs under its lock. A transition only computes; its side effects -
-//! reservation moved, i_sectors changed - are applied from what it returns,
-//! afterwards.
+//! It lives in folio->private, in one of two forms, fixed when it's created:
+//! - Inline, for a folio of exactly one block: the word is the state, tagged
+//!   in bit 0. Ranges are always in whole blocks, so a one-block folio's
+//!   sectors are always alike - one run - and a transition is a cmpxchg on
+//!   the word.
+//! - FolioSectors, for anything bigger: the word points to it, and a
+//!   transition runs under its lock.
+//! A transition may be retried if its cmpxchg races, so it only computes; its
+//! side effects - reservation moved, i_sectors changed - are applied from what
+//! it returns, afterwards.
 //!
 //! Operations walk sectors as runs: a range of identical sectors. A per-sector
 //! count or charge is multiplied by the run's length.
@@ -23,6 +29,8 @@
 //!
 //! A hold - a read's folio lock, or writeback - is a count plus whether the
 //! count owns the hold; os/folio's HoldRef recreates the hold from the folio.
+//! An inline folio is in at most one io of each kind, so its counts are at most
+//! two.
 //!
 //! A folio's state is created before it's read into, and partially_uptodate is
 //! the read path's to maintain.
@@ -32,9 +40,9 @@
 use core::cmp::{max, min};
 use core::ops::{Bound::{Excluded, Included, Unbounded}, Range, RangeBounds};
 use core::ffi::c_void;
-use core::mem;
-use core::ptr::NonNull;
-use core::sync::atomic::Ordering::Relaxed;
+use core::ptr::{self, NonNull};
+use core::sync::atomic::{AtomicPtr, Ordering::{AcqRel, Acquire, Relaxed}};
+use core::{mem, slice};
 use pin_init::{init, Zeroable};
 
 use cstruct_macros::{bitfield, stable_enum, BitfieldMembers, MaybeZeroable, TypeInfo};
@@ -173,11 +181,83 @@ impl Hold {
 
 pub type FolioSectors = Locked<SpinLockIrq, DstArray<FolioState, FolioSector, u32>>;
 
-struct Sectors<'a>(&'a mut [FolioSector]);
+/* tag: set; a FolioSectors' address, 8-aligned, has it clear */
+#[bitfield(u32)]
+struct Inline {
+    tag:               bool,
+    #[bits(8)] bits:   FolioSectorBits,
+    #[bits(3)] state:  SectorState,
+    reserved_at:       u4,
+    uptodate:          bool,
+    degraded:          bool,
+    #[bits(3)] reads:  InlineHold,
+    #[bits(3)] writeback: InlineHold,
+    read_covered:      bool,
+    read_failed:       bool,
+    __pad:             u6,
+}
+
+const _: () = assert!(Inline::new().with_tag(true).into_bits() == 1, "an inline folio state's tag, bit 0");
+
+#[bitfield(u8)]
+struct InlineHold {
+    count: u2,
+    owned: bool,
+    __pad: u5,
+}
+
+impl Inline {
+    fn of(word: *mut c_void) -> Option<Self> {
+        let w = Inline::from_bits(word.addr() as u32);
+        w.tag().then_some(w)
+    }
+
+    fn word(self) -> *mut c_void {
+        ptr::without_provenance_mut(self.into_bits() as usize)
+    }
+
+    fn decode(self) -> (FolioState, FolioSector) {
+        let hold = |h: InlineHold| Hold { count: h.count().into(), owned: h.owned() };
+        (FolioState {
+            state_uptodate:       self.uptodate(),
+            replicas_reserved_at: self.reserved_at(),
+            reserved_degraded:    self.degraded(),
+            reads:                hold(self.reads()),
+            writeback:            hold(self.writeback()),
+            read_covered:         self.read_covered(),
+            read_failed:          self.read_failed(),
+            partially_uptodate:   0,
+        }, FolioSector { bits: self.bits(), state: self.state() })
+    }
+
+    fn encode(head: FolioState, x: FolioSector) -> Self {
+        assert!(head.partially_uptodate == 0, "a one-block folio read {} sectors in part", head.partially_uptodate);
+        let hold = |h: Hold| {
+            assert!(h.count < 4, "a one-block folio's hold with {} counts held", h.count);
+            InlineHold::new().with_count(h.count as u8).with_owned(h.owned)
+        };
+        Inline::new()
+            .with_tag(true)
+            .with_uptodate(head.state_uptodate)
+            .with_reserved_at(head.replicas_reserved_at)
+            .with_degraded(head.reserved_degraded)
+            .with_reads(hold(head.reads))
+            .with_writeback(hold(head.writeback))
+            .with_read_covered(head.read_covered)
+            .with_read_failed(head.read_failed)
+            .with_bits(x.bits)
+            .with_state(x.state)
+    }
+}
+
+struct Sectors<'a> {
+    each: &'a mut [FolioSector],
+    run:  usize,
+}
 
 impl Sectors<'_> {
     fn len(&self) -> usize {
-        self.0.len()
+        self.each.len() * self.run
     }
 
     fn span(&self, sectors: impl RangeBounds<usize>) -> Range<usize> {
@@ -187,13 +267,19 @@ impl Sectors<'_> {
     }
 
     fn runs(&self, sectors: impl RangeBounds<usize>) -> impl Iterator<Item = (Range<usize>, FolioSector)> + '_ {
-        let span = self.span(sectors);
-        self.0[span.clone()].iter().zip(span).map(|(&x, i)| (i..i + 1, x))
+        let (span, run) = (self.span(sectors), self.run);
+        let first = span.start / run;
+        let end = if span.is_empty() { first } else { span.end.div_ceil(run) };
+        self.each[first..end].iter().zip(first..)
+            .map(move |(&x, i)| (max(i * run, span.start)..min((i + 1) * run, span.end), x))
     }
 
     fn runs_mut(&mut self, sectors: impl RangeBounds<usize>) -> impl Iterator<Item = (Range<usize>, &mut FolioSector)> + '_ {
-        let span = self.span(sectors);
-        self.0[span.clone()].iter_mut().zip(span).map(|(x, i)| (i..i + 1, x))
+        let (span, run) = (self.span(sectors), self.run);
+        assert!(span.is_empty() || (span.start % run == 0 && span.end % run == 0),
+                "sectors {span:?} of runs of {run}, in part");
+        let first = span.start / run;
+        self.each[first..span.end / run].iter_mut().zip(first..).map(move |(x, i)| (i * run..(i + 1) * run, x))
     }
 }
 
@@ -229,14 +315,19 @@ impl FolioSector {
 }
 
 impl FolioPrivate<InodeInfo> for FolioSectors {
-    fn alloc(size: usize) -> Option<NonNull<c_void>> {
+    fn alloc(size: usize, block_bytes: usize) -> Option<NonNull<c_void>> {
+        if size == block_bytes {
+            return NonNull::new(Inline::encode(FolioState::default(), FolioSector::default()).word());
+        }
         let state = init!(FolioState { ..Zeroable::init_zeroed() }? AllocError);
         let b = ThinBox::<Self>::pin_init(size >> 9, new_lock!(<- DstArray::new(state), (), "FolioSectors")).ok()?;
         Some(ThinBox::into_raw(b).cast())
     }
 
     unsafe fn free(word: NonNull<c_void>) {
-        drop(unsafe { ThinBox::<Self>::from_raw(word.cast()) })
+        if Inline::of(word.as_ptr()).is_none() {
+            drop(unsafe { ThinBox::<Self>::from_raw(word.cast()) })
+        }
     }
 
     /// Uptodate if the window covered it and no extent's read of it failed.
@@ -292,11 +383,25 @@ impl Folio {
         self.with_state_if_any(f).expect("a folio's FolioSectors")
     }
 
+    /* inline, written only if @f changed it */
     fn with_state_if_any<R>(&self, mut f: impl FnMut(&mut FolioState, &mut Sectors<'_>) -> R) -> Option<R> {
-        let p = NonNull::new(self.private()?.load(Relaxed))?;
-        let mut s = unsafe { ThinRef::<FolioSectors>::from_raw(p.cast()) }.get().lock();
-        let (head, each) = s.parts_mut();
-        Some(f(head, &mut Sectors(each)))
+        let word = self.private()?;
+        let p = word.load(Relaxed);
+        if Inline::of(p).is_none() {
+            let mut s = unsafe { ThinRef::<FolioSectors>::from_raw(NonNull::new(p)?.cast()) }.get().lock();
+            let (head, each) = s.parts_mut();
+            return Some(f(head, &mut Sectors { each, run: 1 }));
+        }
+
+        let mut ret = None;
+        let _ = word.fetch_update(AcqRel, Acquire, |p| {
+            let old = Inline::of(p).expect("an inline folio state");
+            let (mut head, mut x) = old.decode();
+            ret = Some(f(&mut head, &mut Sectors { each: slice::from_mut(&mut x), run: self.nr_sectors() }));
+            let new = Inline::encode(head, x);
+            (new.into_bits() != old.into_bits()).then(|| new.word())
+        });
+        ret
     }
 
     pub fn partially_uptodate(&self) -> u16 {
