@@ -14,6 +14,7 @@
 //! A Pending borrows its set. One that has to go where a borrow can't - a
 //! spawned task - is into_unbound(), its caller saying the set outlives it.
 
+use core::cmp::Ordering;
 use core::hash::Hash;
 use core::marker::PhantomData;
 use core::ops::Deref;
@@ -65,10 +66,6 @@ impl<K: PendingKey, T, M: Mode> Pending<'_, K, T, M> {
 
     pub fn key(&self) -> K {
         self.b.key
-    }
-
-    pub fn as_pin_mut(&mut self) -> Pin<&mut T> {
-        self.b.as_pin_mut().project().item
     }
 
     /// # Safety
@@ -145,6 +142,14 @@ impl<K: PendingKey, T, M: Mode> PendingSet<K, T, M> {
             Err(RegisterError::Exists) => Ok(()),
             Err(RegisterError::Alloc)  => Err(AllocError),
         }
+    }
+
+    pub fn with_queued<R>(&self, key: &K, f: impl FnOnce(Pin<&mut T>) -> R) -> Option<R> {
+        self.queued.lock().iter_mut().find(|b| b.key == *key).map(|b| f(b.as_pin_mut().project().item))
+    }
+
+    pub fn sort_queued_by(&self, mut cmp: impl FnMut(&T, &T) -> Ordering) {
+        self.queued.lock().sort_unstable_by(|a, b| cmp(&a.item, &b.item))
     }
 
     pub fn take(&self) -> impl Iterator<Item = Pending<'_, K, T, M>> {

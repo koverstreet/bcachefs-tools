@@ -12,15 +12,13 @@ use crate::util::errno::Errno;
 use crate::data::write::WriteFlags;
 use crate::debug::trace::events;
 use crate::prt;
-use crate::data_structures::cuckoo::{Pending, PendingSet};
+use crate::data_structures::cuckoo::{Pending, PendingSet, RegisterError};
 use crate::errcode::{BchError, Errcode};
 use crate::format::BTREE_MAX_DEPTH;
 use crate::fs::{Fs, FsFlag as Flag, StateLock, WriteRef};
 use crate::init::passes::RecoveryPass;
-use crate::locking::{Locked, MemallocFlags, Mutex};
-use crate::new_lock;
+use crate::locking::MemallocFlags;
 use crate::os::workqueue::{Workqueue, WqFlags};
-use crate::util::alloc::Vec;
 use crate::util::futex::EventCount;
 use crate::util::late::Late;
 use crate::util::refcount::TryRefcount;
@@ -52,7 +50,7 @@ pub enum AsyncBtreeOp {
 }
 
 type OpTable = PendingSet<Blbpos, Op>;
-type OpBox = Pending<'static, Blbpos, Op>;
+type PendingOp = Pending<'static, Blbpos, Op>;
 
 /*
  * Async btree ops (rewrite on read error, merge of an underfull node)
@@ -97,11 +95,10 @@ impl Op {
 #[pin_data]
 #[derive(Init, Late)]
 pub struct AsyncOps {
-    /* Queued before the filesystem may go read-write: run_pending_async_btree_ops() runs them */
-    #[pin]
-    #[init(new_lock!(Vec::new()))]
-    pending: Locked<Mutex, Vec<OpBox>>,
-    /* Every op, queued, running or pending: one per node */
+    /*
+     * Every op, running or queued: one per node. Queued before the
+     * filesystem may go read-write: run_pending_async_btree_ops() runs them
+     */
     #[pin]
     #[init(PendingSet::new())]
     table: OpTable,
@@ -119,7 +116,7 @@ impl AsyncOps {
 
     /// The ops queued before the filesystem could go read-write, dropped.
     pub(crate) fn free_pending(&self) {
-        self.pending.lock().clear();
+        drop(self.table.take());
     }
 
     /// Until no op is running.
@@ -130,7 +127,7 @@ impl AsyncOps {
     }
 }
 
-async fn task(fs: &Fs, a: OpBox) {
+async fn task(fs: &Fs, a: PendingOp) {
     let trans = crate::btree_trans!(fs);
     let ret = trans.lockrestart_do(|t| a.run(t, a.key()));
     if ret.is_ok() && a.op == AsyncBtreeOp::ScrubRewrite {
@@ -154,9 +151,11 @@ async fn task(fs: &Fs, a: OpBox) {
 }
 
 impl Fs {
-    /// @a run, counted in running already: under the lock that took it, for
-    /// flush to see it.
-    fn async_btree_op_start(&self, write: WriteRef, a: OpBox) {
+    /// @a run, counted in running already.
+    fn async_btree_op_start(&self, write: WriteRef, a: Pending<'_, Blbpos, Op>) {
+        // SAFETY: the table is the filesystem's, and the op's task holds a
+        // write ref
+        let a = unsafe { a.into_unbound() };
         if write.spawn(|fs| Spawn::Queue(&fs.btree.async_ops.worker), async move |w: &WriteRef| task(w, a).await).is_err() {
             self.btree.async_ops.op_done();
         }
@@ -181,10 +180,11 @@ impl Fs {
          */
         if r.table.contains(&pos) {
             /* pending takes ops, and changes, only until may_go_rw - as below */
-            if !self.flags.get(Flag::may_go_rw) &&
-               let Some(a) = r.pending.lock().iter_mut().find(|a| a.key() == pos) {
-                let a = a.as_pin_mut().get_mut();
-                a.op = a.op.min(op);
+            if !self.flags.get(Flag::may_go_rw) {
+                r.table.with_queued(&pos, |a| {
+                    let a = a.get_mut();
+                    a.op = a.op.min(op);
+                });
             }
             return true;
         }
@@ -195,48 +195,52 @@ impl Fs {
         }
 
         let _noio = MemallocFlags::noio();
-        let a = {
-            let _noreclaim = MemallocFlags::noreclaim();
-            r.table.insert(pos, Op { op, seq })
-        };
-        let Ok(a) = a else { return false };
-        // SAFETY: the table is the filesystem's, and an op is held by pending,
-        // which goes before it, or by its task, which holds a write ref
-        let a = unsafe { a.into_unbound() };
+        let op = Op { op, seq };
 
-        let mut pending = r.pending.lock();
         let replay_done = self.recovery.runner.passes_complete.get().has(RecoveryPass::journal_replay);
         if let Some(write) = replay_done.then(|| self.writes.tryget()).flatten() {
+            let a = {
+                let _noreclaim = MemallocFlags::noreclaim();
+                r.table.insert(pos, op)
+            };
+            let a = match a {
+                Ok(a) => a,
+                Err(RegisterError::Exists) => return true,
+                Err(RegisterError::Alloc) => return false,
+            };
             r.running.fetch_add(1, AcqRel);
-            drop(pending);
             self.async_btree_op_start(write, a);
             true
         } else if !self.flags.get(Flag::may_go_rw) {
-            /* run_pending_async_btree_ops() will run it - or, if it can't be held, it's dropped */
-            pending.push(a).is_ok()
+            let queued = {
+                let _noreclaim = MemallocFlags::noreclaim();
+                r.table.queue(pos, op).is_ok()
+            };
+            /* queued after run_pending_async_btree_ops() took the queue: run it now */
+            if self.flags.get(Flag::may_go_rw) {
+                self.run_pending_async_btree_ops();
+            }
+            queued
         } else {
             false
         }
     }
 
-    /// The ops queued before the filesystem could go read-write, run.
+    /// The ops queued before the filesystem could go read-write, run - once
+    /// it's read-write: till then they stay queued.
     pub(crate) fn run_pending_async_btree_ops(&self) {
         let r = &self.btree.async_ops;
-        /* the most important last, for pop() */
-        r.pending.lock().sort_unstable_by(|a, b| b.op.cmp(&a.op));
-        loop {
-            let a = {
-                let mut pending = r.pending.lock();
-                let Some(a) = pending.pop() else { return };
-                r.running.fetch_add(1, AcqRel);
-                a
-            };
-            let Some(write) = self.writes.tryget() else {
-                drop(a);
-                r.op_done();
-                return;
-            };
+        let Some(_write) = self.writes.tryget() else { return };
+
+        /* the run, as running: flush() waits out ops taken and not yet counted */
+        r.running.fetch_add(1, AcqRel);
+        r.table.sort_queued_by(|a, b| a.op.cmp(&b.op));
+        for a in r.table.take() {
+            /* going read-only: the rest are dropped */
+            let Some(write) = self.writes.tryget() else { break };
+            r.running.fetch_add(1, AcqRel);
             self.async_btree_op_start(write, a);
         }
+        r.op_done();
     }
 }
