@@ -364,6 +364,11 @@ pub(crate) fn bkey_lock_cas(fs: &Fs, trans: Option<&TransAttempt<'_>>, k: BkeySC
     fs.nocow_locks.lock(fs, trans, &cas_buckets(fs, k, cas), kind)
 }
 
+/// bkey_lock_cas(), if they're all free to.
+pub(crate) fn bkey_trylock_cas(fs: &Fs, k: BkeySC<'_>, cas: &[DevWriteRef], kind: NocowKind) -> bool {
+    fs.nocow_locks.trylock(fs, &cas_buckets(fs, k, cas), kind)
+}
+
 /// With @cas as it was when they were locked.
 pub(crate) fn bkey_unlock_cas(fs: &Fs, k: BkeySC<'_>, cas: &[DevWriteRef], kind: NocowKind) {
     fs.nocow_locks.unlock(&cas_buckets(fs, k, cas), kind)

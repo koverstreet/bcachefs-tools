@@ -13,7 +13,7 @@ use crate::data::reconcile::trigger::SetNeedsReconcileCtx;
 use crate::opts::IoOpts;
 use crate::sb::members::DevWriteRefKind;
 use crate::journal::flush_wait::Flush;
-use crate::data::nocow_locking::{bkey_lock_cas, bkey_unlock_cas, NocowKind};
+use crate::data::nocow_locking::{bkey_lock_cas, bkey_trylock_cas, bkey_unlock_cas, NocowKind};
 use crate::data::ptrs::{extents_match, Ptrs, PtrsMut};
 use crate::data::write::{index_update_wq, write_op_error, WriteState, WriteFor, WriteKeys, WriteArgs,
     Written, WriteFlags as w};
@@ -210,20 +210,24 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, st: &mut WriteState<'_>,
             return Ok(NocowEnd::Fallback);
         };
 
-        /* Unlock before taking nocow locks, doing IO: */
         keys.push(k);
         let key = keys.last().expect("the key just pushed");
         let k = BkeySC::from(key);
 
+        // a data update finishing while we wait moves the extent and leaves
+        // the old bucket's gen, which ptr_stale() can't see: relock to check
+        if !bkey_trylock_cas(fs, k, &refs, NocowKind::Update) {
+            t.unlock();
+            bkey_lock_cas(fs, Some(t), k, &refs, NocowKind::Update);
+
+            if let Err(e) = t.relock() {
+                bkey_unlock_cas(fs, k, &refs, NocowKind::Update);
+                keys.pop_back();
+                return Err(e);
+            }
+        }
         t.unlock();
 
-        bkey_lock_cas(fs, Some(t), k, &refs, NocowKind::Update);
-
-        /*
-         * This could be handled better: If we're able to trylock the
-         * nocow locks with btree locks held we know dirty pointers
-         * can't be stale
-         */
         let mut stale_err = None;
         {
             let rcu = read_lock();
