@@ -188,6 +188,8 @@ impl<'f> DevScan<'f> {
         Ok(DevScan { fs, ca, buf, bio, found })
     }
 
+    /// @bytes at @offset into the buffer; an IO error is logged, and the
+    /// buffer's not to be used.
     fn read(&mut self, offset: u64, bytes: usize) -> Result<(), BchError> {
         let DevScan { ca, buf, bio, .. } = self;
 
@@ -198,17 +200,18 @@ impl<'f> DevScan<'f> {
         let ret = buf.with_bytes(bytes, |b| bio.remap_read(b)
             .expect("a node's buffer, into a bio with a bvec for each of its pages").submit_wait(ca.bdev(), offset));
         ca.account_io_completion(MemberErrorType::read, submit_time, ret.err());
-        Ok(ret?)
+        let ret = ret.map_err(BchError::from);
+        if let Err(e) = ret {
+            ratelimit!(ca.log()).err(message!(
+                "IO error in try_read_btree_node() at {}, reading {} bytes: {}", offset, bytes, e));
+        }
+        ret
     }
 
     fn try_read_node(&mut self, offset: u64) -> Result<(), BchError> {
         let (fs, ca) = (self.fs, self.ca);
 
-        if let Err(e) = self.read(offset, fs.opts.block_size.get().into()) {
-            ratelimit!(ca.log()).err(message!(
-                "IO error in try_read_btree_node() at {}: {}", offset, e));
-            return Ok(());
-        }
+        let Ok(()) = self.read(offset, fs.opts.block_size.get().into()) else { return Ok(()) };
 
         let bn = self.buf.header();
         if bn.magic.get() != fs.bset_magic() {
@@ -252,11 +255,7 @@ impl<'f> DevScan<'f> {
             ptrs:            ArrayVec::from_iter([ptr]),
         };
 
-        if let Err(e) = self.read(offset, fs.opts.btree_node_size.get() as usize) {
-            ratelimit!(ca.log()).err(message!(
-                "IO error in try_read_btree_node() at {} reading the whole node: {}",
-                offset, e));
-        }
+        let Ok(()) = self.read(offset, fs.opts.btree_node_size.get() as usize) else { return Ok(()) };
 
         let b = self.buf.node();
         b.set_id(n.btree, Level::new(n.level).expect("a level checked against BTREE_MAX_DEPTH"));
