@@ -476,7 +476,7 @@ pub fn pending_mod(t: &TransAttempt<'_>, iter: &BtreeIter<'_>, level: u32, k: Bk
     if level == 0 {
         let mut n = t.bkey_reassemble_room(k, BKEY_EXTENT_U64s_MAX * size_of::<u64>())?;
         set_pending(&mut n);
-        t.update(iter, n, UpdateTriggerFlags::empty())?;
+        t.update(iter, n, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
         return t.commit(Some(&DiskReservation::new(fs)), CommitFlags::NO_ENOSPC);
     }
 
