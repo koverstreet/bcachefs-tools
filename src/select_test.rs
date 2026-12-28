@@ -39,9 +39,9 @@ fn timed_wait(ev: &'static EventCount, timeout: time::Duration<Coarse>)
     -> mpsc::Receiver<(Result<(), SleepError>, Duration)>
 {
     let (tx, rx) = mpsc::channel();
+    let seen = ev.snapshot();
     spawn(async move {
         let start = Instant::now();
-        let seen = ev.snapshot();
         let deadline = time::Deadline::after(timeout, time::Slack::Exact);
         let ret = ev.wait_async_until(seen, Some(deadline), Resume::queue(Queue::system_dfl())).await;
         tx.send((ret, start.elapsed())).unwrap();
@@ -67,7 +67,7 @@ fn a_wake_ends_the_wait_before_its_timeout() {
     static EV: EventCount = EventCount::new();
 
     let rx = timed_wait(&EV, time::Duration::from_secs(30));
-    // queued, most likely; if not, the snapshot it takes sees this wake
+    // queued, most likely; if not, it counts against the snapshot taken before
     std::thread::sleep(Duration::from_millis(50));
     run_in_kthread(c"test", || EV.wake());
 
