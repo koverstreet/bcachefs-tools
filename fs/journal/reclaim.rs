@@ -720,8 +720,8 @@ impl Journal {
 
         // the thread's stopped before the journal goes - reclaim_stop()
         let fs_ref = unsafe { BackRef::new(fs) };
-        let name = format_args!("bch-reclaim/{}", fs.name().to_str().unwrap_or("?"));
-        let ret = self.reclaim_thread.start(Spawn::Thread(name), fs.tasks(), async move |_| {
+        let name = fs.name().to_str().unwrap_or("?");
+        let ret = self.reclaim_thread.start(Spawn::Thread(format_args!("bch-reclaim/{name}")), fs.tasks(), async move |_| {
             reclaim_thread(&fs_ref.journal, &fs_ref.journal.reclaim_thread)
         });
         Ok(fs.log().err_msg(ret, message!("creating journal reclaim thread"))?)

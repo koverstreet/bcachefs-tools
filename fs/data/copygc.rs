@@ -850,8 +850,8 @@ impl Fs {
         // the thread's stopped before the filesystem goes - copygc_stop(), on
         // the way to read-only
         let fs = unsafe { BackRef::new(self) };
-        let name = format_args!("bch-copygc/{}", self.name().to_str().unwrap_or("?"));
-        let ret = self.copygc.thread.start(Spawn::Thread(name), self.tasks(), async move |_| {
+        let name = self.name().to_str().unwrap_or("?");
+        let ret = self.copygc.thread.start(Spawn::Thread(format_args!("bch-copygc/{name}")), self.tasks(), async move |_| {
             let _ = thread(&fs, &fs.copygc.thread);
         });
         Ok(self.log().err_msg(ret, message!("creating copygc thread"))?)
