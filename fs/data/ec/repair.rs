@@ -206,12 +206,14 @@ pub(crate) enum StripeRepair<'f> {
     Waiting,
 }
 
-/// Masks by block: data blocks holding live data, and blocks on a device
-/// that's lost its durability.
+/// Masks by block: data blocks holding live data, blocks on a device that's
+/// lost its durability, and blocks on one that's only offline - carried in
+/// place, as an offline replica is kept: never moved, never dropped.
 #[derive(Clone, Copy)]
 pub(crate) struct StripeBlocks {
-    pub(crate) live: StripeBlockMask,
-    pub(crate) bad:  StripeBlockMask,
+    pub(crate) live:    StripeBlockMask,
+    pub(crate) bad:     StripeBlockMask,
+    pub(crate) offline: StripeBlockMask,
 }
 
 impl StripeBlocks {
@@ -221,7 +223,8 @@ impl StripeBlocks {
             return fs.throw(Errcode::stripe_unknown_csum_type);
         };
         let rcu = read_lock();
-        let mut b = StripeBlocks { live: StripeBlockMask::ZERO, bad: StripeBlockMask::ZERO };
+        let mut b = StripeBlocks { live: StripeBlockMask::ZERO, bad: StripeBlockMask::ZERO,
+                                   offline: StripeBlockMask::ZERO };
 
         for ((i, ptr), n) in (0..).zip(v.block_ptrs()).zip(counts) {
             if i < v.nr_data() && n.get() != 0 {
@@ -229,6 +232,8 @@ impl StripeBlocks {
             }
             if fs.dev_durability(ptr.dev().into(), &rcu) == 0 {
                 b.bad.set(i as usize, true);
+            } else if fs.dev_rcu(ptr.dev().into(), &rcu).is_some_and(|ca| !ca.is_online()) {
+                b.offline.set(i as usize, true);
             }
         }
         Ok(b)
@@ -236,14 +241,18 @@ impl StripeBlocks {
 }
 
 /// Good data blocks are carried in place, so a device holding one counts
-/// whatever its free space; any other only if it can take a new block now, or
-/// has space coming. Counting full ones made a repair on a full filesystem
-/// skip narrowing and fail in the allocator every pass, forever.
+/// whatever its free space - or, offline, though it isn't RW; any other only if
+/// it can take a new block now, or has space coming. Counting full ones made a
+/// repair on a full filesystem skip narrowing and fail in the allocator every
+/// pass, forever.
 fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
                              devs: &mut DevsMask) {
     let mut carried = DevsMask::default();
     for i in (b.live & !b.bad).iter_ones() {
         carried.set(s.v().block_ptrs()[i].dev().into(), true);
+    }
+    for i in (b.live & b.offline).iter_ones() {
+        devs.set(s.v().block_ptrs()[i].dev().into(), true);
     }
 
     let mark = fs.mark_lock().read();
@@ -352,7 +361,7 @@ fn stripe_repair_narrow<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
     });
 
     // bad devices' blocks first: that data has to move anyway
-    let (bad, good) = (b.live & b.bad, b.live & !b.bad);
+    let (bad, good) = (b.live & b.bad, b.live & !b.bad & !b.offline);
     let mut parks = None;
     for i in bad.iter_ones().chain(good.iter_ones()).take(need_evacuate as usize) {
         evacuate_block(r, s, i as u32, &mut parks)?;
@@ -420,12 +429,16 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
     let (mut buf, read_all) = repair_read(r.trans, s, b.live)?;
 
     if read_all && validate_msg(fs, s, &mut buf, true, b.live, here!()).is_err() {
+        // it reconstructs once the device is back
+        if (buf.failed_mask(PRE) & b.offline).any() {
+            return fs.throw(Errcode::device_offline);
+        }
         return stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
     }
 
     // a block that failed the read is rewritten, not carried
     if read_all {
-        b.bad |= buf.failed_mask(PRE);
+        b.bad |= buf.failed_mask(PRE) & !b.offline;
     }
 
     let (need_evacuate, devs) = stripe_repair_need_evacuate(fs, s, b, redundancy);
