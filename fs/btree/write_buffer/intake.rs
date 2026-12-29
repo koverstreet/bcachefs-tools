@@ -77,7 +77,7 @@ impl<'a> IntakeBtree<'a> {
 
     fn room_now(&self) -> usize {
         match &self.flushing {
-            Some(f) => f.keys.room().min(f.sorted.capacity() - f.keys.len()),
+            Some(f) => f.room(),
             None    => self.inc.keys.room(),
         }
     }

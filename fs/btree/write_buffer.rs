@@ -183,6 +183,21 @@ pub struct Flushing {
     sorted: Vec<WbKeyRef>,
 }
 
+/// How many u64s of keys @sorted has refs enough for: one a key, and each key
+/// is at least BKEY_U64S u64s. A key buffer's length and capacity are in u64s,
+/// sorted's in refs - never compare the two without this.
+fn sorted_can_address(sorted: &Vec<WbKeyRef>) -> usize {
+    sorted.capacity() * BKEY_U64S
+}
+
+impl Flushing {
+    /// The u64s of keys that can still go in: that keys has room for, and
+    /// sorted refs.
+    fn room(&self) -> usize {
+        self.keys.capacity().min(sorted_can_address(&self.sorted)) - self.keys.len()
+    }
+}
+
 /// What flushing.lock's holder publishes: its keys' and its sorted refs'
 /// length and capacity, and the flush stats - read by to_text().
 #[repr(C)]
