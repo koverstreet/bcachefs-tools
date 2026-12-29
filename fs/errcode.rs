@@ -863,6 +863,7 @@ xmacro! {
         (device_offline, stripe_repair_block_offline, 865),
         (EIO, stripe_repair_block_read_err, 866),
         (stripe_insufficient_devices, stripe_repair_too_few_devs, 867),
+        (EIO, stripe_repair_unreconstructable, 868),
     }
 }
 

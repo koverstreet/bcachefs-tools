@@ -452,7 +452,13 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
         if (buf.failed_mask(PRE) & may_pass).any() {
             return fs.throw(Errcode::stripe_repair_block_read_err);
         }
-        return stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
+        let ret = stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
+        // the blocks that didn't read clean are out of the stripe: for a scrub,
+        // not a repair
+        return match transient {
+            Transient::Leave       => ret.and_then(|_| fs.throw(Errcode::stripe_repair_unreconstructable)),
+            Transient::Restructure => ret,
+        };
     }
 
     // a block that failed the read is rewritten, not carried

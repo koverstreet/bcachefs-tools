@@ -84,12 +84,13 @@ pub struct MoveBucketKey {
 }
 
 /// Scrub outcomes that end in an error: the error, and what it counts as
-const SCRUB_ERRCODES: [(Errcode, ScrubCounter); 5] = [
+const SCRUB_ERRCODES: [(Errcode, ScrubCounter); 6] = [
     (Errcode::no_device_to_read_from,          ScrubCounter::extent_needs_offline_dev),
     (Errcode::data_read_io_err,                ScrubCounter::extent_read_errors),
     (Errcode::stripe_repair_block_offline,     ScrubCounter::stripe_block_needs_offline_dev),
     (Errcode::stripe_repair_block_read_err,    ScrubCounter::stripe_block_needs_unreadable_block),
     (Errcode::stripe_repair_too_few_devs,      ScrubCounter::stripe_block_too_few_devs),
+    (Errcode::stripe_repair_unreconstructable, ScrubCounter::stripe_block_unreconstructable),
 ];
 
 impl ScrubCounter {
