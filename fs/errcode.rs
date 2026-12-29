@@ -16,6 +16,10 @@
 //! codes past Errcode::MAX: the tools and the DKMS module are versioned
 //! separately, and mount.bcachefs acts on the errcode a syscall returned, so a
 //! newer module can return one this build doesn't know.
+//!
+//! Don't reuse an error code unless it literally means the exact same thing:
+//! callers match on them, and a code that means two things makes one of them
+//! act on the other's error.
 
 use crate::data_structures::dst_room::NoRoom;
 use crate::os::bio::BlkStatus;
@@ -856,6 +860,7 @@ xmacro! {
         (ENOMEM, ENOMEM_dev_zones, 862),
         (EFAULT, EFAULT_dio_read_pin_short, 863),
         (ERANGE, ERANGE_bkey_too_big, 864),
+        (device_offline, stripe_repair_block_offline, 865),
     }
 }
 

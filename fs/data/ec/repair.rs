@@ -431,7 +431,7 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
     if read_all && validate_msg(fs, s, &mut buf, true, b.live, here!()).is_err() {
         // it reconstructs once the device is back
         if (buf.failed_mask(PRE) & b.offline).any() {
-            return fs.throw(Errcode::device_offline);
+            return fs.throw(Errcode::stripe_repair_block_offline);
         }
         return stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
     }
@@ -622,7 +622,11 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
         Ok(()) => write!(msg, "repairing stripe\n"),
         Err(e) => write!(msg, "error repairing stripe: {e}\n"),
     };
-    ret
+    match ret {
+        // counted uncorrected, for a scrub with the device back
+        Err(e) if e.matches(Errcode::stripe_repair_block_offline) => Ok(()),
+        ret => ret,
+    }
 }
 
 /// The blocks in @required, then the rest if one of those is bad (the bool).
