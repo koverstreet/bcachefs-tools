@@ -60,8 +60,10 @@
 // types.rs's Biased: an Option<NonZero<R>> at a field's width, R any of
 // NonZero's integers - ZeroablePrimitive, core's bound for them.
 #![feature(nonzero_internals)]
-// ret_ip!(), C's _RET_IP_ - see os/linux_kernel/kernel.rs.
-#![cfg_attr(bch_return_address, feature(core_intrinsics))]
+// ret_ip!(), C's _RET_IP_ - see os/linux_kernel/kernel.rs; and in the kernel,
+// bug!()'s trap, at each call site.
+#![cfg_attr(any(bch_return_address, kernel), feature(core_intrinsics))]
+#![cfg_attr(kernel, feature(const_eval_select))]
 // A cfg the build doesn't declare is an error, not a warning: a misspelled
 // CONFIG_ is code silently compiled out. And the kernel version checks,
 // cfg(linux_ge = "X.Y"), are declared only by a kernel build: userspace has

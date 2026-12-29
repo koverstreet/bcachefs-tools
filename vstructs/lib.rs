@@ -66,13 +66,27 @@
 // bug!()'s trap
 #![cfg_attr(kernel, feature(core_intrinsics, const_eval_select))]
 
-/// C's BUG(): in the kernel a trap, its oops at the call site - no message,
-/// as C's has none; in userspace a panic.
+/// C's BUG(): in the kernel a trap and its __bug_table entry, so the oops
+/// names the call site's file and line, as C's does - no message; in userspace
+/// a panic.
 #[macro_export]
 macro_rules! bug {
     () => {{
         #[cfg(kernel)]
-        $crate::trap();
+        {
+            const fn in_const() -> ! {
+                ::core::panic!("BUG")
+            }
+            #[inline(always)]
+            fn at_rt() -> ! {
+                #[macro_use]
+                mod bug_asm {
+                    include!(concat!(env!("BCACHEFS_GEN_DIR"), "/bug_asm.rs"));
+                }
+                bug_site_trap!($crate)
+            }
+            ::core::intrinsics::const_eval_select((), in_const, at_rt)
+        }
         #[cfg(not(kernel))]
         panic!("BUG")
     }};
@@ -81,14 +95,8 @@ macro_rules! bug {
 #[cfg(kernel)]
 #[doc(hidden)]
 #[inline(always)]
-pub const fn trap() -> ! {
-    const fn in_const() -> ! {
-        ::core::panic!("BUG")
-    }
-    fn at_rt() -> ! {
-        core::intrinsics::abort()
-    }
-    core::intrinsics::const_eval_select((), in_const, at_rt)
+pub fn abort() -> ! {
+    core::intrinsics::abort()
 }
 
 // The kernel build's panic!(), assert!()s and unreachable!(): bug!(), bug_on!(),
