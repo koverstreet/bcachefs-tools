@@ -172,6 +172,7 @@ struct bch_fs_allocator {
 	spinlock_t		freelist_lock;
 	struct closure_waitlist	freelist_wait;
 	unsigned long		last_stuck;
+	atomic_t		nr_stuck;
 
 	open_bucket_idx_t	open_buckets_freelist;
 	open_bucket_idx_t	open_buckets_nr_free;

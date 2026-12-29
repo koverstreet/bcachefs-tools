@@ -1991,8 +1991,19 @@ static int bch2_dev_shrink_wait_reconcile(struct bch_dev *ca, u64 new_nbuckets,
 		try(tail_head_snapshot(c, ca, new_nbuckets, &head_after));
 		completed = bch2_reconcile_completed_kick(c) >= kick;
 
-		if (shrink_tail_head_empty(&head_after) ||
-		    shrink_tail_head_progressed(head_before, &head_after) ||
+		if (shrink_tail_head_empty(&head_after)) {
+			*kick_complete = completed;
+			return 0;
+		}
+
+		if (bch2_allocator_stuck(c)) {
+			prt_printf(err,
+				   "Shrink failed: allocator stalled waiting for free buckets\n");
+			try(bch2_dev_shrink_clear_target(c, ca, new_nbuckets, seq, err));
+			return -ENOSPC;
+		}
+
+		if (shrink_tail_head_progressed(head_before, &head_after) ||
 		    completed) {
 			*kick_complete = completed;
 			return 0;
@@ -2001,6 +2012,7 @@ static int bch2_dev_shrink_wait_reconcile(struct bch_dev *ca, u64 new_nbuckets,
 		int ret = wait_event_killable_timeout(c->reconcile.wait,
 			bch2_reconcile_completed_kick(c) >= kick ||
 			bch2_reconcile_error(c, kick) ||
+			bch2_allocator_stuck(c) ||
 			bch2_dev_resize_seq(ca) != seq ||
 			kthread_should_stop(),
 			HZ);

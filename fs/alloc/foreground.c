@@ -1886,6 +1886,7 @@ void bch2_fs_allocator_foreground_init(struct bch_fs *c)
 	struct open_bucket *ob;
 	struct write_point *wp;
 
+	atomic_set(&a->nr_stuck, 0);
 	mutex_init(&a->write_points_hash_lock);
 	a->write_points_nr = ARRAY_SIZE(a->write_points);
 
@@ -2337,6 +2338,7 @@ void __bch2_wait_on_allocator(struct btree_trans *trans,
 {
 	struct bch_fs *c = trans->c;
 	unsigned long until = jiffies + c->opts.allocator_stuck_timeout * HZ;
+	bool stuck = false;
 
 	bch2_trans_unlock(trans);
 
@@ -2349,12 +2351,17 @@ void __bch2_wait_on_allocator(struct btree_trans *trans,
 		if (bch2_err_matches(err, BCH_ERR_bucket_alloc_blocked) &&
 		    alloc_wait_advanced(c, req)) {
 			bch2_alloc_waiters_unpark(c);
-			return;
+			break;
 		}
 
 		long t = until - jiffies;
 
 		if (t > 0 && trans_closure_sync_timeout(trans, cl, t)) {
+			if (!stuck) {
+				stuck = true;
+				atomic_inc(&c->allocator.nr_stuck);
+			}
+
 			/*
 			 * Timed out — cl is still on freelist_wait.
 			 *
@@ -2379,10 +2386,10 @@ void __bch2_wait_on_allocator(struct btree_trans *trans,
 		 * and block read_only_work indefinitely.
 		 */
 		if (test_bit(BCH_FS_emergency_ro, &c->flags))
-			return;
+			break;
 
 		if (!bch2_err_matches(err, BCH_ERR_bucket_alloc_blocked))
-			return;
+			break;
 
 		/*
 		 * freelist_wait is fs-wide, but we only care about the
@@ -2392,13 +2399,16 @@ void __bch2_wait_on_allocator(struct btree_trans *trans,
 		 * full allocator retry.
 		 */
 		if (alloc_wait_advanced(c, req))
-			return;
+			break;
 
 		closure_wait(&c->allocator.freelist_wait, cl);
 
 		if (alloc_wait_advanced(c, req)) {
 			bch2_alloc_waiters_unpark(c);
-			return;
+			break;
 		}
 	}
+
+	if (stuck)
+		atomic_dec(&c->allocator.nr_stuck);
 }

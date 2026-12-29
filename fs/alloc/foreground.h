@@ -220,6 +220,11 @@ void bch2_alloc_wake_dev(struct bch_dev *);
 void bch2_alloc_wake_all(struct bch_fs *);
 void bch2_alloc_waiters_unpark(struct bch_fs *);
 
+static inline bool bch2_allocator_stuck(struct bch_fs *c)
+{
+	return atomic_read(&c->allocator.nr_stuck) > 0;
+}
+
 static inline void ob_push(struct bch_fs *c, struct open_buckets *obs,
 			   struct open_bucket *ob)
 {
