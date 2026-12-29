@@ -12,7 +12,7 @@ use crate::bcachefs_ioctl::ForceIf;
 use crate::data::{compress, reconcile::check::rotational_changed};
 use crate::errcode::{BchError, Errcode};
 use crate::format::{MemberState, SbFeature, VersionUpgradeOpt};
-use crate::fs::{Dev, Fs, FsFlag};
+use crate::fs::{Dev, Fs, FsFlag, StateLockWrite};
 use crate::locking::{ExclusiveGuard, Mutex};
 use crate::opts::{opt, OPTS, Opt, OptShowFlags, OptValue};
 use crate::sb::io::SbFieldOps;
@@ -23,7 +23,7 @@ impl Fs {
     /// Before setting @v's option to it, for device @ca or the filesystem,
     /// without an OptChange - offline: as OptChange::pre_set().
     pub fn opt_hook_pre_set(&self, ca: Option<&Dev>, v: OptValue) -> Result<(), BchError> {
-        opt_hook_pre_set(self, ca, 0, v, true)
+        opt_hook_pre_set(self, None, ca, 0, v, true)
     }
 }
 
@@ -103,13 +103,16 @@ fn opt_hook_io(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<Op
 /// Before setting @v's option to it - for device @ca, or inode @inum, or with
 /// neither (0) the filesystem: what it needs, and whether it may be; with
 /// @change, the scans it needs registered.
-fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, v: OptValue, change: bool)
-    -> Result<(), BchError>
+fn opt_hook_pre_set(fs: &Fs, state: Option<&StateLockWrite<'_>>, ca: Option<&Dev>, inum: u64, v: OptValue,
+                    change: bool) -> Result<(), BchError>
 {
     match v {
-        OptValue::state(state) => {
+        OptValue::state(new_state) => {
             if let Some(ca) = ca {
-                return fs.dev_set_state(ca, state, ForceIf::DEGRADED, None);
+                return match state {
+                    Some(state) => state.dev_set_state_unless_removing(ca, new_state, ForceIf::DEGRADED, None),
+                    None        => fs.dev_set_state(ca, new_state, ForceIf::DEGRADED, None),
+                };
             }
         }
         OptValue::compression(c) | OptValue::background_compression(c) => {
@@ -141,14 +144,15 @@ fn opt_hook_pre_set(fs: &Fs, ca: Option<&Dev>, inum: u64, v: OptValue, change: b
 /// Each option's pre-set hook, for c->opts as they are: at mount.
 pub(crate) fn opts_hooks_pre_set(fs: &Fs) -> Result<(), BchError> {
     for opt in OPTS {
-        opt_hook_pre_set(fs, None, 0, fs.opts.get(opt), false)?;
+        opt_hook_pre_set(fs, None, None, 0, fs.opts.get(opt), false)?;
     }
     Ok(())
 }
 
 /// After setting @opt to @v, as opt_hook_pre_set(): logged, and what the
 /// change starts. @v None: an inode's, unset - inherited.
-fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<OptValue>) {
+fn opt_hook_post_set(fs: &Fs, state: Option<&StateLockWrite<'_>>, ca: Option<&Dev>, inum: u64, opt: &dyn Opt,
+                     v: Option<OptValue>) {
     let id = opt.index();
     if fs.flags.get(FsFlag::started) {
         let mut buf = Printbuf::new();
@@ -183,12 +187,20 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Opt
             }
         }
         opt::durability::INDEX => {
-            let state = fs.state_lock_read();
             if let Some(ca) = ca {
-                if fs.flags.get(FsFlag::rw) && ca.is_online() &&
-                   ca.mi.state() == MemberState::rw {
-                    fs.dev_allocator_set_rw(ca.dev_idx.into(), true);
-                    state.recalc_capacity();
+                let set_rw = || {
+                    let rw = fs.flags.get(FsFlag::rw) && ca.is_online() && ca.mi.state() == MemberState::rw;
+                    if rw {
+                        fs.dev_allocator_set_rw(ca.dev_idx.into(), true);
+                    }
+                    rw
+                };
+                match state {
+                    Some(state) => if set_rw() { state.recalc_capacity() },
+                    None => {
+                        let state = fs.state_lock_read();
+                        if set_rw() { state.recalc_capacity() }
+                    }
                 }
             }
         }
@@ -223,31 +235,45 @@ fn opt_hook_post_set(fs: &Fs, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Opt
 ///
 /// c->opt_change_cookie is odd while it's held: io options read under an
 /// even one are as the options are.
+///
+/// A device or filesystem option's hooks may need state_lock, and going
+/// read-only holds it while it waits for write refs: whoever holds a write ref
+/// across the change takes state_lock first, and makes the change with_state()
+/// - the hooks use that, and don't take it again.
 pub struct OptChange<'f> {
     fs:    &'f Fs,
+    state: Option<&'f StateLockWrite<'f>>,
     _lock: ExclusiveGuard<'f, Mutex>,
 }
 
 impl<'f> OptChange<'f> {
     pub fn new(fs: &'f Fs) -> Self {
+        Self::make(fs, None)
+    }
+
+    pub fn with_state(state: &'f StateLockWrite<'f>) -> Self {
+        Self::make(state.fs(), Some(state))
+    }
+
+    fn make(fs: &'f Fs, state: Option<&'f StateLockWrite<'f>>) -> Self {
         let _lock = fs.opt_change_lock.lock();
         let cookie = fs.opt_change_cookie.get();
         assert!(cookie & 1 == 0);
         // the lock makes us its one writer
         fs.opt_change_cookie.set(cookie + 1);
-        OptChange { fs, _lock }
+        OptChange { fs, state, _lock }
     }
 
     /// Before setting @v's option to it - for device @ca, or inode @inum, or
     /// with neither (0) the filesystem: records what the change needs, and
     /// fails if it may not.
     pub fn pre_set(&mut self, ca: Option<&Dev>, inum: u64, v: OptValue) -> Result<(), BchError> {
-        opt_hook_pre_set(self.fs, ca, inum, v, true)
+        opt_hook_pre_set(self.fs, self.state, ca, inum, v, true)
     }
 
     /// After setting @opt to @v - None: an inode's, unset.
     pub fn post_set(&self, ca: Option<&Dev>, inum: u64, opt: &dyn Opt, v: Option<OptValue>) {
-        opt_hook_post_set(self.fs, ca, inum, opt, v)
+        opt_hook_post_set(self.fs, self.state, ca, inum, opt, v)
     }
 
     /// Set @v's option to it - in the superblock if it's a field of it, @ca's

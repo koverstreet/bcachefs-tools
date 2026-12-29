@@ -32,7 +32,7 @@ use crate::format::{CompressionType, DataType};
 use crate::fs::{Dev, Fs, FsFlag, WriteRef};
 use crate::init::passes;
 use crate::locking::MemallocFlags;
-use crate::opts::{self, Opt, OptChange, OptFlag, OptFlags, OptShowFlags, Opts};
+use crate::opts::{self, Opt, OptChange, OptFlag, OptFlags, OptShowFlags, OptValue, Opts};
 use crate::os::kernel::{READ, WRITE};
 use crate::os::kobject::{BinFile, BinFiles, Group, Groups, Kobject};
 use crate::os::sysfs::{self, gated, parse_int, Attr, Dir, Files};
@@ -350,13 +350,18 @@ fn opt_store(c: &Fs, ca: Option<&Dev>, opt: &dyn Opt, s: &str) -> Result<(), Bch
     // strim()
     let val = s.trim_matches(|ch| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')).as_bytes();
 
+    let v = opt.parse(Some(c), Some(val), None)?;
+    if let (Some(ca), OptValue::state(new_state)) = (ca, v) {
+        c.dev_set_state_writeback(ca, new_state);
+    }
+
+    let state = c.state_lock_write();
     // We don't need c->writes for correctness, but it eliminates an
     // unsightly error message in the dmesg log when we're RO:
     let _ref = write_ref(c)?;
     let _noio = MemallocFlags::noio();
-    let mut change = OptChange::new(c);
+    let mut change = OptChange::with_state(&state);
 
-    let v = opt.parse(Some(c), Some(val), None)?;
     change.pre_set(ca, 0, v)?;
 
     if change.set(ca, v)? {

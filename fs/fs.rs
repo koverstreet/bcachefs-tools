@@ -141,6 +141,10 @@ impl<'a> StateLockWrite<'a> {
     pub(crate) fn devs(&self) -> &[RcuPtrWriter<DevKobjRef>; MEMBERS_MAX as usize] {
         self.writer::<crate::field!(devs)>()
     }
+
+    pub fn recalc_capacity(&self) {
+        crate::alloc::capacity::recalc_capacity(self.fs)
+    }
 }
 
 impl StateLockRead<'_> {

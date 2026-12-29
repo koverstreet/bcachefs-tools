@@ -1355,15 +1355,30 @@ impl StateLockWrite<'_> {
         }
         r
     }
+
+    pub fn dev_set_state_unless_removing(&self, ca: &Dev, new_state: MemberState, flags: ForceIf,
+                                         err: Option<&mut Printbuf>) -> Result<(), BchError>
+    {
+        let mut no_err = Printbuf::new();
+        let err = err.unwrap_or(&mut no_err);
+
+        if ca.removing() {
+            return self.fs().throw(Errcode::device_has_been_removed);
+        }
+
+        self.dev_set_state(ca, new_state, flags, err)
+    }
 }
 
 impl Fs {
     pub fn dev_set_state(&self, ca: &Dev, new_state: MemberState, flags: ForceIf,
                          err: Option<&mut Printbuf>) -> Result<(), BchError>
     {
-        let mut no_err = Printbuf::new();
-        let err = err.unwrap_or(&mut no_err);
+        self.dev_set_state_writeback(ca, new_state);
+        self.state_lock_write().dev_set_state_unless_removing(ca, new_state, flags, err)
+    }
 
+    pub fn dev_set_state_writeback(&self, ca: &Dev, new_state: MemberState) {
         /*
          * Taking a device out of the allocator shrinks capacity under the
          * reservations dirty pagecache already holds, and the allocator
@@ -1380,14 +1395,8 @@ impl Fs {
                 sb.try_sync();
             }
         }
-
-        let state = self.state_lock_write();
-
-        if ca.removing() {
-            return self.throw(Errcode::device_has_been_removed);
-        }
-
-        state.dev_set_state(ca, new_state, flags, err)
+        #[cfg(not(kernel))]
+        let _ = (ca, new_state);
     }
 
     /* Device add/removal: */
