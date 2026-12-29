@@ -2248,9 +2248,11 @@ int bch2_stripe_repair(struct moving_context *ctxt,
 		bch2_ec_stripe_buf_init(c, &new_s->new_stripe, 0, le16_to_cpu(new_s->new_stripe.key.v.sectors), NULL) ?:
 		lockrestart_do(trans, stripe_idx_alloc(trans, new_s));
 	if (ret) {
+		bch2_stripe_handle_put(c, &new_s->new_stripe_handle);
 		bch2_stripe_handle_put(c, &new_s->old_stripe_handle);
 		bch2_ec_stripe_buf_exit(&new_s->new_stripe);
 		bch2_ec_stripe_buf_exit(&new_s->old_stripe);
+		kfree(new_s);
 		return ret;
 	}
 
@@ -2283,6 +2285,17 @@ int bch2_stripe_repair(struct moving_context *ctxt,
 		prt_str(&msg.m, "\nnew: ");
 		bch2_bkey_val_to_text(&msg.m, c, bkey_i_to_s_c(&new_s->new_stripe.key.k_i));;
 		prt_printf(&msg.m, "\nret %s", bch2_err_str(ret));
+
+		/*
+		 * Only newly allocated blocks own an open bucket: blocks reused
+		 * from the old stripe have blocks_gotten set but blocks[i] == 0.
+		 */
+		for (unsigned i = 0; i < BCH_BKEY_PTRS_MAX; i++)
+			if (new_s->blocks[i]) {
+				bch2_open_bucket_put(c, c->allocator.open_buckets +
+						     new_s->blocks[i]);
+				new_s->blocks[i] = 0;
+			}
 
 		bch2_stripe_handle_put(c, &new_s->new_stripe_handle);
 		bch2_stripe_handle_put(c, &new_s->old_stripe_handle);
