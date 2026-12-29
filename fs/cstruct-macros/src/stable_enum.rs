@@ -745,6 +745,15 @@ fn enum_gen(e: &EnumDef) -> TokenStream {
                     }
                 }
             }
+            const _: () = {
+                #[deny(unreachable_patterns)]
+                const fn values_distinct(v: #name) {
+                    match v {
+                        #(#name::#names => (),)*
+                        _ => (),
+                    }
+                }
+            };
             #int_impls
         },
     });
