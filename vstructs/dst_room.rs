@@ -675,6 +675,55 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
     fn reborrow(&mut self) -> Self::Reborrow<'_>;
 }
 
+/// Section @k of a #[whole] value at @x_at in its holder T, the value laid
+/// out @old, its bytes @cut replaced by what @init makes; the value laid out
+/// @new, @new_len bytes long - each section moved there, the bytes between
+/// them, from @tail, and past the value zeroed, T's length set: a
+/// splice_NAME()'s.
+#[allow(clippy::too_many_arguments)]
+pub fn splice_section<T, C, P>(c: &mut C, x_at: usize, tail: usize, old: &[core::ops::Range<usize>],
+                               new: &[core::ops::Range<usize>], k: usize, cut: core::ops::Range<usize>,
+                               init: impl DstInit<P>, new_len: usize) -> Result<(), C::Err>
+where
+    T: ?Sized + SelfSized + Unsized + SetLen<Head: Plain>,
+    C: ?Sized + Cursor<T>,
+    P: ?Sized,
+{
+    let t_old = size_of_val::<T>(c.room());
+    let t_new = T::fits(x_at + new_len);
+    let need = init.size();
+    let b = unsafe { c.room_bytes(t_old.max(t_new)) }?;
+
+    let kept = |j: usize| {
+        let (o, n) = (&old[j], &new[j]);
+        match j == k {
+            false => [Some((o.start, n.start, o.len())), None],
+            true  => [Some((o.start, n.start, cut.start)),
+                      Some((o.start + cut.end, n.start + cut.start + need, o.len() - cut.end))],
+        }
+    };
+    let parts = || (0..old.len()).flat_map(kept).flatten();
+    for (from, to, len) in parts().filter(|&(from, to, _)| to < from) {
+        b.copy_within(x_at + from..x_at + from + len, x_at + to);
+    }
+    for (from, to, len) in parts().rev().filter(|&(from, to, _)| to > from) {
+        b.copy_within(x_at + from..x_at + from + len, x_at + to);
+    }
+
+    let at = x_at + new[k].start + cut.start;
+    let made = init.init(unsafe { Slot::new(b[at..].as_mut_ptr(), need) });
+    crate::invariant!(made == need);
+
+    let mut end = tail;
+    for r in new {
+        b[x_at + end..x_at + r.start].fill(0);
+        end = r.end;
+    }
+    b[x_at + end..].fill(0);
+    T::set_len(cast_plain_mut(b).expect("a T's head, at its start"), t_new);
+    Ok(())
+}
+
 fn write<T, C>(c: &mut C, init: impl DstInit<T>, old: usize) -> Result<(), C::Err>
 where
     T: ?Sized + SelfSized + Unsized,

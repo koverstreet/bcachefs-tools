@@ -23,6 +23,10 @@
 //! - on X<S>, NAME() and NAME_mut(), State::Checked: the section, of a
 //!   Validated value; of an Unvalidated one, checked against it, an overrun a
 //!   Partial - Options as its range is;
+//! - for an array len(FIELD) one, of a type whose sections are all known,
+//!   splice_NAME(): a range of its elements replaced, in place, through the
+//!   Cursor of what holds the value - FIELD set, the value laid out again and
+//!   its holder's length with it, as EntryCursor edits a List;
 //! - a const assert that it's aligned as far as the value is, and its
 //!   alignment its elements' at least, so its accessors check none.
 //!
@@ -33,8 +37,8 @@
 //! would pass: laid out by __lay_out(), each section where the one before
 //! ends, at its alignment, the at() offsets set to where they are - by
 //! with_sections(), the constructor, a len() section's length checked
-//! against its init's. What isn't the type's - the checks - is vstructs',
-//! generic.
+//! against its init's, and again by splice_NAME(). What isn't the type's -
+//! the checks, the moves - is vstructs', generic.
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -191,10 +195,14 @@ pub(crate) fn generate(name: &Ident, written: &Ident, ty: &Ident, sections: &[Se
     let tail = quote!(<#ty as #vs::Unsized>::TAIL);
     let plans = plans(sections);
     let mut out = TokenStream::new();
+    let all_known = plans.iter().all(|p| !p.optional);
     for k in 0..plans.len() {
         out.extend(align_assert(name, ty, &plans[k]));
         out.extend(range(&tail, written, &plans, k));
         out.extend(accessors(&tail, name, &plans[k]));
+        if let (Len::Count(f), false, true) = (&plans[k].s.len, plans[k].s.list, all_known) {
+            out.extend(splice(&tail, name, ty, &plans, k, f));
+        }
     }
     out.extend(lay_out(&tail, name, written, &plans));
     out.extend(check(&tail, name, &plans));
@@ -308,6 +316,56 @@ fn lay_out(tail: &TokenStream, name: &Ident, written: &Ident, plans: &[Plan<'_>]
             fn __lay_out(&mut self, lens: [usize; #n]) -> [::core::ops::Range<usize>; #n] {
                 #(#steps)*
                 [#(#ranges),*]
+            }
+        }
+    }
+}
+
+fn splice(tail: &TokenStream, name: &Ident, ty: &Ident, plans: &[Plan<'_>], k: usize, f: &Ident) -> TokenStream {
+    let vs = vs();
+    let (p, last) = (&plans[k], plans.len() - 1);
+    let (e, splice) = (&p.s.elem, format_ident!("splice_{}", p.s.name));
+    let old = plans.iter().map(|p| {
+        let a = &p.at_fn;
+        quote!(v.#a(len))
+    });
+    let lens = plans.iter().enumerate().map(|(j, p)| match &p.s.len {
+        Len::Count(f) => {
+            let size = &p.size;
+            quote!(#vs::Count::count(&{ v.#f }) * #size)
+        }
+        _ => quote!(old[#j].len()),
+    });
+    let range_msg = format!("{name}.{}: a splice past its elements", p.s.name);
+    let count_msg = format!("{name}.{}: more elements than {f} can count", p.s.name);
+    let end_msg = format!("{name}: a splice of a value not at its holder's end");
+    quote! {
+        impl #name<#vs::Validated> {
+            pub fn #splice<C, T, L>(c: &mut C, x: L, r: ::core::ops::Range<usize>,
+                                    init: impl #vs::dst_room::DstInit<[#e]>) -> Result<(), C::Err>
+            where
+                C: ?Sized + #vs::dst_room::Cursor<T>,
+                T: ?Sized + #vs::SelfSized + #vs::Unsized + #vs::SetLen<Head: #vs::Plain>,
+                L: FnOnce(&mut T) -> &mut Self,
+            {
+                let t: &mut T = c.room_mut();
+                let (t_at, t_len) = ((&raw const *t).cast::<u8>() as usize, ::core::mem::size_of_val(t));
+                let v = x(t);
+                let x_at = (&raw const *v).cast::<u8>() as usize - t_at;
+                let len = #tail + v._sections.len();
+                assert!(x_at + len == t_len, #end_msg);
+
+                let old = [#(#old),*];
+                let n = #vs::Count::count(&{ v.#f });
+                assert!(r.start <= r.end && r.end <= n, #range_msg);
+                let size = ::core::mem::size_of::<#e>();
+                v.#f = #vs::Count::from_count(n - r.len() + #vs::dst_room::DstInit::size(&init) / size)
+                    .expect(#count_msg);
+                let lens = [#(#lens),*];
+                let new = v.__lay_out(lens);
+                let new_len = new[#last].end.next_multiple_of(<#ty as #vs::Unsized>::ALIGN);
+                #vs::dst_room::splice_section(c, x_at, #tail, &old, &new, #k, r.start * size..r.end * size, init,
+                                              new_len)
             }
         }
     }
