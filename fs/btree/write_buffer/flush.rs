@@ -13,7 +13,7 @@
 use core::sync::atomic::fence;
 use crate::alloc::{accounting, accounting_mem};
 use crate::btree::async_ops::AsyncBtreeOp;
-use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
+use crate::btree::bkey::{BkeySC, POS_MIN};
 use crate::btree::bkey_buf::BkeyBuf;
 use crate::btree::node::iter::KeyIter;
 use crate::btree::traverse::level_init_iter;
@@ -25,7 +25,7 @@ use crate::btree::locking::BtreeBkeyCachedCommon;
 use crate::btree::path::{NodePtr, PathIdx, Paths};
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::keys::Shard;
-use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_to_btree,
+use crate::btree::write_buffer::{insert_checks, resize_gfp, sorted_can_address, wb_btree_to_btree,
     BtreeWriteBufferedKey, Buf, Flushing, FlushingGuard, FsBtreeWriteBuffer, IncGuard,
     WB_RESIZE_GFP, WbFlushCaller, WbKeyRef};
 use crate::data_structures::dst_room::Cursor;
@@ -70,15 +70,9 @@ pub(super) fn move_keys_from_inc_to_flushing(wb: &FsBtreeWriteBuffer, inc: &mut 
     let _ = resize_gfp(sorted, flushing.capacity(), WB_RESIZE_GFP);
     live.sorted.set(sorted.len(), sorted.capacity());
 
-    /*
-     * Each sorted entry references one key, and each key is at least
-     * BKEY_U64s u64s, so this is a conservative bound on the number
-     * of u64s we can put in flushing while still being able to sort them.
-     */
-    let sorted_can_address = sorted.capacity() * BKEY_U64S;
-    let room = flushing.capacity().min(sorted_can_address);
+    let room = flushing.capacity().min(sorted_can_address(sorted));
 
-    if flushing.is_empty() && sorted_can_address >= inc.len() {
+    if flushing.is_empty() && sorted_can_address(sorted) >= inc.len() {
         /* Fast path: flushing is empty, just swap the buffers */
         flushing.swap(&live.keys, inc, inc_live);
     } else if flushing.len() + inc.len() <= room {
@@ -105,7 +99,7 @@ pub(super) fn move_keys_from_inc_to_flushing(wb: &FsBtreeWriteBuffer, inc: &mut 
         j.set_watermark(&mut j.lock.lock());
     }
 
-    assert!(sorted.capacity() * BKEY_U64S >= flushing.len());
+    assert!(sorted_can_address(sorted) >= flushing.len());
 }
 
 #[inline(never)]
