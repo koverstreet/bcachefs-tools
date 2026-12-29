@@ -48,8 +48,16 @@ struct Worker {
     wq:           *mut Workqueue,
     task:         *mut crate::os::sched::Thread,
     current_work: *mut work_struct,
+    current_seq:  u64,
     /* @current_work, queued again while it runs: where, to wake when it's done */
     requeued_on:  *mut Workqueue,
+}
+
+/// A work item on a queue's pending list, and its queue's nr_queued when it
+/// was queued: what flush_workqueue() waits for is older than its own.
+struct Queued {
+    work: *mut work_struct,
+    seq:  u64,
 }
 
 /// What's queued: its function, and whether it's pending - set by the queue
@@ -69,7 +77,8 @@ pub struct delayed_work {
 
 /// struct workqueue_struct. Its workers and pending work are WQ_LOCK's.
 pub struct Workqueue {
-    pending_work: VecDeque<*mut work_struct>,
+    pending_work: VecDeque<Queued>,
+    nr_queued:    u64,
     workers:      Vec<*mut Worker>,
     max_active:   usize,
     name:         [u8; 24],
@@ -86,6 +95,7 @@ impl Workqueue {
 
         Workqueue {
             pending_work: VecDeque::new(),
+            nr_queued:    0,
             workers:      Vec::new(),
             max_active:   if max_active > 0 { max_active as usize } else { WQ_DFL_ACTIVE },
             name:         buf,
@@ -196,7 +206,7 @@ fn work_running(st: &State, work: *mut work_struct) -> bool {
  * worker: an item that blocks must not hold up unrelated ones.
  */
 fn find_runnable_work(st: &State, wq: *mut Workqueue) -> Option<usize> {
-    unsafe { (*wq).pending_work.iter().position(|&work| !work_running(st, work)) }
+    unsafe { (*wq).pending_work.iter().position(|q| !work_running(st, q.work)) }
 }
 
 /*
@@ -236,10 +246,13 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
         };
         crate::os::sched::set_current_state_running();
 
-        let work = unsafe { (*wq).pending_work.remove(i) }.expect("found");
+        let Queued { work, seq } = unsafe { (*wq).pending_work.remove(i) }.expect("found");
         assert!(work_pending(work));
         clear_work_pending(work);
-        unsafe { (*worker).current_work = work };
+        unsafe {
+            (*worker).current_work = work;
+            (*worker).current_seq = seq;
+        }
 
         drop(st);
         unsafe { (*work).func.expect("a work item's function")(work) };
@@ -277,7 +290,10 @@ unsafe extern "C" fn worker_thread(arg: *mut c_void) -> c_int {
 fn __queue_work(st: &mut State, wq: *mut Workqueue, work: *mut work_struct) {
     assert!(work_pending(work));
 
-    unsafe { (*wq).pending_work.push_back(work) };
+    unsafe {
+        (*wq).pending_work.push_back(Queued { work, seq: (*wq).nr_queued });
+        (*wq).nr_queued += 1;
+    }
 
     /*
      * Running already, on a worker of this queue or another: this queue's
@@ -306,6 +322,7 @@ fn __queue_work(st: &mut State, wq: *mut Workqueue, work: *mut work_struct) {
                 wq,
                 task:         null_mut(),
                 current_work: null_mut(),
+                current_seq:  0,
                 requeued_on:  null_mut(),
             }));
 
@@ -397,8 +414,10 @@ fn grab_pending(st: &mut State, work: *mut work_struct, is_dwork: bool) -> bool 
 
     for wq in queues(st) {
         let pending = unsafe { &mut (*wq).pending_work };
-        if let Some(i) = pending.iter().position(|&w| w == work) {
+        if let Some(i) = pending.iter().position(|q| q.work == work) {
             pending.remove(i);
+            /* a flush_workqueue() may be waiting on it */
+            WORK_FINISHED.wake();
             return true;
         }
     }
@@ -460,6 +479,21 @@ pub unsafe fn drain_workqueue(wq: *mut Workqueue) {
     let Ok(()) = WORK_FINISHED.wait_until(Sleep::UNINTERRUPTIBLE, || {
         let _st = WQ_LOCK.lock();
         (unsafe { (*wq).pending_work.is_empty() } && !wq_busy(wq)).then_some(())
+    });
+}
+
+pub unsafe fn flush_workqueue(wq: *mut Workqueue) {
+    let flush_seq = {
+        let _st = WQ_LOCK.lock();
+        unsafe { (*wq).nr_queued }
+    };
+    let Ok(()) = WORK_FINISHED.wait_until(Sleep::UNINTERRUPTIBLE, || {
+        let _st = WQ_LOCK.lock();
+        unsafe {
+            let pending = (*wq).pending_work.iter().any(|q| q.seq < flush_seq);
+            let running = (*wq).workers.iter().any(|&w| !(*w).current_work.is_null() && (*w).current_seq < flush_seq);
+            (!pending && !running).then_some(())
+        }
     });
 }
 
