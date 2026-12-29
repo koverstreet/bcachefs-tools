@@ -940,6 +940,7 @@ fn fill<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
                 break;
             }
             t.insert((xorshift(&mut rng) | 1) & !(3 << 62))?;
+            crate::os::kernel::cond_resched();
             if cap != 0 && t.capacity() != cap {
                 let permille = nr * 1000 / cap as u64;
                 let a = &mut at[bits];
@@ -993,6 +994,7 @@ fn growth<S: CuckooHasher, const W: usize>(table: &str) -> TestRet {
                 break;
             }
             t.insert(key(nr))?;
+            crate::os::kernel::cond_resched();
             if cap != 0 && bits >= MIN_BITS && t.capacity() != cap {
                 let permille = nr * 1000 / cap as u64;
                 assert!(permille >= LEAST[W - 2], "cuckoo growth {table}, {name}: no chain at {permille}‰ of 2^{bits}");
