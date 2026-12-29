@@ -241,6 +241,12 @@ impl StripeBuf {
             .collect()
     }
 
+    pub(crate) fn read_failed_mask(&self, e: usize) -> StripeBlockMask {
+        (0..self.nr_blocks as usize)
+            .filter(|&i| self.err[e][i].is_some_and(|err| !err.matches(Errcode::stripe_read_csum_err)))
+            .collect()
+    }
+
     pub(crate) fn nr_failed(&self, e: usize) -> u32 {
         self.failed_mask(e).count_ones() as u32
     }

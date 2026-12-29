@@ -861,6 +861,7 @@ xmacro! {
         (EFAULT, EFAULT_dio_read_pin_short, 863),
         (ERANGE, ERANGE_bkey_too_big, 864),
         (device_offline, stripe_repair_block_offline, 865),
+        (EIO, stripe_repair_block_read_err, 866),
     }
 }
 

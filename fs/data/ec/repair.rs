@@ -8,7 +8,9 @@
 //! evacuated that what's left fits, and reconcile repairs it again once the
 //! moves are done. One that can't be reconstructed is rebuilt around the
 //! blocks that read clean, after taking every other block's extents out of it.
-//! Scrub repairs a block that failed the stripe's checksums the same way.
+//! Scrub repairs a block that failed the stripe's checksums the same way, but
+//! leaves what may pass (Transient::Leave): a stripe it can't reconstruct for
+//! a block that failed to read.
 //! A stripe marked to decide its redundancy (ec/redundancy.rs) is raised by a
 //! rebuild with more parity, or lowered in place.
 //!
@@ -308,6 +310,12 @@ pub(crate) struct RepairRound<'a, 't> {
     pub(crate) moves:  &'a BucketMoves,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Transient {
+    Leave,
+    Restructure,
+}
+
 fn live_sectors(s: BkeySC<'_, Stripe<Validated>>) -> u64 {
     s.v().blockcounts().map_or(0, |c| c.iter().take(s.v().nr_data() as usize).map(|n| u64::from(n.get())).sum())
 }
@@ -424,7 +432,9 @@ fn stripe_repair_unrebuildable<'f>(r: &RepairRound<'_, '_>, h: OpenStripe<'f>, s
 
 /// Rebuilt at @redundancy: the stripe's own, or for a raise, more.
 fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Validated>>, mut b: StripeBlocks,
-                            h: OpenStripe<'f>, redundancy: u32) -> Result<StripeRepair<'f>, BchError> {
+                            h: OpenStripe<'f>, redundancy: u32, transient: Transient)
+    -> Result<StripeRepair<'f>, BchError>
+{
     let fs = r.trans.fs();
 
     let (mut buf, read_all) = repair_read(r.trans, s, b.live)?;
@@ -433,6 +443,9 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
         // it reconstructs once the device is back
         if (buf.failed_mask(PRE) & b.offline).any() {
             return fs.throw(Errcode::stripe_repair_block_offline);
+        }
+        if transient == Transient::Leave && buf.read_failed_mask(PRE).any() {
+            return fs.throw(Errcode::stripe_repair_block_read_err);
         }
         return stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
     }
@@ -516,13 +529,13 @@ pub(crate) fn stripe_repair<'f>(r: &RepairRound<'_, '_>, h: OpenStripe<'f>, last
         return Ok(StripeRepair::NoProgress);
     }
     if b.bad.any() {
-        return stripe_repair_opened(r, s, b, h, s.v().nr_redundant.into());
+        return stripe_repair_opened(r, s, b, h, s.v().nr_redundant.into(), Transient::Restructure);
     }
 
     match stripe_decide(trans, s, WbMaybeFlush::new().borrow())? {
         Change::Raise(to) => {
             fs.event_inc_trace(events::stripe_raise, |out| prt!(out, "to redundancy {to}\n{}", s.to_text(fs)));
-            return stripe_repair_opened(r, s, b, h, to);
+            return stripe_repair_opened(r, s, b, h, to, Transient::Restructure);
         }
         Change::Lower { to, blocked: false } => {
             fs.event_inc_trace(events::stripe_lower, |out| prt!(out, "to redundancy {to}\n{}", s.to_text(fs)));
@@ -569,7 +582,7 @@ fn repair_bad_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, read: BkeySC<'_, 
     // a narrowing is reconcile's to finish
     stack_pin_init!(let moves = BucketMoves::new());
     let r = RepairRound { trans, moving: ctxt.shared(), moves: &moves };
-    let ret = stripe_repair_opened(&r, s, b, h, s.v().nr_redundant.into());
+    let ret = stripe_repair_opened(&r, s, b, h, s.v().nr_redundant.into(), Transient::Leave);
     ctxt.wait_until(|| moves.drained().then_some(()));
     ret.map(|_| ours)
 }
