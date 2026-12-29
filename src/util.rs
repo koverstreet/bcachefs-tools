@@ -71,7 +71,7 @@ pub fn ranges_sort_merge(ranges: &mut Vec<Range<u64>>) {
 pub fn holes(ranges: &[Range<u64>], end: u64) -> impl Iterator<Item = Range<u64>> + '_ {
     let starts = iter::once(0).chain(ranges.iter().map(|r| r.end));
     let ends = ranges.iter().map(|r| r.start).chain(iter::once(end));
-    starts.zip(ends).map(|(start, end)| start..end).filter(|h| !h.is_empty())
+    starts.zip(ends).map(move |(s, e)| s..e.min(end)).filter(|h| !h.is_empty())
 }
 
 /// A clap value parser of @T's names - as --help lists them - giving the @T

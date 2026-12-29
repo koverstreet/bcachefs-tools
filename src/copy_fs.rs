@@ -434,6 +434,9 @@ fn link_file_data(
         }
     }
 
+    let ca = fs.dev_get(0).expect("device 0, the one migrate links data on");
+    let dev_end = (ca.mi.get().nbuckets * u64::from(ca.mi.get().bucket_size)) << 9;
+
     // Second pass: link or copy extents
     let fm = fiemap::Fiemap::new(&src_fd);
     for extent in fm {
@@ -446,10 +449,12 @@ fn link_file_data(
         let visible_len = std::cmp::min(src_size - extent.fe_logical, length);
 
         // Copied, not linked: all of it unless migrating, extents fiemap
-        // can't place, and data in bcachefs's superblock region
+        // can't place, data in bcachefs's superblock region, and data past the
+        // device's last bucket, in a partial one bcachefs doesn't have
         if s.migrate_type == MigrateType::Copy
             || extent.fe_flags.intersects(FIEMAP_UNLINKABLE)
             || extent.fe_physical < s.reserve_start
+            || extent.fe_physical + length > dev_end
         {
             copy_data(fs, dst, src_fd, extent.fe_logical, extent.fe_logical + visible_len)?;
             s.total_wrote += visible_len;
