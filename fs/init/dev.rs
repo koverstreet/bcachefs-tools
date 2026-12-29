@@ -1645,6 +1645,11 @@ impl Fs {
             ca.record_identity();
         }
 
+        // Read-only, the rest would write: going read-write starts its writes
+        if !self.flags.get(FsFlag::rw) {
+            return Ok(());
+        }
+
         /*
          * A member can arrive here with its add never finished: the filesystem
          * was initialized or the device added while it was absent, so nothing
