@@ -56,6 +56,7 @@ use crate::data::update::DataUpdateOpts;
 use crate::data::ptrs::{extent_nonce, ptr_eq, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
 use crate::errcode::{Errcode, BchError};
+use crate::util::errno::Errno;
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::util::{alloc::KBox, rcu::read_lock, vstructs::Validated};
@@ -623,9 +624,8 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
         Err(e) => write!(msg, "error repairing stripe: {e}\n"),
     };
     match ret {
-        // counted uncorrected, for a scrub with the device back
-        Err(e) if e.matches(Errcode::stripe_repair_block_offline) => Ok(()),
-        ret => ret,
+        Err(e) if e.matches(Errno::EROFS) => Err(e),
+        _ => Ok(()),
     }
 }
 
