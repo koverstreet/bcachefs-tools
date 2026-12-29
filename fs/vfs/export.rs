@@ -111,7 +111,7 @@ impl ExportOps for Fs {
 
                 let found = iter.find_max_norestart(t, spos(dir_inum.inum, u64::MAX, u32::MAX), |_, k| {
                     let Some(d) = Dirent::new(k) else { return Ok(false) };
-                    Ok(dirent::read_target(t, dir_inum, d)?.is_some_and(|target| subvol_inum_eq(target, inum)))
+                    Ok(dirent::read_target_in_scan(t, dir_inum, d)?.is_some_and(|target| subvol_inum_eq(target, inum)))
                 })?;
                 if let Some(k) = found {
                     copy_name(name, Dirent::new(k).expect("a dirent"));

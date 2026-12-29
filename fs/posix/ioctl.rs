@@ -195,7 +195,7 @@ fn readdir_plain(fs: &Fs, dir: SubvolInum, flags: ReaddirFlags, out: &mut Entrie
     subvolume::for_each_in_subvolume_max_in_trans(&trans, &mut iter, bkey::pos(dir.inum, u64::MAX),
                                                   dir.subvol, BtreeIterFlags::empty(), |t, _, k| {
         let Some(d) = Dirent::new(k) else { return Ok(ControlFlow::Continue(())) };
-        let Some(target) = dirent::read_target(t, dir, d)? else { return Ok(ControlFlow::Continue(())) };
+        let Some(target) = dirent::read_target_in_scan(t, dir, d)? else { return Ok(ControlFlow::Continue(())) };
         let next = k.k.p.offset + 1;
 
         if readdir_filter(t, flags, dir, view, d, target)? &&

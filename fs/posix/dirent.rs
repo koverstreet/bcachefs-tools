@@ -29,7 +29,7 @@ use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey, Upd
 use crate::posix::{dirent_format, inode};
 use crate::posix::dirent_format::DIRENT_NAME_MAX;
 use crate::posix::inode::InodeUnpacked;
-use crate::snapshots::{subvolume::SubvolInum, subvolume};
+use crate::snapshots::{format::Subvolume, subvolume::SubvolInum, subvolume};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Btree, Deleted};
 use crate::fs::Fs;
@@ -264,10 +264,28 @@ pub fn read_target(
     dir: SubvolInum,
     d:   Dirent<'_>,
 ) -> Result<Option<SubvolInum>, BchError> {
+    target(t, dir, d, subvolume::lookup_not_deleted)
+}
+
+/// read_target(), for a dirent of a scan of @dir.
+pub fn read_target_in_scan(
+    t:   &TransAttempt<'_>,
+    dir: SubvolInum,
+    d:   Dirent<'_>,
+) -> Result<Option<SubvolInum>, BchError> {
+    target(t, dir, d, subvolume::lookup_not_deleted_in_scan)
+}
+
+fn target(
+    t:      &TransAttempt<'_>,
+    dir:    SubvolInum,
+    d:      Dirent<'_>,
+    lookup: fn(&TransAttempt<'_>, u32) -> Result<Subvolume, BchError>,
+) -> Result<Option<SubvolInum>, BchError> {
     match d.target() {
         DirentTarget::Subvol { parent, .. } if parent != dir.subvol => Ok(None),
         DirentTarget::Subvol { child, .. } => {
-            let s = subvolume::lookup_not_deleted(t, child)?;
+            let s = lookup(t, child)?;
             Ok(Some(SubvolInum { subvol: child, inum: s.inode.get() }))
         }
         DirentTarget::Inode { inum, .. } => Ok(Some(SubvolInum { subvol: dir.subvol, inum })),
@@ -440,7 +458,7 @@ pub fn readdir(
             r => r?,
         }
 
-        let Some(target) = read_target(t, dir, d)? else {
+        let Some(target) = read_target_in_scan(t, dir, d)? else {
             return Ok(ControlFlow::Continue(()));
         };
 

@@ -261,14 +261,19 @@ pub(crate) fn find_live(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, 
     Ok(s)
 }
 
+fn require_not_deleted(t: &TransAttempt<'_>, s: &Subvolume) -> Result<(), BchError> {
+    if s.state_compat() == SubvolumeState::deleted {
+        return Err(t.fs().err(Errcode::ENOENT_subvolume_deleted));
+    }
+    Ok(())
+}
+
 pub(crate) fn find_not_deleted_key(t: &TransAttempt<'_>, subvol: u32)
     -> Result<BkeyI<Subvolume>, BchError>
 {
     let k = t.bkey_get_key::<Subvolume>(Btree::subvolumes, pos(0, subvol as u64),
                                         BtreeIterFlags::CACHED)?;
-    if k.v.state_compat() == SubvolumeState::deleted {
-        return Err(t.fs().err(Errcode::ENOENT_subvolume_deleted));
-    }
+    require_not_deleted(t, &k.v)?;
     Ok(k)
 }
 
@@ -293,6 +298,18 @@ pub fn lookup_live(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchEr
 
 pub fn lookup_not_deleted(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
     reported(t, subvol, find_not_deleted(t, subvol))
+}
+
+/// lookup_not_deleted(), one of a scan's: its path isn't kept for the rest of
+/// the scan's attempt, as a lookup's is for a restart to find again.
+pub fn lookup_not_deleted_in_scan(t: &TransAttempt<'_>, subvol: u32) -> Result<Subvolume, BchError> {
+    let mut iter = BtreeIter::new(t, Btree::subvolumes, pos(0, subvol as u64), BtreeIterFlags::CACHED);
+    let s = iter.peek_slot(t).map(|k| k.and_then(val));
+    iter.set_dontneed();
+
+    let s = s.and_then(|s| t.fs().require(s, Errcode::ENOENT_bkey_type_mismatch))
+        .and_then(|s| require_not_deleted(t, &s).map(|()| s));
+    reported(t, subvol, s)
 }
 
 pub fn is_unlinked(t: &TransAttempt<'_>, subvol: u32) -> Result<bool, BchError> {
