@@ -451,6 +451,7 @@ pub struct IoctlDataProgress {
 pub enum IoctlDataEventRet {
     BCH_IOCTL_DATA_EVENT_RET_done = 1,
     BCH_IOCTL_DATA_EVENT_RET_device_offline = 2,
+    BCH_IOCTL_DATA_EVENT_RET_error = 3,
 }
 
 nest! {

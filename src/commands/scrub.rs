@@ -72,6 +72,8 @@ impl ScrubDev {
             format!("{}/sec", fmt_bytes_human(rate))
         } else if self.ret_status == IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_device_offline.0 as u8 {
             "offline".to_string()
+        } else if self.ret_status == IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_error.0 as u8 {
+            "error".to_string()
         } else {
             "complete".to_string()
         };
@@ -193,6 +195,9 @@ fn scrub(cli: Cli) -> Result<()> {
                         if event_ret != 0 {
                             dev.ret_status = event_ret;
                             dev.progress_fd = None;
+                        }
+                        if event_ret == IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_error.0 as u8 {
+                            exit_code |= 1;
                         }
                     }
                     Err(_) => {

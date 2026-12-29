@@ -693,12 +693,17 @@ fn data_job(job: &DataJob, me: &Daemon, _write_ref: WriteRef) {
     let stats = &job.stats;
     let ret = crate::data::move_data::data_job(&job.fs, me, stats, &job.arg);
 
-    if ret.err() == Some(Errcode::device_offline.into()) {
-        stats.ret.set(IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_device_offline);
-    } else {
-        stats.ret.set(IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_done);
-        stats.at.data_type.set(DataType(DataProgressDataTypeSpecial::DATA_PROGRESS_DATA_TYPE_done.0));
-    }
+    stats.ret.set(match ret {
+        Ok(()) => {
+            stats.at.data_type.set(DataType(DataProgressDataTypeSpecial::DATA_PROGRESS_DATA_TYPE_done.0));
+            IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_done
+        }
+        Err(e) if e == Errcode::device_offline.into() => IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_device_offline,
+        Err(e) => {
+            job.fs.log().err(message!("data job {} ended on an error: {e}", DataOp(job.arg.op.into())));
+            IoctlDataEventRet::BCH_IOCTL_DATA_EVENT_RET_error
+        }
+    });
 }
 
 #[vtable]
