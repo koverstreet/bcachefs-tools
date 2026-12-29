@@ -34,25 +34,24 @@ use crate::bcachefs_ioctl::{IoctlPreadRaw, IoctlSubvolume, IoctlSubvolumeV2,
     BCHFS_IOC_PROPAGATE_REFLINK_P_OPTS, BCHFS_IOC_READDIR_FLAGS, BCHFS_IOC_REINHERIT_ATTRS,
     BCHFS_IOC_SET_REFLINK_P_MAY_UPDATE_OPTS, BCHFS_IOC_UNPOISON, FS_IOC_GOINGDOWN};
 use crate::data::{extents::ReadFlags, read::ReadErrReport};
-use crate::posix::dirent_format::{DType, DIRENT_NAME_MAX};
+use crate::posix::dirent_format::DType;
 use crate::posix::dev::dev_t;
 use crate::posix::mode::{umode_t, S_IFDIR};
 use crate::posix::dirent::Dirent;
 use crate::posix::inode::find_by_inum_snapshot;
 use crate::posix::namei::{CreateFlags, PathUp};
 use crate::snapshots::subvolume::{self, SubvolInum};
-use crate::posix::{dirent, str_hash, namei};
+use crate::posix::namei;
 use crate::errcode::{Errcode, BchError, Found};
 use crate::fs::Fs;
 use crate::posix::inode_opts::reinherit_attrs as reinherit;
-use crate::util::os_str::{OsStr, OsStrExt};
 use crate::posix::ioctl::{get_damage, get_label, readdir_flags, reflink_p_propagate_opts, reflink_p_set_may_update_opts, snapshot_tree_v1, snapshot_tree_v2, subvolume_list, subvolume_to_path, unpoison};
 use crate::init::{chardev::{ioctl_ret, copy_err_msg, fs_ioctl, ErrMsg, V2}, damage};
 use crate::util::alloc::Vec;
 use crate::os::file::File;
 use super::file::InodeFile;
 use super::super_block::SuperBlock;
-use crate::os::ioctl::{Handle as _, UserArg, UserStr};
+use crate::os::ioctl::{Handle as _, UserArg};
 use crate::util::ioctl::{dir, Ioctl};
 use crate::os::kernel::{capable, current_umask, Capability};
 use crate::util::Printbuf;
@@ -156,8 +155,8 @@ fn file_ioctl(file: &File, inode: &InodeInfo, regular: Option<&File<InodeFile>>,
             }),
         // The argument is the name's address
         <BCHFS_IOC_REINHERIT_ATTRS as Ioctl>::OPCODE => {
-            let name = UserStr::read(user.as_mut_ptr() as u64, DIRENT_NAME_MAX as usize + 1)?;
-            reinherit_attrs(file, inode, OsStr::from_bytes(name.as_cstr().to_bytes()))
+            let child = UserPath::child(file, inode.sb(), user.as_mut_ptr() as u64)?;
+            reinherit_attrs(file, inode, &child.dentry().inode())
         }
         c::FS_IOC_SETVERSION => Err(Errcode::ENOTTY_setversion.into()),
         <BCH_IOCTL_SUBVOLUME_CREATE as Ioctl>::OPCODE =>
@@ -206,23 +205,16 @@ pub(crate) fn fs_file_compat_ioctl(file: &File, inode: &InodeInfo, regular: Opti
 
 /* The handlers */
 
-/// BCHFS_IOC_REINHERIT_ATTRS: the inode named @name in @dir takes on again the
+/// BCHFS_IOC_REINHERIT_ATTRS: @inode, an entry of @dir, takes on again the
 /// options it would inherit from @dir - and the project, quota and all.
 ///
-/// No permission check: opening @dir took MAY_READ, which lists @name
-/// already, and the inode only takes on what a rename into @dir would give it.
-fn reinherit_attrs(file: &File, dir: &InodeInfo, name: &OsStr) -> Result<isize, BchError> {
-    let fs = dir.fs();
-    let hash = str_hash::hash_info_init(fs, &dir.inode())?;
-    let inum = dirent::lookup(fs, dir.inum(), &hash, name)?;
-    let trans = btree_trans!(fs);
-    let inode = trans.lockrestart_do(|t| InodeInfo::get_trans(t, inum))?;
-    // Ended before the update locks, which are taken outside transactions
-    drop(trans);
-
+/// No permission check past the lookup's: opening @dir took MAY_READ, which
+/// lists the entry already, and the inode only takes on what a rename into
+/// @dir would give it.
+fn reinherit_attrs(file: &File, dir: &InodeInfo, inode: &InodeInfo) -> Result<isize, BchError> {
     let _write = WriteAccess::get(file)?;
-    let locks = InodeInfo::update_lock_all([dir, &inode]);
-    let lock = locks.get(&inode);
+    let locks = InodeInfo::update_lock_all([dir, inode]);
+    let lock = locks.get(inode);
 
     lock.inherit_project(dir)?;
     lock.write_inode_if(0, |_, bi| Ok(reinherit(bi, &dir.inode())))?;
@@ -276,7 +268,7 @@ fn create_subvolume(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: &mut P
     }
 
     // Held until the snapshot's made, as C held it
-    let src = (a.src_ptr != 0).then(|| UserPath::at(file, sb, a.dirfd as i32, a.src_ptr, c::LOOKUP_FOLLOW))
+    let src = (a.src_ptr != 0).then(|| UserPath::at(file, sb, a.dirfd as i32, a.src_ptr))
         .transpose()
         .map_err(|e| if e == Errno::EXDEV {
             prt!(err, "src_path not on the mount the ioctl was called on");

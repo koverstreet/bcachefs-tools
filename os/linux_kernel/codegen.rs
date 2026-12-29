@@ -31,7 +31,7 @@ const KERNEL_HEADERS: &[&str] = &[
     "linux/compat.h",			// in_compat_syscall(): vfs/dir.rs's 32-bit readdir
     "linux/exportfs.h",			// struct export_operations, enum fid_type: vfs/export.rs's
     "linux/fiemap.h",			// fiemap_prep(), fiemap_fill_next_extent(): vfs/fiemap.rs's
-    "linux/namei.h",			// the path lookups: vfs/ioctl.rs's subvolume create and destroy
+    "linux/namei.h",			// the path lookups: vfs/ioctl.rs's subvolume create and destroy, reinherit
     "linux/fsnotify.h",			// fsnotify_mkdir(), fsnotify_rmdir(): the same
     "linux/security.h",			// security_path_mkdir(): subvolume create; security_inode_init_security(): create
     "linux/fs_struct.h",		// current_umask(): subvolume create
@@ -199,7 +199,7 @@ const ALLOWLIST_FUNCTION: &[&str] = &[
     // a static inline; and a static inline without CONFIG_QUOTA_NETLINK_INTERFACE
     "make_kqid", "quota_send_warning",
     // the path lookups, as each kernel has them: before 6.18, from 6.18, from 7.2
-    "user_path_at", "user_path_create", "done_path_create", "user_path_locked_at",
+    "user_path_at", "vfs_path_lookup", "user_path_create", "done_path_create", "user_path_locked_at",
     "start_creating_user_path", "end_creating_path", "start_removing_user_path_at",
     "end_removing_path", "start_removing_dentry",
     "fsnotify_mkdir", "fsnotify_rmdir", "security_path_mkdir", "current_umask",

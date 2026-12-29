@@ -30,6 +30,8 @@ use crate::util::ffi::c_char;
 
 use crate::os::dentry::Dentry;
 use crate::os::file::{Any, File};
+use crate::os::ioctl::UserStr;
+use crate::os::kernel::PATH_MAX;
 use crate::os::ops::from_raw;
 use crate::os::super_block::{IsInode, SuperBlock, SuperOps};
 use crate::posix::mode::umode_t;
@@ -62,17 +64,33 @@ impl<I> Path<I> {
     }
 }
 
-/// A path looked up, from directory fd @dirfd, on @file's mount: path_put()
-/// when it drops.
+/// A path looked up, on @file's mount: path_put() when it drops.
 pub struct UserPath<I = Any>(c::path, PhantomData<I>);
 
 impl UserPath {
-    pub fn at<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64, flags: u32)
+    pub fn at<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64) -> Result<UserPath<T::Inode>, Errno> {
+        Self::lookup(file, sb, |p| unsafe { c::user_path_at(dirfd, user_ptr(name), c::LOOKUP_FOLLOW, p) })
+    }
+
+    /// @name, a userspace string naming one entry in @file, a directory:
+    /// EINVAL if it's empty, has a '/', or is "." or "..".
+    pub fn child<T: SuperOps>(file: &File, sb: &SuperBlock<T>, name: u64) -> Result<UserPath<T::Inode>, Errno> {
+        let name = UserStr::read(name, PATH_MAX)?;
+        let n = name.as_cstr().to_bytes();
+        if n.is_empty() || n.contains(&b'/') || n == b"." || n == b".." {
+            return Err(Errno::EINVAL);
+        }
+        Self::lookup(file, sb, |p| unsafe {
+            c::vfs_path_lookup(file.dentry(), file.mnt().cast(), name.as_cstr().as_ptr().cast(), 0, p)
+        })
+    }
+
+    fn lookup<T: SuperOps>(file: &File, sb: &SuperBlock<T>, lookup: impl FnOnce(*mut c::path) -> i32)
         -> Result<UserPath<T::Inode>, Errno>
     {
         let mut p = MaybeUninit::uninit();
-        ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags, p.as_mut_ptr()) })?;
-        // SAFETY: user_path_at() filled it in
+        ret_to_result_void(lookup(p.as_mut_ptr()))?;
+        // SAFETY: the lookup filled it in
         let p = UserPath(unsafe { p.assume_init() }, PhantomData);
         on_mount(&p.0, file, sb)?;
         Ok(p)

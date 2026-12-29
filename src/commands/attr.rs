@@ -24,8 +24,8 @@ type ReinheritAttrs =
 /// Everything below @dir, at @path, takes on again what it inherits from its
 /// parent, parents first: how many failed, each reported. Walked by fd - children
 /// named relative to their parent - so the directory reinherited is the one
-/// descended into. Not into a mount below: BCHFS_IOC_REINHERIT_ATTRS resolves
-/// a name in the dirent btree, so it saw the directory the mount covers.
+/// descended into. Not into a mount below: it's yielded, and the ioctl, ending
+/// on the mount, refuses it: EXDEV, skipped.
 fn propagate_recurse(dir: OwnedFd, path: &Path) -> usize {
     let mnt_id = |dir: &walkdir::cursor::Dir| Ok(statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?.stx_mnt_id);
     let mut walk = Cursor::builder().min_depth(1).same_file_system_by(mnt_id).build_from(dir.into());
@@ -49,7 +49,7 @@ fn propagate_recurse(dir: OwnedFd, path: &Path) -> usize {
         let dir = entry.parent().expect("a parent: no max_open, so every directory stays open");
         // The argument is the name's address itself, not a pointer to it
         let ret = unsafe { rustix::ioctl::ioctl(dir, ReinheritAttrs::new_pointer(name.as_ptr().cast_mut().cast())) };
-        if let Err(e) = ret {
+        if let Err(e) = ret.or_else(|e| if e == rustix::io::Errno::XDEV { Ok(()) } else { Err(e) }) {
             eprintln!("{}: {e}", path.join(dent.relative_path()).display());
             failed += 1;
             // Its children would inherit what it failed to
