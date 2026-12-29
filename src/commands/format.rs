@@ -96,7 +96,7 @@ pub(crate) fn format_cmd(cmd: FormatCmd) -> Command {
         .arg(long_arg("replicas").value_name("#").action(ArgAction::Append)
              .value_parser(clap::value_parser!(u8).range(1..=REPLICAS_MAX as i64))
              .help("Sets both data and metadata replicas\n\
-                    With erasure coding, data replicas are capped at 3 (RAID6)"))
+                    With erasure coding, data_replicas=3 gives two parity blocks (RAID6); data_replicas=4 gives three (format 1.40+)"))
         .arg(long_arg("encrypted").action(ArgAction::SetTrue)
              .help("Enable whole filesystem encryption (chacha20/poly1305)"))
         .arg(long_arg("passphrase_file").value_name("file").requires("encrypted")

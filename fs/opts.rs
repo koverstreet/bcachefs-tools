@@ -279,7 +279,7 @@ pub struct Opts {
           hint = "(target)")]
     pub promote_target: TargetEncoded,
 
-    /// Enable erasure coding (RAID5/6; data replicas are capped at 3)
+    /// Enable erasure coding (parity count set by data_replicas)
     #[opt(flags = fs | inode | io | reconcile | format | mount_old | runtime, inode = 8, reconcile = 2,
           sb = Sb::erasure_code)]
     pub erasure_code: bool,
