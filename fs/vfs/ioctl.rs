@@ -268,23 +268,10 @@ fn create_subvolume(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: &mut P
     }
 
     // Held until the snapshot's made, as C held it
-    let src = (a.src_ptr != 0).then(|| UserPath::at(file, sb, a.dirfd as i32, a.src_ptr))
-        .transpose()
-        .map_err(|e| if e == Errno::EXDEV {
-            prt!(err, "src_path not on the mount the ioctl was called on");
-            fs.err(Errcode::EXDEV_create_subvol_src)
-        } else {
-            e.into()
-        })?;
+    let src = (a.src_ptr != 0).then(|| UserPath::at(file, sb, a.dirfd as i32, a.src_ptr)).transpose()?;
     let mut snapshot_src = src.as_ref().map_or_else(SubvolInum::default, |src| src.dentry().inode().inum());
 
-    let dst = Creating::start(file, sb, a.dirfd as i32, a.dst_ptr)
-        .map_err(|e| if e == Errno::EXDEV {
-            prt!(err, "dst_path not on the mount the ioctl was called on");
-            fs.err(Errcode::EXDEV_create_subvol_dst)
-        } else {
-            e.into()
-        })?;
+    let dst = Creating::start(file, sb, a.dirfd as i32, a.dst_ptr)?;
     let (dentry, dir) = (dst.dentry(), dst.dir().inode());
     let caller = file.caller();
     caller.may_create(dir.vfs(), dentry).map_err(|e| {
@@ -348,8 +335,7 @@ fn subvolume_destroy(sb: &SuperBlock, file: &File, a: IoctlSubvolume, err: ErrMs
             return fs.throw(Errcode::EINVAL_subvol_destroy_bad_flags);
         }
 
-        let r = Removing::start(file, sb, a.dirfd as i32, a.dst_ptr)
-            .map_err(|e| if e == Errno::EXDEV { fs.err(Errcode::EXDEV_destroy_subvol) } else { e.into() })?;
+        let r = Removing::start(file, sb, a.dirfd as i32, a.dst_ptr)?;
         let (victim, dir) = (r.victim(), r.dir().inode());
 
         file.caller().may(victim.inode().vfs(), c::MAY_WRITE)?;

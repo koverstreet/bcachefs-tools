@@ -773,10 +773,10 @@ xmacro! {
         (EINVAL, EINVAL_llseek_whence, 740),
         (ENOTTY, ENOTTY_setversion, 741),
         (EINVAL, EINVAL_pread_raw_not_regular, 742),
-        (EXDEV, EXDEV_create_subvol_src, 743),
-        (EXDEV, EXDEV_create_subvol_dst, 744),
+        (EXDEV, EXDEV_not_on_ioctl_mount, 743),
+        // 744, EXDEV_create_subvol_dst: retired, 743's now - never reused
         (EOVERFLOW, EOVERFLOW_create_subvol_ids, 745),
-        (EXDEV, EXDEV_destroy_subvol, 746),
+        // 746, EXDEV_destroy_subvol: retired, 743's now - never reused
         (EINVAL, EINVAL_pread_raw_args, 747),
         (EINVAL, EINVAL_pread_raw_not_direct, 748),
         (EFAULT, EFAULT_pread_raw_errors, 749),

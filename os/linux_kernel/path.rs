@@ -25,6 +25,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use crate::c;
+use crate::errcode::{BchError, Errcode};
 use crate::util::errno::{Errno, errptr_to_result, ret_to_result_void};
 use crate::util::ffi::c_char;
 
@@ -42,10 +43,10 @@ fn user_ptr(addr: u64) -> *const c_char {
 
 /// EXDEV unless @path is on @file's mount, and of @sb, whose inodes it then
 /// has.
-fn on_mount<T: SuperOps>(path: &c::path, file: &File, sb: &SuperBlock<T>) -> Result<(), Errno> {
+fn on_mount<T: SuperOps>(path: &c::path, file: &File, sb: &SuperBlock<T>) -> Result<(), BchError> {
     // SAFETY: held by @path
     let dentry = unsafe { Dentry::<Any>::borrow_raw(path.dentry) };
-    if path.mnt == file.mnt() && dentry.on(sb).is_some() { Ok(()) } else { Err(Errno::EXDEV) }
+    if path.mnt == file.mnt() && dentry.on(sb).is_some() { Ok(()) } else { Err(Errcode::EXDEV_not_on_ioctl_mount.into()) }
 }
 
 /// A path the VFS passes an op - getattr's - held for the call: of the
@@ -68,17 +69,17 @@ impl<I> Path<I> {
 pub struct UserPath<I = Any>(c::path, PhantomData<I>);
 
 impl UserPath {
-    pub fn at<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64) -> Result<UserPath<T::Inode>, Errno> {
+    pub fn at<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64) -> Result<UserPath<T::Inode>, BchError> {
         Self::lookup(file, sb, |p| unsafe { c::user_path_at(dirfd, user_ptr(name), c::LOOKUP_FOLLOW, p) })
     }
 
     /// @name, a userspace string naming one entry in @file, a directory:
     /// EINVAL if it's empty, has a '/', or is "." or "..".
-    pub fn child<T: SuperOps>(file: &File, sb: &SuperBlock<T>, name: u64) -> Result<UserPath<T::Inode>, Errno> {
+    pub fn child<T: SuperOps>(file: &File, sb: &SuperBlock<T>, name: u64) -> Result<UserPath<T::Inode>, BchError> {
         let name = UserStr::read(name, PATH_MAX)?;
         let n = name.as_cstr().to_bytes();
         if n.is_empty() || n.contains(&b'/') || n == b"." || n == b".." {
-            return Err(Errno::EINVAL);
+            return Err(Errno::EINVAL.into());
         }
         Self::lookup(file, sb, |p| unsafe {
             c::vfs_path_lookup(file.dentry(), file.mnt().cast(), name.as_cstr().as_ptr().cast(), 0, p)
@@ -86,7 +87,7 @@ impl UserPath {
     }
 
     fn lookup<T: SuperOps>(file: &File, sb: &SuperBlock<T>, lookup: impl FnOnce(*mut c::path) -> i32)
-        -> Result<UserPath<T::Inode>, Errno>
+        -> Result<UserPath<T::Inode>, BchError>
     {
         let mut p = MaybeUninit::uninit();
         ret_to_result_void(lookup(p.as_mut_ptr()))?;
@@ -119,7 +120,7 @@ pub struct Creating<I = Any> {
 
 impl Creating {
     pub fn start<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64)
-        -> Result<Creating<T::Inode>, Errno>
+        -> Result<Creating<T::Inode>, BchError>
     {
         let mut path = MaybeUninit::uninit();
         // SAFETY: the VFS's, filling in @path if it succeeds
@@ -178,7 +179,7 @@ pub struct Removing<I = Any> {
 
 impl Removing {
     pub fn start<T: SuperOps>(file: &File, sb: &SuperBlock<T>, dirfd: i32, name: u64)
-        -> Result<Removing<T::Inode>, Errno>
+        -> Result<Removing<T::Inode>, BchError>
     {
         let mut path = MaybeUninit::<c::path>::uninit();
         let victim = unsafe { start_removing(dirfd, user_ptr(name), path.as_mut_ptr()) };
