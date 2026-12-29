@@ -6,10 +6,10 @@
 //! locked and its mount's write access held.
 //!
 //! Each ends on the mount of the ioctl's file, or is EXDEV: the ioctl's
-//! permission checks and new owners go through that mount. LOOKUP_NO_XDEV
-//! also keeps the walk on one mount where the VFS takes it: UserPath's, and
-//! a removal's from 7.2. The create helpers pass their parent walk only
-//! LOOKUP_REVAL, and the removal ones before 7.2 take no flags.
+//! permission checks and new owners go through that mount. The walk there
+//! may cross other mounts - an absolute path from AT_FDCWD starts on / -
+//! each directory on the way checked by the VFS through its own mount; only
+//! where it ends is the ioctl's.
 //!
 //! The VFS's helpers for the last two changed twice. Before 6.18 they're
 //! user_path_create() and done_path_create(), and the removal lookup,
@@ -71,7 +71,7 @@ impl UserPath {
         -> Result<UserPath<T::Inode>, Errno>
     {
         let mut p = MaybeUninit::uninit();
-        ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags | c::LOOKUP_NO_XDEV, p.as_mut_ptr()) })?;
+        ret_to_result_void(unsafe { c::user_path_at(dirfd, user_ptr(name), flags, p.as_mut_ptr()) })?;
         // SAFETY: user_path_at() filled it in
         let p = UserPath(unsafe { p.assume_init() }, PhantomData);
         on_mount(&p.0, file, sb)?;
@@ -208,7 +208,7 @@ unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) ->
 unsafe fn start_removing(dirfd: i32, name: *const c_char, path: *mut c::path) -> *mut c::dentry {
     unsafe {
         let mut victim = MaybeUninit::<c::path>::uninit();
-        let ret = c::user_path_at(dirfd, name, c::LOOKUP_NO_XDEV, victim.as_mut_ptr());
+        let ret = c::user_path_at(dirfd, name, 0, victim.as_mut_ptr());
         if let Some(e) = Errno::new(ret) {
             return e.err_ptr();
         }
