@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal, Read, Write};
 use bcachefs_kernel::format::DataTypes;
-use bcachefs_kernel::util::vstructs::read_past;
+use bcachefs_kernel::util::vstructs::{read_past, Head};
 use std::os::unix::io::FromRawFd;
 use std::{process, thread};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use bcachefs_kernel::bcachefs_ioctl::{IoctlDataArgs, IoctlData, IoctlDataScrub,
-    IoctlDataEventRet, IoctlDataProgress, DataOp};
+    IoctlDataEventRet, IoctlDataProgress, IoctlScrubCounters, DataOp, ScrubCounter};
 use clap::Parser;
 
 use crate::commands::DeviceNameArgs;
@@ -28,17 +28,25 @@ extern "C" fn sigint_handler(_: core::ffi::c_int) {
 /// Layout: u8 type, u8 ret, u8 pad[6], IoctlDataProgress, padding to 128.
 const DATA_EVENT_SIZE: usize = 128;
 
-fn read_data_event(fd: &mut std::fs::File) -> io::Result<(u8, u8, IoctlDataProgress)> {
-    let mut buf = [0u8; DATA_EVENT_SIZE];
+type Counters = Head<IoctlScrubCounters>;
+
+/// Its type, ret, progress, and counters by ScrubCounter - none from a module
+/// that doesn't send them.
+fn read_data_event(fd: &mut std::fs::File) -> io::Result<(u8, u8, IoctlDataProgress, Vec<u64>)> {
+    let tail = DATA_EVENT_SIZE + size_of::<Counters>();
+    let mut buf = vec![0u8; tail + ScrubCounter::NR as usize * size_of::<u64>()];
     let n = fd.read(&mut buf)?;
-    if n != DATA_EVENT_SIZE {
+    if n < DATA_EVENT_SIZE {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof,
             format!("short read from progress fd: {} bytes", n)));
     }
-    let event_type = buf[0];
-    let event_ret = buf[1];
-    let p = read_past::<IoctlDataProgress>(&buf, 8);
-    Ok((event_type, event_ret, p))
+    let nr = if n >= tail {
+        (read_past::<Counters>(&buf, DATA_EVENT_SIZE).nr as usize).min((n - tail) / size_of::<u64>())
+    } else {
+        0
+    };
+    let counters = (0..nr).map(|i| read_past::<u64>(&buf, tail + i * size_of::<u64>())).collect();
+    Ok((buf[0], buf[1], read_past::<IoctlDataProgress>(&buf, 8), counters))
 }
 
 fn start_scrub(ioctl_fd: std::os::fd::BorrowedFd, dev_idx: u32, data_types: DataTypes) -> Result<std::fs::File> {
@@ -62,9 +70,16 @@ struct ScrubDev {
     uncorrected:    u64,
     total:          u64,
     ret_status:     u8,
+    counters:       Vec<u64>,
 }
 
 impl ScrubDev {
+    fn found(&self) -> impl Iterator<Item = (ScrubCounter, u64)> + '_ {
+        self.counters.iter().enumerate()
+            .filter(|&(_, &n)| n != 0)
+            .map(|(i, &n)| (ScrubCounter(i as u32), n))
+    }
+
     fn format_line(&self, rate: u64) -> String {
         let pct = format!("{}%", (self.done * 100).checked_div(self.total).unwrap_or(0));
 
@@ -133,14 +148,14 @@ fn scrub(cli: Cli) -> Result<()> {
         let fd = start_scrub(ioctl_fd, dev_idx as u32, data_types)?;
         scrub_devs.push(ScrubDev {
             name, progress_fd: Some(fd),
-            done: 0, corrected: 0, uncorrected: 0, total: 0, ret_status: 0,
+            done: 0, corrected: 0, uncorrected: 0, total: 0, ret_status: 0, counters: Vec::new(),
         });
     } else {
         for dev in &devices {
             let fd = start_scrub(ioctl_fd, dev.idx, data_types)?;
             scrub_devs.push(ScrubDev {
                 name: dev.dev.clone(), progress_fd: Some(fd),
-                done: 0, corrected: 0, uncorrected: 0, total: 0, ret_status: 0,
+                done: 0, corrected: 0, uncorrected: 0, total: 0, ret_status: 0, counters: Vec::new(),
             });
         }
     }
@@ -169,7 +184,7 @@ fn scrub(cli: Cli) -> Result<()> {
 
             if let Some(ref mut fd) = dev.progress_fd {
                 match read_data_event(fd) {
-                    Ok((event_type, event_ret, p)) => {
+                    Ok((event_type, event_ret, p, counters)) => {
                         // Skip non-progress events
                         if event_type != 0 {
                             all_done = false;
@@ -188,9 +203,16 @@ fn scrub(cli: Cli) -> Result<()> {
                         dev.corrected = p.sectors_error_corrected;
                         dev.uncorrected = p.sectors_error_uncorrected;
                         dev.total = p.sectors_total;
+                        dev.counters = counters;
 
-                        if dev.corrected > 0 { exit_code |= 2; }
-                        if dev.uncorrected > 0 { exit_code |= 4; }
+                        if dev.counters.is_empty() {
+                            if dev.corrected > 0 { exit_code |= 2; }
+                            if dev.uncorrected > 0 { exit_code |= 4; }
+                        }
+                        // a counter from a newer module, 1
+                        for (c, _) in dev.found() {
+                            exit_code |= c.class().map_or(1, |c| 2 << c as i32);
+                        }
 
                         if event_ret != 0 {
                             dev.ret_status = event_ret;
@@ -257,6 +279,13 @@ fn scrub(cli: Cli) -> Result<()> {
         last = now;
         first = false;
         thread::sleep(Duration::from_secs(1));
+    }
+
+    for dev in &scrub_devs {
+        for (c, sectors) in dev.found() {
+            let class = c.class().map_or("unknown".to_string(), |c| c.to_string());
+            println!("{:<16} {:>12}  {class}: {c} - {}", dev.name, fmt_sectors_human(sectors), c.doc());
+        }
     }
 
     if exit_code != 0 {

@@ -4,7 +4,6 @@
 //! the node rewritten from another if it's bad. The journal's scrub and
 //! check_data read replicas this way too.
 
-use core::sync::atomic::Ordering::Relaxed;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{AnyVal, BkeySC};
 use crate::btree::bkey_buf::BtreeKeyBuf;
@@ -22,6 +21,7 @@ use crate::data::moving::{Moving, MovingIo};
 use crate::data::ptrs::{BkeyVRead, PtrBits};
 use crate::data::update::dev_ptr_bit;
 use crate::data_structures::array_vec::ArrayVec;
+use crate::bcachefs_ioctl::ScrubCounter;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{BtreeNodeFirstEntry, BKEY_PTRS_MAX, Btree, BtreeNodeEntry};
 use crate::fs::{Dev, Fs, WriteRef};
@@ -210,8 +210,7 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
     drop(r);
 
     if key.level == 1 && key.btree.key_types().into_bits() & <Inline as SumRefinement<AnyVal>>::TAGS != 0 {
-        let bad = inline_data_bad(fs, &key);
-        io.stats().sectors_error_uncorrected.fetch_add(bad as i64, Relaxed);
+        io.stats().scrub_found(ScrubCounter::inline_data_lost, inline_data_bad(fs, &key));
     }
 
     if good {
@@ -225,9 +224,8 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
 
     // ENOENT: the node was rewritten since, its bad replica with it
     if !ret.as_ref().is_err_and(|e| e.matches(Errno::ENOENT)) {
-        let stats = io.stats();
-        let n = if ret.is_ok() { &stats.sectors_error_corrected } else { &stats.sectors_error_uncorrected };
-        n.fetch_add(fs.btree_sectors().into(), Relaxed);
+        let c = if ret.is_ok() { ScrubCounter::btree_node_repaired } else { ScrubCounter::btree_node_rewrite_failed };
+        io.stats().scrub_found(c, fs.btree_sectors().into());
     }
 
     if let Some(e) = ret.err().filter(|e| !e.matches(Errno::ENOENT) && !e.matches(Errno::EROFS)) {

@@ -21,6 +21,7 @@ use crate::btree::{bkey::{BkeySC, BkeyV}, iter::{BtreeIter, TransAttempt}};
 use crate::util::errno::Errno;
 use crate::opts::IoOpts;
 use crate::os::kernel::{READ, WRITE};
+use crate::bcachefs_ioctl::ScrubCounter;
 use crate::errcode::{Errcode, BchError};
 use crate::data::moving::{BucketMove, BucketMoves, Moving, MovingIo, MovingRef, MovingShared};
 use crate::data::ptrs::{BkeyVPtrs, Ptrs};
@@ -36,33 +37,24 @@ use pin_init::stack_try_pin_init;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::in_place;
 
-/// What a read's errors count as in the update's stats, once its write's
-/// done. For a scrub, a poisoned extent is data already lost even if it reads
-/// back clean, as moving it gives the bad data a new checksum. Not for the
-/// journal scrub, where uncorrected means a rewind, which can't bring it back.
-#[derive(Clone, Copy, PartialEq)]
-enum ReadErrors {
-    None,
-    Lost,
-    Retried,
-}
-
-fn read_errors(u: &DataUpdate, read: &ReadDone, saw_error: bool) -> ReadErrors {
+/// What a read's errors count as. To a scrub, a poisoned extent is lost even if
+/// it reads back clean: moving it gives the bad data a new checksum. A failed
+/// read's error is the worst it found - an offline device, then a bad checksum,
+/// then an IO error - and one that ran out of replicas to bad checksums poisons
+/// the extent.
+fn read_errors(u: &DataUpdate, read: &ReadDone, saw_error: bool) -> Option<ScrubCounter> {
+    use ScrubCounter as C;
     let fs = u.fs();
-    let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
-    let poisoned = u.index.opts.type_ == DataUpdateType::scrub &&
-        k.arm::<Ptrs>().is_some_and(|k| k.poisoned(fs));
+    let scrub = u.index.opts.type_ == DataUpdateType::scrub;
 
-    let ret = read.ret;
-    if ret.is_err_and(read_err_benign) {
+    match read.ret {
         // nothing was read, and nothing was lost
-        ReadErrors::None
-    } else if ret.is_err() || poisoned {
-        ReadErrors::Lost
-    } else if saw_error {
-        ReadErrors::Retried
-    } else {
-        ReadErrors::None
+        Err(e) if read_err_benign(e) => None,
+        _ if scrub && BkeySC::from(u.index.k.as_ref()).arm::<Ptrs>().is_some_and(|k| k.poisoned(fs)) =>
+            Some(C::extent_previously_lost),
+        _ if scrub && read.poisoned.is_some() => Some(C::extent_lost),
+        Ok(()) => saw_error.then_some(C::extent_repaired),
+        Err(e) => Some(C::of_err(e).unwrap_or(C::extent_lost)),
     }
 }
 
@@ -104,11 +96,9 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
-    if errs != ReadErrors::None {
-        let stats = &u.index.stats;
-        let n = if errs == ReadErrors::Retried && ret.is_ok() { &stats.sectors_error_corrected }
-                else { &stats.sectors_error_uncorrected };
-        n.fetch_add(size.into(), Relaxed);
+    if let Some(c) = errs {
+        let write_failed = c == ScrubCounter::extent_repaired && ret.is_err();
+        u.index.stats.scrub_found(if write_failed { ScrubCounter::extent_repair_write_failed } else { c }, size.into());
     }
     io.stats().take_from(&u.index.stats);
     io.end();

@@ -58,6 +58,7 @@ use crate::data::reconcile::plan::move_err_parks;
 use crate::data::update::DataUpdateOpts;
 use crate::data::ptrs::{extent_nonce, ptr_eq, BkeyVPtrs, Ptrs, PtrsMut};
 use crate::data::reconcile::needs_reconcile::update_reconcile_opts;
+use crate::bcachefs_ioctl::ScrubCounter;
 use crate::errcode::{Errcode, BchError};
 use crate::util::errno::Errno;
 use crate::posix::inode_opts::get_io_opts;
@@ -67,7 +68,6 @@ use crate::{message, fs_inconsistent, here, ratelimit, prt};
 use pin_init::stack_pin_init;
 use core::mem::size_of;
 use core::ops::ControlFlow;
-use core::sync::atomic::Ordering::Relaxed;
 use crate::format::{Bpos, Btree, ErrorKeyReason, Backpointer, CsumType};
 
 /// A block that failed the stripe checksum may still hold @k intact: if its
@@ -628,9 +628,11 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
         r => r.map(|_| ()),
     };
 
-    let stats = ctxt.stats();
-    let n = if ret.is_ok() { &stats.sectors_error_corrected } else { &stats.sectors_error_uncorrected };
-    n.fetch_add(r.bad_sectors as i64, Relaxed);
+    let c = match ret {
+        Ok(())  => ScrubCounter::stripe_block_repaired,
+        Err(e)  => ScrubCounter::of_err(e).unwrap_or(ScrubCounter::stripe_block_repair_failed),
+    };
+    ctxt.stats().scrub_found(c, r.bad_sectors);
 
     let ty = s.v().csum_type.get();
     let mut msg = ratelimit!(fs.log()).msg();

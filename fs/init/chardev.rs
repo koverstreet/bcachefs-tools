@@ -52,8 +52,8 @@ use crate::bcachefs_ioctl::{BCH_IOCTL_DATA, BCH_IOCTL_DEV_USAGE, BCH_IOCTL_DEV_U
     IoctlDevUsageType, IoctlDevUsageV2, IoctlDisk, IoctlDiskGetIdx, IoctlDiskResize,
     IoctlDiskResizeJournal, IoctlDiskResizeJournalV2, IoctlDiskResizeV2, IoctlDiskSetState,
     IoctlDiskSetStateV2, IoctlDiskV2, IoctlErrMsg, IoctlFlags, IoctlFsUsage, IoctlQueryAccounting,
-    IoctlQueryAccountingV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper,
-    QUERY_ACCOUNTING_FREE_NR, QueryBtreeKeysFlags};
+    IoctlQueryAccountingV2, IoctlQueryBtreeKeys, IoctlQueryUuid, IoctlReadSuper, IoctlScrubCounters,
+    QUERY_ACCOUNTING_FREE_NR, QueryBtreeKeysFlags, ScrubClass};
 use crate::btree::for_each::Keys;
 use crate::data_structures::enum_array::ArrayEnum;
 use crate::btree::iter::{btree_iter_params_valid, BtreeIter, BtreeIterFlags};
@@ -84,7 +84,7 @@ use crate::util::place::Placed;
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{RefGuard, TryRefcount};
 use crate::util::thread_with_file::{Inner, ThreadFile, ThreadWithFile};
-use crate::util::vstructs::{plain_bytes, plain_bytes_mut};
+use crate::util::vstructs::{plain_bytes, plain_bytes_mut, Head};
 use crate::util::Printbuf;
 use crate::{btree_trans, message, prt};
 use cstruct_macros::vtable;
@@ -708,8 +708,14 @@ impl FileOps for DataJob {
         p.btree_id                  = pos.btree.0 as u8;
         p.pos                       = pos.pos.into();
         p.sectors_done              = stats.sectors_seen.load(Relaxed) as u64;
-        p.sectors_error_corrected   = stats.sectors_error_corrected.load(Relaxed) as u64;
-        p.sectors_error_uncorrected = stats.sectors_error_uncorrected.load(Relaxed) as u64;
+
+        let counters = stats.scrub.map(|n| n.load(Relaxed) as u64);
+        let corrected: u64 = counters.iter()
+            .filter(|(c, _)| c.class() == Some(ScrubClass::corrected))
+            .map(|(_, &n)| n)
+            .sum();
+        p.sectors_error_corrected   = corrected;
+        p.sectors_error_uncorrected = counters.values().sum::<u64>() - corrected;
 
         // the total, while the filesystem's up to read it from: the file
         // outlives it
@@ -744,6 +750,19 @@ impl FileOps for DataJob {
         let bytes = plain_bytes(&e);
         if buf.copy_to(bytes) != bytes.len() {
             return Err(Errcode::EFAULT_data_job_read.into());
+        }
+
+        // a scrub's counters, as many as fit: see IoctlScrubCounters
+        type Counters = Head<IoctlScrubCounters>;
+        if DataOp(self.arg.op.into()) == DataOp::scrub && buf.len() >= size_of::<Counters>() {
+            let d = counters.values().as_slice();
+            let d = &d[..d.len().min((buf.len() - size_of::<Counters>()) / size_of::<u64>())];
+            let mut head = Counters::default();
+            head.nr = d.len() as u32;
+            let (head, d) = (plain_bytes(&head), plain_bytes(d));
+            if buf.copy_to(head) != head.len() || buf.copy_to(d) != d.len() {
+                return Err(Errcode::EFAULT_data_job_read.into());
+            }
         }
         Ok(())
     }

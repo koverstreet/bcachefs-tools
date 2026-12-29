@@ -469,6 +469,95 @@ nest! {
     }
 }
 
+/*
+ * What scrub found, in sectors: a counter per place it's counted and what came
+ * of it, each in a class by how much it matters - and bcachefs scrub exits with
+ * bit 2 << class for each class it found. A scrub's progress read appends them
+ * after the IoctlDataEvent, if the buffer has room: IoctlScrubCounters, entry i
+ * ScrubCounter(i). Never removed or renumbered: one nothing counts stays, at 0.
+ */
+
+#[stable_enum(closed)]
+#[nr]
+#[repr(u8)]
+pub enum ScrubClass {
+    /// Repaired from a good copy
+    corrected     = 0,
+    /// No good copy: gone
+    lost          = 1,
+    /// Metadata with no good copy, kept as read: it may be wrong
+    unverified    = 2,
+    /// Couldn't be repaired now - a device offline, a failed read, no devices
+    /// to write to: scrub again later
+    unavailable   = 3,
+    /// There's a good copy, but repairing failed
+    repair_failed = 4,
+}
+
+#[stable_enum(open)]
+#[nr]
+#[arm_columns(class: value(ScrubClass))]
+#[repr(u32)]
+pub enum ScrubCounter {
+    /// A bad replica, rewritten from a good one
+    #[class(ScrubClass::corrected)]
+    extent_repaired = 0,
+    /// A bad replica; rewriting it from a good one failed
+    #[class(ScrubClass::repair_failed)]
+    extent_repair_write_failed = 1,
+    /// A bad replica; the good one may be on an offline device
+    #[class(ScrubClass::unavailable)]
+    extent_needs_offline_dev = 2,
+    /// A bad replica; the others gave read errors
+    #[class(ScrubClass::unavailable)]
+    extent_read_errors = 3,
+    /// Every replica failed its checksum
+    #[class(ScrubClass::lost)]
+    extent_lost = 4,
+    /// Lost before this scrub, and marked so
+    #[class(ScrubClass::lost)]
+    extent_previously_lost = 5,
+    /// A bad block, rebuilt from the rest of its stripe
+    #[class(ScrubClass::corrected)]
+    stripe_block_repaired = 6,
+    /// A bad block; rebuilding it needs a block on an offline device
+    #[class(ScrubClass::unavailable)]
+    stripe_block_needs_offline_dev = 7,
+    /// A bad block; rebuilding it needs a block that failed to read
+    #[class(ScrubClass::unavailable)]
+    stripe_block_needs_unreadable_block = 8,
+    /// A bad block; too few devices to rebuild its stripe
+    #[class(ScrubClass::unavailable)]
+    stripe_block_too_few_devs = 9,
+    /// Too many of the stripe's blocks bad to rebuild it: their data taken out of it
+    #[class(ScrubClass::lost)]
+    stripe_block_unreconstructable = 10,
+    /// A bad block; rebuilding its stripe failed
+    #[class(ScrubClass::repair_failed)]
+    stripe_block_repair_failed = 11,
+    /// A bad replica, the node rewritten from a good copy
+    #[class(ScrubClass::corrected)]
+    btree_node_repaired = 12,
+    /// A bad replica and no good copy: the node rewritten as it was read
+    #[class(ScrubClass::unverified)]
+    btree_node_unverified = 13,
+    /// A bad replica; rewriting the node failed
+    #[class(ScrubClass::repair_failed)]
+    btree_node_rewrite_failed = 14,
+    /// Inline data that fails its own checksum
+    #[class(ScrubClass::lost)]
+    inline_data_lost = 15,
+}
+
+#[counted(nr)]
+#[repr(C)]
+#[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
+pub struct IoctlScrubCounters {
+    pub nr: u32,
+    pub pad: u32,
+    pub d: [u64; 0],
+}
+
 #[counted(r.nr_devs, tail = devs: [u8])]
 #[repr(C, packed)]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]

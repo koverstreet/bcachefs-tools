@@ -24,7 +24,8 @@ use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeTrans};
 use crate::btree::trans::TransGuard;
 use crate::alloc::write_point::WritePointSpecifier;
-use crate::bcachefs_ioctl::IoctlDataEventRet;
+use crate::bcachefs_ioctl::{IoctlDataEventRet, ScrubCounter};
+use crate::data_structures::enum_array::EnumArray;
 use crate::btree::bbpos::Bbpos;
 use crate::data::in_flight::{InFlight, Limit};
 use crate::data::ptrs::BtreePtrs;
@@ -72,8 +73,7 @@ nest! {
         pub sectors_seen: AtomicI64,
         pub sectors_moved: AtomicI64,
         pub sectors_raced: AtomicI64,
-        pub sectors_error_corrected: AtomicI64,
-        pub sectors_error_uncorrected: AtomicI64,
+        pub scrub: EnumArray<ScrubCounter, AtomicI64>,
     }
 }
 
@@ -81,6 +81,21 @@ nest! {
 pub struct MoveBucketKey {
     pub bucket: Bpos,
     pub generation: u32,
+}
+
+/// Scrub outcomes that end in an error: the error, and what it counts as
+const SCRUB_ERRCODES: [(Errcode, ScrubCounter); 5] = [
+    (Errcode::no_device_to_read_from,          ScrubCounter::extent_needs_offline_dev),
+    (Errcode::data_read_io_err,                ScrubCounter::extent_read_errors),
+    (Errcode::stripe_repair_block_offline,     ScrubCounter::stripe_block_needs_offline_dev),
+    (Errcode::stripe_repair_block_read_err,    ScrubCounter::stripe_block_needs_unreadable_block),
+    (Errcode::stripe_repair_too_few_devs,      ScrubCounter::stripe_block_too_few_devs),
+];
+
+impl ScrubCounter {
+    pub fn of_err(e: BchError) -> Option<Self> {
+        SCRUB_ERRCODES.iter().find(|&&(code, _)| e.matches(code)).map(|&(_, c)| c)
+    }
 }
 
 impl MoveStats {
@@ -98,16 +113,21 @@ impl MoveStats {
         }
     }
 
-    fn counts(&self) -> [&AtomicI64; 7] {
-        [&self.keys_moved, &self.keys_raced, &self.sectors_seen, &self.sectors_moved,
-         &self.sectors_raced, &self.sectors_error_corrected, &self.sectors_error_uncorrected]
+    fn counts(&self) -> impl Iterator<Item = &AtomicI64> {
+        [&self.keys_moved, &self.keys_raced, &self.sectors_seen, &self.sectors_moved, &self.sectors_raced]
+            .into_iter()
+            .chain(self.scrub.values())
     }
 
     /// @s's counts added in, and zeroed in @s.
     pub fn take_from(&self, s: &MoveStats) {
-        for (n, v) in self.counts().into_iter().zip(s.counts()) {
+        for (n, v) in self.counts().zip(s.counts()) {
             n.fetch_add(v.swap(0, Relaxed), Relaxed);
         }
+    }
+
+    pub fn scrub_found(&self, c: ScrubCounter, sectors: u64) {
+        self.scrub[c].fetch_add(sectors as i64, Relaxed);
     }
 
     pub fn sectors_seen(&self) -> u64 {
