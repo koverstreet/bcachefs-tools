@@ -14,11 +14,12 @@
 use crate::alloc::lru::{LruId, LruPos};
 use crate::bkey_fsck_err_on;
 use crate::btree::bkey::{bkey_eq, pos, AnyKeyWords, BkeyI, BkeySC, BkeyV, In, POS_MIN, BkeyOps};
-use crate::data_structures::dst_room::{collect, Cursor, DstInit};
+use crate::data_structures::dst_room::{Cursor, DstInit};
 use crate::util::vstructs::{Unvalidated, plain_bytes, plain_bytes_mut, Validated};
 use crate::data::ec::format::{Stripe, StripeRedundancy, StripeWhole};
 use crate::data::ec::trigger::GcStripeData;
 use crate::data::extents_format::{ExtentPtr, ExtentStripePtr};
+use crate::types::{Align8U64, Le16};
 use crate::sb::members_format::MEMBER_INVALID;
 use crate::data::ptrs::{bkey_ptrs_validate, extent_ptr_to_text};
 use crate::errcode::{Errcode, BchError};
@@ -30,6 +31,7 @@ use crate::util::alloc::Vec;
 use crate::util::rcu::read_lock;
 use crate::util::{Printbuf, ToText};
 use crate::data_structures::dst_room::DstRoomIn;
+use core::iter::repeat_n;
 use core::mem::size_of;
 use core::ops::{Range, RangeInclusive};
 
@@ -100,9 +102,10 @@ impl Stripe {
     /// A new stripe of @head's shape: none of its blocks allocated yet - their
     /// pointers, checksums and sector counts zeroes.
     pub(crate) fn new(head: &Stripe) -> impl DstInit<In<Self, Validated>> + '_ {
-        head.checksums_len().expect("a new stripe's checksum type");
-        let tail = head.val_u64s() as usize * size_of::<u64>() - size_of::<StripeWhole>();
-        collect(head.repr, core::iter::repeat_n(0, tail))
+        let nr_blocks = usize::from(head.nr_blocks);
+        let checksums = head.checksums_len().expect("a new stripe's checksum type");
+        Self::with_sections(head.repr, repeat_n(ExtentPtr::from_bits(Align8U64(0)), nr_blocks),
+                            repeat_n(0, checksums), repeat_n(Le16::from(0), nr_blocks))
     }
 }
 

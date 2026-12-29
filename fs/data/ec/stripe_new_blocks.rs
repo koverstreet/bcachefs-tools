@@ -10,6 +10,7 @@
 //! may shrink to the blocks it got.
 
 use crate::btree::bkey::{bkey_gt, pos};
+use crate::data_structures::dst_room::DstInit;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, LoopFlow, TransAttempt};
 use crate::util::errno::Errno;
 use crate::data::ec::format::Stripe;
@@ -370,13 +371,17 @@ pub(crate) fn new_stripe_key(fs: &Fs, key: &mut StripeKey, algorithm: u8, nr_dat
                                      fs.opts().ec_max_data_blocks.get().into());
     v.bits.set_can_widen(can_widen);
 
-    while v.val_u64s() as usize > BKEY_VAL_U64s_MAX {
-        assert!(1u32 << v.csum_granularity_bits < u32::from(sectors) && v.csum_granularity_bits != u8::MAX,
-                "a new stripe of {sectors} sectors too big for a key, at checksum granularity {}",
-                v.csum_granularity_bits);
+    coarsen_checksums_to_fit(&mut v);
+    key.init(&v);
+}
+
+fn coarsen_checksums_to_fit(v: &mut Stripe) {
+    while DstInit::size(&Stripe::new(v)) > BKEY_VAL_U64s_MAX * size_of::<u64>() {
+        assert!(1u32 << v.csum_granularity_bits < u32::from(v.sectors.get()) && v.csum_granularity_bits != u8::MAX,
+                "a new stripe of {} sectors too big for a key, at checksum granularity {}",
+                v.sectors.get(), v.csum_granularity_bits);
         v.csum_granularity_bits += 1;
     }
-    key.init(&v);
 }
 
 /// The first free slot from the hint, wrapping once.
@@ -463,4 +468,51 @@ pub(crate) fn stripe_alloc_or_reuse(t: &TransAttempt<'_>, req: &mut AllocRequest
     s.buckets_add(t.fs())?;
     s.allocated = true;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::alloc::kbox_pin_init;
+
+    struct Key {
+        k: StripeKey,
+    }
+
+    #[test]
+    fn new_stripe_every_shape() {
+        let key = kbox_pin_init::<_, BchError>(::pin_init::init!(Key { k <- StripeKey::empty() }? BchError))
+            .expect("a key's room");
+        let mut key = core::pin::Pin::into_inner(key);
+
+        for csum_type in [CsumType::crc32c, CsumType::crc64, CsumType::xxhash,
+                          CsumType::chacha20_poly1305_80, CsumType::chacha20_poly1305_128] {
+            for nr_blocks in 2..=BKEY_PTRS_MAX as u8 {
+                for sectors in (3..16).map(|bits| 1u16 << bits) {
+                    let mut v = Stripe::default();
+                    v.sectors = sectors.into();
+                    v.nr_blocks = nr_blocks;
+                    v.nr_redundant = 1;
+                    v.csum_granularity_bits = 7;
+                    v.csum_type.set(csum_type);
+                    coarsen_checksums_to_fit(&mut v);
+                    key.k.init(&v);
+
+                    let shape = std::format!("{nr_blocks} blocks, {sectors} sectors, {csum_type:?}");
+                    let k = key.k.stripe();
+                    assert_eq!(k.k.val_u64s(), v.val_u64s() as usize, "{shape}");
+
+                    let s = k.v();
+                    assert!(s.block_ptrs().iter().all(|p| *p == ExtentPtr::from_bits(Align8U64(0))), "{shape}");
+                    assert_eq!(s.block_ptrs().len(), usize::from(nr_blocks), "{shape}");
+                    let checksums = s.checksums().expect("a known checksum type");
+                    assert_eq!(Some(checksums.len()), v.checksums_len(), "{shape}");
+                    assert!(checksums.iter().all(|&b| b == 0), "{shape}");
+                    let counts = s.blockcounts().expect("a known checksum type");
+                    assert_eq!(counts.len(), usize::from(nr_blocks), "{shape}");
+                    assert!(counts.iter().all(|c| c.get() == 0), "{shape}");
+                }
+            }
+        }
+    }
 }
