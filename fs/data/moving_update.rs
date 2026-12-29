@@ -36,12 +36,18 @@ use pin_init::stack_try_pin_init;
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::in_place;
 
-/// Counts the read's errors in the update's stats. For a scrub, a poisoned
-/// extent is data already lost even if it reads back clean, as moving it gives
-/// the bad data a new checksum. Not for the journal scrub, where uncorrected
-/// means a rewind, which can't bring it back.
-fn read_error_stats(u: &DataUpdate, read: &ReadDone, saw_error: bool, size: u32) {
-    let stats = &u.index.stats;
+/// What a read's errors count as in the update's stats, once its write's
+/// done. For a scrub, a poisoned extent is data already lost even if it reads
+/// back clean, as moving it gives the bad data a new checksum. Not for the
+/// journal scrub, where uncorrected means a rewind, which can't bring it back.
+#[derive(Clone, Copy, PartialEq)]
+enum ReadErrors {
+    None,
+    Lost,
+    Retried,
+}
+
+fn read_errors(u: &DataUpdate, read: &ReadDone, saw_error: bool) -> ReadErrors {
     let fs = u.fs();
     let k = read.poisoned.as_deref().map_or(BkeySC::from(u.index.k.as_ref()), BkeySC::from);
     let poisoned = u.index.opts.type_ == DataUpdateType::scrub &&
@@ -50,10 +56,13 @@ fn read_error_stats(u: &DataUpdate, read: &ReadDone, saw_error: bool, size: u32)
     let ret = read.ret;
     if ret.is_err_and(read_err_benign) {
         // nothing was read, and nothing was lost
+        ReadErrors::None
     } else if ret.is_err() || poisoned {
-        stats.sectors_error_uncorrected.fetch_add(size.into(), Relaxed);
+        ReadErrors::Lost
     } else if saw_error {
-        stats.sectors_error_corrected.fetch_add(size.into(), Relaxed);
+        ReadErrors::Retried
+    } else {
+        ReadErrors::None
     }
 }
 
@@ -86,7 +95,7 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     requeue(runq).await;
 
     let size = u.index.k.as_ref().k().size;
-    read_error_stats(&u, &read, saw_error, size);
+    let errs = read_errors(&u, &read, saw_error);
     io.start(WRITE, size);
     drop(turn);
     // A device the extent's on is offline: reconcile retrying the move can't
@@ -95,6 +104,12 @@ async fn run<'h>(mut u: Body<'h>, mut io: MovingIo, turn: Turn<'h>, done: Turn<'
     let unreadable = u.index.opts.type_ == DataUpdateType::reconcile &&
         read.ret.is_err_and(|e| e.matches(Errcode::no_device_to_read_from));
     let ret = u.write(read, found.as_ref(), runq).await;
+    if errs != ReadErrors::None {
+        let stats = &u.index.stats;
+        let n = if errs == ReadErrors::Retried && ret.is_ok() { &stats.sectors_error_corrected }
+                else { &stats.sectors_error_uncorrected };
+        n.fetch_add(size.into(), Relaxed);
+    }
     io.stats().take_from(&u.index.stats);
     io.end();
 
