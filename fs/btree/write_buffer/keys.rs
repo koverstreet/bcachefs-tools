@@ -190,6 +190,10 @@ impl<'a> Shard<'a> {
         self.refs.len()
     }
 
+    pub(super) fn refs(&self) -> &'a [WbKeyRef] {
+        self.refs
+    }
+
     pub(super) fn idx(&self, i: usize) -> usize {
         self.refs[i].idx()
     }

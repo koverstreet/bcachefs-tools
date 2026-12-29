@@ -1,19 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0
 
+//! A btree's write buffer flushed: its keys sorted by position, deduplicated,
+//! and inserted a leaf at a time - the fast path, the leaf write locked across
+//! its keys - or, those that can't be, a commit each in journal order.
+//!
+//! A flush's keys are sparse across the btree, and reading the leaf a key goes
+//! to waits. So when a key's traverse reaches a leaf other than the last key's,
+//! the leaf of the first key past its end is read ahead, from their parent,
+//! while this one is filled. Not a next key past the parent, nor in journal
+//! replay, when a parent's keys aren't all there is of its children.
+
 use core::sync::atomic::fence;
 use crate::alloc::{accounting, accounting_mem};
 use crate::btree::async_ops::AsyncBtreeOp;
 use crate::btree::bkey::{BKEY_U64S, BkeySC, POS_MIN};
+use crate::btree::bkey_buf::BkeyBuf;
+use crate::btree::node::iter::KeyIter;
+use crate::btree::traverse::level_init_iter;
 use sum_refinements::Form;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, BtreeTrans, CommitFlags, CommitOpts,
     TransAttempt, UpdateTriggerFlags, Watermark};
 use crate::btree::node::BtreeWriteType;
-use crate::btree::path::{PathIdx, Paths};
+use crate::btree::locking::BtreeBkeyCachedCommon;
+use crate::btree::path::{NodePtr, PathIdx, Paths};
 use crate::btree::write::{node_write_trans, BtreeWriteFlags};
 use crate::btree::write_buffer::keys::Shard;
 use crate::btree::write_buffer::{insert_checks, resize_gfp, wb_btree_to_btree,
     BtreeWriteBufferedKey, Buf, Flushing, FlushingGuard, FsBtreeWriteBuffer, IncGuard,
     WB_RESIZE_GFP, WbFlushCaller, WbKeyRef};
+use crate::data_structures::dst_room::Cursor;
 use crate::data_structures::sort::heapsort_by_lt;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
@@ -113,6 +128,52 @@ fn flush_one_slowpath<'a>(t: &'a TransAttempt<'a>, iter: &BtreeIter<'a>, wb: &mu
                     CommitFlags::JOURNAL_RECLAIM))
 }
 
+fn traverse_prefetching_next<'a>(t: &'a TransAttempt<'a>, iter: &mut BtreeIter<'a>, refs: &[WbKeyRef],
+                                 prev_leaf: &mut NodePtr<BtreeBkeyCachedCommon>) -> Result<(), BchError>
+{
+    iter.traverse(t)?;
+
+    let leaf = t.trans().paths()[iter.path].node(Level::LEAF);
+    if leaf == *prev_leaf {
+        return Ok(());
+    }
+    *prev_leaf = leaf;
+    prefetch_next_leaf(t, iter, refs)
+}
+
+#[inline(never)]
+fn prefetch_next_leaf<'a>(t: &'a TransAttempt<'a>, iter: &BtreeIter<'a>, refs: &[WbKeyRef]) -> Result<(), BchError> {
+    let trans = t.trans();
+    if trans.journal_replay_not_finished() {
+        return Ok(());
+    }
+    let fs = trans.fs();
+    let mut paths = trans.paths();
+    let parent_level = Level::LEAF.parent().expect("a leaf has a parent level");
+    let mut child = BkeyBuf::new();
+    let btree = {
+        let path = &paths[iter.path];
+        let Some(leaf) = path.locked_btree_node(Level::LEAF) else { return Ok(()) };
+        let leaf_end = leaf.key().k.p;
+
+        let Some(next) = refs.get(refs.partition_point(|r| r.pos <= leaf_end)) else { return Ok(()) };
+        let Some(parent) = path.locked_btree_node(parent_level) else { return Ok(()) };
+        if next.pos > parent.key().k.p {
+            return Ok(());
+        }
+
+        let keys = parent.keys(parent.contents());
+        let mut node_iter = KeyIter::default();
+        level_init_iter(&mut node_iter, fs, &keys, &next.pos.into(), parent_level);
+        let Some(k) = node_iter.peek(&keys) else { return Ok(()) };
+        let Ok(()) = child.set(keys.disassemble(k, &mut Bkey::new()));
+        path.btree_id()
+    };
+
+    trans.btree_node_prefetch(&mut paths, None, child.as_ref(), btree, Level::LEAF)?;
+    trans.relock_from(&mut paths)
+}
+
 #[inline(always)]
 fn flush_one<'a>(
     t:                      &'a TransAttempt<'a>,
@@ -129,8 +190,6 @@ fn flush_one<'a>(
     ebug_assert!(wb.journal_seq != 0);
     ebug_assert!(wbb.pin(Buf::Flushing).seq() != 0);
     ebug_assert!(wbb.pin(Buf::Flushing).seq() <= wb.journal_seq);
-
-    iter.traverse(t)?;
 
     if !*accounting_accumulated && wb.k.is::<accounting::Accounting>() {
         let mut u = Bkey::new();
@@ -246,6 +305,8 @@ fn flush_sorted_range(
     let (_scope, t) = trans.begin_flush(FlushKey(()));
 
     let mut iter = BtreeIter::new(t, btree, POS_MIN, BtreeIterFlags::INTENT | BtreeIterFlags::ALL_SNAPSHOTS);
+    let refs = shard.refs();
+    let mut prev_leaf = NodePtr::null();
 
     for i in 0..shard.len() {
         for n in i + 1..(i + 4).min(shard.len()) {
@@ -290,8 +351,9 @@ fn flush_sorted_range(
                 break fs.throw(Errcode::journal_reclaim_would_deadlock);
             }
 
-            let r = flush_one(t, wb, &mut iter, k, &mut write_locked,
-                              &mut accounting_accumulated, cnt);
+            let r = traverse_prefetching_next(t, &mut iter, refs, &mut prev_leaf)
+                .and_then(|()| flush_one(t, wb, &mut iter, k, &mut write_locked,
+                                         &mut accounting_accumulated, cnt));
             if !write_locked {
                 t.next();
             }
