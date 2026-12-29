@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 //! EnumArray: a value per variant of an enum - counts by outcome, stats by
 //! type - indexed by the enum, and printed by its names.
+//!
+//! It's laid out by value, as an array of the enum's values is on disk or over
+//! an ioctl: a variant's slot is its value, and an ArrayEnum's values are 0..n.
 
 use core::fmt::Display;
 use core::ops::{Index, IndexMut};
