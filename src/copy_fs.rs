@@ -442,6 +442,11 @@ fn link_file_data(
     for extent in fm {
         let extent = extent.map_err(|_| BchError::from(Errcode::EIO_copy_fs_fiemap_link))?;
 
+        // past the end of the file - fallocate(KEEP_SIZE) - there's nothing of it
+        if extent.fe_logical >= src_size {
+            continue;
+        }
+
         s.total_input += extent.fe_length;
 
         let src_max = src_size.next_multiple_of(block_size);
