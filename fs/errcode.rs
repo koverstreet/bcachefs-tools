@@ -789,7 +789,7 @@ xmacro! {
         (erofs_no_writes, erofs_no_writes_sysfs, 757),
         (EINVAL, EINVAL_sysfs_perf_test_args, 758),
         (EINVAL, EINVAL_test_srcu_failed, 759),
-        (EINVAL, EINVAL_test_workqueue_failed, 868),
+        (EINVAL, EINVAL_test_workqueue_failed, 869),
         (ENOTTY, ENOTTY_fs_ioctl, 760),
         (ENOTTY, ENOTTY_global_ioctl, 761),
         (ERANGE, ERANGE_fs_usage_buf, 762),
