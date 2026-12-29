@@ -9,8 +9,9 @@
 //! moves are done. One that can't be reconstructed is rebuilt around the
 //! blocks that read clean, after taking every other block's extents out of it.
 //! Scrub repairs a block that failed the stripe's checksums the same way, but
-//! leaves what may pass (Transient::Leave): a stripe it can't reconstruct for
-//! a block that failed to read.
+//! leaves what may pass (Transient::Leave): a block that failed to read is
+//! carried, not moved, a stripe it then can't reconstruct is left as it is,
+//! and one too few devices short isn't narrowed.
 //! A stripe marked to decide its redundancy (ec/redundancy.rs) is raised by a
 //! rebuild with more parity, or lowered in place.
 //!
@@ -244,19 +245,17 @@ impl StripeBlocks {
 }
 
 /// Good data blocks are carried in place, so a device holding one counts
-/// whatever its free space - or, offline, though it isn't RW; any other only if
-/// it can take a new block now, or has space coming. Counting full ones made a
-/// repair on a full filesystem skip narrowing and fail in the allocator every
-/// pass, forever.
+/// whatever its free space or state - offline or ro: nothing's written to it;
+/// any other only if it can take a new block now, or has space coming.
+/// Counting full ones made a repair on a full filesystem skip narrowing and
+/// fail in the allocator every pass, forever.
 fn stripe_repair_usable_devs(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, b: StripeBlocks,
                              devs: &mut DevsMask) {
     let mut carried = DevsMask::default();
     for i in (b.live & !b.bad).iter_ones() {
         carried.set(s.v().block_ptrs()[i].dev().into(), true);
     }
-    for i in (b.live & b.offline).iter_ones() {
-        devs.set(s.v().block_ptrs()[i].dev().into(), true);
-    }
+    *devs |= carried;
 
     let mark = fs.mark_lock().read();
     let rcu = read_lock();
@@ -439,12 +438,18 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 
     let (mut buf, read_all) = repair_read(r.trans, s, b.live)?;
 
-    if read_all && validate_msg(fs, s, &mut buf, true, b.live, here!()).is_err() {
+    let invalid = read_all && validate_msg(fs, s, &mut buf, true, b.live, here!()).is_err();
+    let may_pass = b.offline | match transient {
+        Transient::Leave       => buf.read_failed_mask(PRE),
+        Transient::Restructure => StripeBlockMask::ZERO,
+    };
+
+    if invalid {
         // it reconstructs once the device is back
         if (buf.failed_mask(PRE) & b.offline).any() {
             return fs.throw(Errcode::stripe_repair_block_offline);
         }
-        if transient == Transient::Leave && buf.read_failed_mask(PRE).any() {
+        if (buf.failed_mask(PRE) & may_pass).any() {
             return fs.throw(Errcode::stripe_repair_block_read_err);
         }
         return stripe_repair_unrebuildable(r, h, s, buf, b, redundancy);
@@ -452,11 +457,14 @@ fn stripe_repair_opened<'f>(r: &RepairRound<'_, '_>, s: BkeySC<'_, Stripe<Valida
 
     // a block that failed the read is rewritten, not carried
     if read_all {
-        b.bad |= buf.failed_mask(PRE) & !b.offline;
+        b.bad |= buf.failed_mask(PRE) & !may_pass;
     }
 
     let (need_evacuate, devs) = stripe_repair_need_evacuate(fs, s, b, redundancy);
     if need_evacuate != 0 {
+        if transient == Transient::Leave {
+            return fs.throw(Errcode::stripe_repair_too_few_devs);
+        }
         return stripe_repair_narrow(r, s, b, h, need_evacuate);
     }
 

@@ -862,6 +862,7 @@ xmacro! {
         (ERANGE, ERANGE_bkey_too_big, 864),
         (device_offline, stripe_repair_block_offline, 865),
         (EIO, stripe_repair_block_read_err, 866),
+        (stripe_insufficient_devices, stripe_repair_too_few_devs, 867),
     }
 }
 
