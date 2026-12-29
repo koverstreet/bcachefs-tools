@@ -539,14 +539,20 @@ static int bch2_bkey_needs_reconcile(struct btree_trans *trans, struct bkey_s_c 
 	if (k.k->type == KEY_TYPE_stripe) {
 		*ret = r;
 
+		bool needs_reconcile = r.need_rb & BIT(BCH_RECONCILE_data_replicas);
+
 		/*
 		 * A repair pass can lose the stripe's work item (e.g. a stale
 		 * needs_reconcile read racing the scan's flag update), and unless
 		 * the scan re-queues it the stripe stays flagged-but-never-repaired
 		 * forever.
 		 * TODO: a cleaner fix would be avoiding the race in the first place
+		 *
+		 * Also return true when clearing needs_reconcile, so
+		 * bch2_bkey_set_needs_reconcile() clears the flag and the trigger
+		 * drops the work item.
 		 */
-		return r.need_rb & BIT(BCH_RECONCILE_data_replicas);
+		return needs_reconcile || bkey_s_c_to_stripe(k).v->needs_reconcile;
 	}
 
 	if (unwritten || incompressible)

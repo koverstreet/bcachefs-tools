@@ -1623,6 +1623,12 @@ static int bch2_dev_resize_validate_target(struct bch_fs *c, struct bch_dev *ca,
 	return 0;
 }
 
+static void bch2_dev_shrink_tail_release(struct bch_fs *c, struct bch_dev *ca)
+{
+	atomic64_set(&ca->shrinking_tail_free, 0);
+	bch2_alloc_wake_all(c);
+}
+
 static int bch2_dev_resize_set_target(struct bch_fs *c, struct bch_dev *ca, u64 target_nbuckets)
 {
 	lockdep_assert_held(&c->state_lock);
@@ -1634,6 +1640,10 @@ static int bch2_dev_resize_set_target(struct bch_fs *c, struct bch_dev *ca, u64 
 		m->target_nbuckets = cpu_to_le64(target_nbuckets);
 		try(bch2_write_super(c));
 	}
+
+	/* The device is no longer shrinking, so release the shrink tail */
+	if (!target_nbuckets || target_nbuckets >= ca->mi.nbuckets)
+		bch2_dev_shrink_tail_release(c, ca);
 
 	return 0;
 }
@@ -1944,6 +1954,9 @@ static int bch2_dev_shrink_queue_reconcile(struct bch_fs *c, struct bch_dev *ca,
 	return 0;
 }
 
+static int bch2_dev_shrink_clear_target(struct bch_fs *, struct bch_dev *,
+					u64, u64, struct printbuf *);
+
 static int bch2_dev_shrink_wait_reconcile(struct bch_dev *ca, u64 new_nbuckets,
 					  u64 seq, u32 kick,
 					  const struct shrink_tail_head *head_before,
@@ -1955,6 +1968,14 @@ static int bch2_dev_shrink_wait_reconcile(struct bch_dev *ca, u64 new_nbuckets,
 	while (true) {
 		bool completed;
 		try(bch2_dev_resize_restart_check(ca, seq));
+
+		int reconcile_err = bch2_reconcile_error(c, kick);
+		if (reconcile_err) {
+			prt_printf(err, "Shrink failed: reconcile error: %s\n",
+				   bch2_err_str(reconcile_err));
+			try(bch2_dev_shrink_clear_target(c, ca, new_nbuckets, seq, err));
+			return -ENOSPC;
+		}
 
 		/*
 		 * We only need reconcile to keep running until the shrink tail is
@@ -1979,6 +2000,7 @@ static int bch2_dev_shrink_wait_reconcile(struct bch_dev *ca, u64 new_nbuckets,
 
 		int ret = wait_event_killable_timeout(c->reconcile.wait,
 			bch2_reconcile_completed_kick(c) >= kick ||
+			bch2_reconcile_error(c, kick) ||
 			bch2_dev_resize_seq(ca) != seq ||
 			kthread_should_stop(),
 			HZ);
@@ -2005,7 +2027,7 @@ static int bch2_dev_shrink_clear_target(struct bch_fs *c, struct bch_dev *ca,
 		try(bch2_dev_resize_set_target(c, ca, 0));
 	}
 
-	atomic64_set(&ca->shrinking_tail_free, 0);
+	bch2_dev_shrink_tail_release(c, ca);
 
 	/* allocations are now no longer blocked after the cutoff, so there may now be more usable space  */
 	int ret = bch2_reconcile_pending_wakeup(c);
@@ -2132,8 +2154,8 @@ static int bch2_dev_shrink_finalize(struct bch_fs *c, struct bch_dev *ca,
 			return ret;
 		}
 
+		bch2_dev_shrink_tail_release(c, ca);
 		bch2_recalc_capacity(c);
-		atomic64_set(&ca->shrinking_tail_free, 0);
 	}
 
 	return 0;

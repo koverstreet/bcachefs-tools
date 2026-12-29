@@ -1863,8 +1863,15 @@ static int do_reconcile(struct moving_context *ctxt)
 	}
 out:
 	if (!ret && !bkey_deleted(&pending_cookie.k))
-		try(bch2_clear_reconcile_needs_scan(trans,
-				pending_cookie.k.p, pending_cookie.v.cookie));
+		ret = bch2_clear_reconcile_needs_scan(trans,
+				pending_cookie.k.p, pending_cookie.v.cookie);
+
+	if (ret) {
+		WRITE_ONCE(r->error, ret);
+		smp_wmb();
+		WRITE_ONCE(r->error_kick, kick);
+		wake_up_all(&r->wait);
+	}
 
 	/*
 	 * A completed kick means reconcile drained every phase for the current
@@ -1918,8 +1925,18 @@ static int bch2_reconcile_thread(void *arg)
 			      writepoint_ptr(&c->allocator.reconcile_write_point),
 			      true);
 
-	while (!kthread_should_stop() && !do_reconcile(&ctxt))
-		;
+	while (!kthread_should_stop()) {
+		u32 kick = atomic_read(&r->kick);
+
+		if (!do_reconcile(&ctxt))
+			continue;
+
+		/*
+		 * Don't kill the reconcile thread on error: do_reconcile() recorded
+		 * the error for shrink to fail on, and we'll retry when kicked.
+		 */
+		kthread_wait_freezable(atomic_read(&r->kick) != kick);
+	}
 
 	return 0;
 }
@@ -2043,6 +2060,16 @@ void bch2_reconcile_stop(struct bch_fs *c)
 	}
 }
 
+int bch2_reconcile_error(struct bch_fs *c, u32 kick)
+{
+	struct bch_fs_reconcile *r = &c->reconcile;
+
+	if (READ_ONCE(r->error_kick) < kick)
+		return 0;
+	smp_rmb();
+	return READ_ONCE(r->error);
+}
+
 int bch2_reconcile_start(struct bch_fs *c)
 {
 	if (c->reconcile.thread)
@@ -2104,6 +2131,8 @@ int bch2_fs_reconcile_init(struct bch_fs *c)
 	atomic_set(&r->kick, 0);
 	init_waitqueue_head(&r->wait);
 	atomic_set(&r->completed_kick, 0);
+	WRITE_ONCE(r->error, 0);
+	WRITE_ONCE(r->error_kick, 0);
 
 	mutex_init(&r->scans_in_flight_lock);
 	try(rhashtable_init(&r->scans_in_flight, &reconcile_scan_in_flight_params));

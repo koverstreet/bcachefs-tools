@@ -62,6 +62,7 @@
 #include "data/ec/io.h"
 #include "data/ec/trigger.h"
 #include "data/move.h"
+#include "data/reconcile/trigger.h"
 
 #include "fs/logged_ops.h"
 
@@ -1419,9 +1420,9 @@ static int new_stripe_alloc_buckets(struct btree_trans *trans,
 	int ret = __new_stripe_alloc_buckets(trans, req, dev_stripe, s);
 
 	if (may_shrink &&
-	    ((ret == -BCH_ERR_bucket_alloc_blocked ||
-	      ret == -BCH_ERR_freelist_empty) &&
-	     stripe_will_not_allocate(c, req, s))) {
+	    (bch2_err_matches(ret, BCH_ERR_freelist_empty) ||
+	     bch2_err_matches(ret, BCH_ERR_operation_blocked)) &&
+	    stripe_will_not_allocate(c, req, s)) {
 		unsigned need = bitmap_weight(s->blocks_moving, BCH_BKEY_PTRS_MAX) +
 			nr_parity;
 
@@ -1488,7 +1489,7 @@ static int new_stripe_alloc_buckets(struct btree_trans *trans,
 
 			}
 		} else {
-			if (ret == -BCH_ERR_bucket_alloc_blocked)
+			if (bch2_err_matches(ret, BCH_ERR_bucket_alloc_blocked))
 				bch2_alloc_waiters_unpark(c);
 			ret = bch_err_throw(c, stripe_insufficient_devices);
 		}
@@ -2149,6 +2150,14 @@ int bch2_stripe_repair(struct moving_context *ctxt,
 	if (!stripe_degraded(c, old_s)) {
 		event_inc_trace(c, stripe_repair_race, buf,
 				bch2_bkey_val_to_text(&buf, c, s.s_c));
+		if (old_s->needs_reconcile) {
+			struct bch_inode_opts opts;
+
+			try(bch2_bkey_get_io_opts(trans, NULL, s.s_c, &opts));
+			try(bch2_update_reconcile_opts(trans, NULL, &opts, iter, 0, s.s_c,
+						       SET_NEEDS_RECONCILE_opt_change));
+			try(bch2_trans_commit(trans, NULL, NULL, BCH_TRANS_COMMIT_no_enospc));
+		}
 		return 0;
 	}
 
@@ -2257,17 +2266,13 @@ int bch2_stripe_repair(struct moving_context *ctxt,
 
 		int ret2 = PTR_ERR_OR_ZERO(dev_stripe = ec_dev_stripe_state_get(trans, old_s->disk_label)) ?:
 			   PTR_ERR_OR_ZERO(req = alloc_request_get(trans, target, false, NULL,
-								   0, 0, BCH_WATERMARK_normal, 0, &cl));
+								   0, 0, BCH_WATERMARK_normal,
+								   BCH_WRITE_alloc_nowait, &cl));
 		if (!ret2)
 			ret2 = new_stripe_alloc_buckets(trans, req, dev_stripe, new_s, true);
 
 		if (!IS_ERR_OR_NULL(dev_stripe))
 			mutex_unlock(&dev_stripe->lock);
-
-		if (bch2_err_matches(ret2, BCH_ERR_operation_blocked)) {
-			bch2_wait_on_allocator(trans, req, ret2, &cl);
-			ret2 = bch_err_throw(c, transaction_restart_nested);
-		}
 		ret2;
 	}));
 

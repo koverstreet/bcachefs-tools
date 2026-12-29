@@ -84,6 +84,8 @@ static inline u32 bch2_reconcile_completed_kick(struct bch_fs *c)
 	return atomic_read(&c->reconcile.completed_kick);
 }
 
+int bch2_reconcile_error(struct bch_fs *c, u32 kick);
+
 static inline int bch2_reconcile_pending_wakeup(struct bch_fs *c)
 {
 	return bch2_set_reconcile_needs_scan(c,
