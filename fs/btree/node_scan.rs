@@ -2,7 +2,7 @@
 
 use core::cmp::{Ordering, Reverse};
 use core::mem::{offset_of, replace};
-use crate::btree::bkey::{bkey_validate, BkeyI, BkeyV, BposFields, BkeyValidateContext, BkeyValidateFrom,
+use crate::btree::bkey::{bkey_validate, BkeyI, BkeySC, BkeyV, BposFields, BkeyValidateContext, BkeyValidateFrom,
     POS_MIN, SPOS_MAX};
 use crate::btree::cache::{node_mem_alloc, OwnedNode};
 use crate::btree::journal_overlay;
@@ -10,7 +10,7 @@ use crate::btree::node::{BtreeNode, NodeKey};
 use crate::btree::path::LockedNode;
 use crate::btree::read::{node_header, read_done, ReadInFlightNode};
 use crate::c;
-use crate::data::{extents_format::{BtreePtrV2, ExtentPtr}, ptrs::extent_ptr_to_text};
+use crate::data::{extents_format::{BtreePtrV2, ExtentPtr}, ptrs::{extent_ptr_to_text, BkeyVPtrs, Ptrs}};
 use crate::data_structures::array_vec::ArrayVec;
 use crate::data_structures::eytzinger::Eytzinger0;
 use crate::data_structures::heap::{Heap, Order, PeekMut};
@@ -104,6 +104,16 @@ impl FoundBtreeNode {
         v.set_range_updated(self.range_updated);
 
         NodeKey::from_key(BkeyI::new(self.max_key, BtreePtrV2::new(&v, self.ptrs.iter())))
+    }
+
+    fn is_at(&self, fs: &Fs, k: BkeySC<'_>) -> bool {
+        k.arm::<Ptrs>().is_some_and(|k| k.ptrs(fs).eq(self.ptrs.iter()))
+    }
+
+    fn dropped_by_repair(&self, fs: &Fs) -> bool {
+        fs.recovery.dropped.lock().iter().any(|(btree, level, k)| {
+            *btree == self.btree && *level == u32::from(self.level) + 1 && self.is_at(fs, k.into())
+        })
     }
 }
 
@@ -494,7 +504,7 @@ pub(crate) fn get_scanned_nodes(fs: &Fs, btree: Btree, level: u32, node_min: Bpo
     }
 
     let nodes = fs.btree.node_scan.lock();
-    for found in in_range(&nodes, btree, level as u8, node_min, node_max) {
+    for found in in_range(&nodes, btree, level as u8, node_min, node_max).filter(|n| !n.dropped_by_repair(fs)) {
         let n = FoundBtreeNode {
             range_updated: found.range_updated || found.min_key < node_min || found.max_key > node_max,
             min_key:       found.min_key.max(node_min),
