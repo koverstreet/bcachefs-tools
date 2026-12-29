@@ -1257,9 +1257,6 @@ fn exit(fs: FsRef) -> Result<(), BchError> {
     }
     crate::init::registry::deregister(&fs);
 
-    // their drops are a grace period on, and need what the filesystem frees
-    crate::util::maybe_rcu_alloc::barrier();
-
     fs.log().verbose(message!("shutdown complete"));
 
     drop(fs);
