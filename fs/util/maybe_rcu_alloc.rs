@@ -14,17 +14,15 @@ use core::mem::ManuallyDrop;
 use core::ops::Deref;
 use core::pin::Pin;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::c;
 use crate::new_work;
 use crate::os::module::Quiesced;
 use crate::os::workqueue::{Queue, RawWork, Workqueue, WqFlags};
 use crate::util::alloc::{flags, init_at, kvfree_rcu, stateless, with_alloc_layout, Alloc,
     AllocError, AllocGfp, AllocTag, Flags, Global};
-use crate::util::futex::EventCount;
 use crate::util::rcu::{Detach, DropAnytime, DropAtomic, GraceDomain, FreeAnytime, HasRcuHead, HeadKind,
     NothingToDetach, RcuHead, RcuOwned, RcuWorkHead};
-use crate::util::sleep::Sleep;
 use crate::util::vstructs::SelfSized;
 use pin_init::{pin_init_from_closure, PinInit};
 
@@ -366,7 +364,6 @@ impl<T: ?Sized + RcuHeadAt<RcuHead> + RcuHeadAt<RcuWorkHead>> RcuFreeing for T {
 
     default unsafe fn free<A: Alloc, R: Reach<T>>(p: NonNull<T>, _: &A) {
         <T as Detach>::detach(unsafe { p.as_ref() });
-        PENDING.fetch_add(1, Relaxed);
         GraceDomain::RCU.call(unsafe { Freeing::<T, RcuWorkHead, A, R>::new(p) }, Freeing::queue);
     }
 
@@ -473,11 +470,6 @@ impl<T: ?Sized> NotDroppedAtFree<T> {
     const ERR: () = panic!("dropped once readers are past it - not DropAnytime: what frees it can't drop it first");
 }
 
-/// RcuDropWorkMembers whose drop is still to come: the last to go wakes
-/// PENDING_DRAINED, which barrier() waits on.
-static PENDING: AtomicU32 = AtomicU32::new(0);
-static PENDING_DRAINED: EventCount = EventCount::new();
-
 /// From module init to exit.
 static FREE_WQ: AtomicPtr<c::workqueue_struct> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -490,6 +482,11 @@ pub fn free_init() -> Result<(), AllocError> {
 /// Nothing's on it, nor will be.
 pub fn free_exit(_: &Quiesced<'_>) {
     drop(unsafe { Workqueue::from_raw(FREE_WQ.swap(core::ptr::null_mut(), Acquire)) });
+}
+
+fn free_wq() -> Option<&'static Queue> {
+    let wq = FREE_WQ.load(Acquire);
+    (!wq.is_null()).then(|| unsafe { Queue::from_raw(wq) })
 }
 
 /// An alloc::<A>()'s, out of readers' reach and its free begun: given up to a
@@ -547,9 +544,8 @@ impl<T: ?Sized + RcuHeadAt<RcuWorkHead>, A: Alloc, R: Reach<T>> Freeing<T, RcuWo
         let work = <T as RcuHeadAt<RcuWorkHead>>::head(self.0).cast::<RawWork>().as_ptr();
         let init = new_work!(work_fn::<T, A, R>, "rcu_free");
         let Ok(()) = unsafe { init_at(init, work) };
-        let wq = FREE_WQ.load(Acquire);
-        assert!(!wq.is_null(), "an RcuDropWorkMember's freed outside module init and exit");
-        unsafe { (*work).queue(Queue::from_raw(wq)) };
+        let wq = free_wq().expect("an RcuDropWorkMember's freed outside module init and exit");
+        unsafe { (*work).queue(wq) };
     }
 }
 
@@ -560,15 +556,14 @@ where
     R: Reach<T>,
 {
     unsafe { Freeing::<T, RcuWorkHead, A, R>::from_head(NonNull::new_unchecked(work.cast())) }.drop_free();
-
-    if PENDING.fetch_sub(1, Release) == 1 {
-        PENDING_DRAINED.wake();
-    }
 }
 
-/// Before what pending frees' drops need goes, and at module exit.
+/// At module exit: every free begun has run, before what their drops need
+/// goes. A failed init may not have made the free queue.
 pub fn barrier() {
     GraceDomain::RCU.barrier();
 
-    let Ok(()) = PENDING_DRAINED.wait_until(Sleep::UNINTERRUPTIBLE, || (PENDING.load(Acquire) == 0).then_some(()));
+    if let Some(wq) = free_wq() {
+        wq.flush();
+    }
 }
