@@ -837,13 +837,13 @@ an intermediate release.)
 Backwards, by default: an older release can still mount and use a filesystem a
 newer release has touched. The exception is an \emph{incompatible} upgrade, which
 you ask for explicitly with \texttt{version\_upgrade=incompatible}; it turns on
-newer format features older releases cannot read, and so is a one-way step ---
-until you run \texttt{bcachefs downgrade}, which runs the recovery passes that
-convert the filesystem back to a form an older release accepts.
+newer format features older releases cannot read, and so is a one-way step:
+there is no \texttt{bcachefs downgrade} subcommand that converts the filesystem
+back, so only take an incompatible upgrade when no older release needs to mount
+the filesystem again.
 
 So: upgrading is automatic and, by default, never costs you the ability to go
-back; only an explicit incompatible upgrade does, and \texttt{bcachefs downgrade}
-undoes even that.
+back; only an explicit incompatible upgrade does, and that one cannot be undone.
 
 \subsection{What upgrades and downgrades run}
 
