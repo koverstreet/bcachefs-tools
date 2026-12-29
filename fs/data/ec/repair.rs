@@ -618,7 +618,7 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
         Ok(r) if r.bad_sectors > 0 => r,
         Ok(_) => return Ok(()),
         Err(e) if e == Errcode::ENOMEM_stripe_buf.into() => return Err(e),
-        // an IO error is counted by the device; stale, the stripe went away
+        // stale, the stripe went away; offline, the walk finds it
         Err(_) => return Ok(()),
     };
 
@@ -634,11 +634,16 @@ pub(crate) fn scrub_stripe_block(ctxt: &Moving<'_>, trans: &TransGuard<'_>, ca: 
 
     let ty = s.v().csum_type.get();
     let mut msg = ratelimit!(fs.log()).msg();
-    write!(msg, "scrub: stripe block {block} on {}: {} sectors don't match the stripe's checksums, expected ",
-           ca, r.bad_sectors);
-    r.want.to_text(&mut msg, ty);
-    write!(msg, " got ");
-    r.got.to_text(&mut msg, ty);
+    write!(msg, "scrub: stripe block {block} on {}: {} sectors bad", ca, r.bad_sectors);
+    if let Some((want, got)) = r.mismatch {
+        write!(msg, ", checksum expected ");
+        want.to_text(&mut msg, ty);
+        write!(msg, " got ");
+        got.to_text(&mut msg, ty);
+    }
+    if let Some(e) = r.read_err {
+        write!(msg, ", read error {e}");
+    }
     write!(msg, "\n{}\n", s.to_text(fs));
     match ret {
         Ok(()) => write!(msg, "repairing stripe\n"),

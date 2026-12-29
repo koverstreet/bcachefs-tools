@@ -283,20 +283,22 @@ pub(crate) fn read_sync(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut Str
     errs.record(buf);
 }
 
-/// Sectors in granules that don't match, and the first one's checksum.
+/// Sectors in granules that don't match or couldn't be read, the first
+/// mismatch's checksums - expected, got - and the first read's error.
 pub struct Scrubbed {
     pub bad_sectors: u64,
-    pub want:        Csum,
-    pub got:         Csum,
+    pub mismatch:    Option<(Csum, Csum)>,
+    pub read_err:    Option<BchError>,
 }
 
 /// Against the stripe's checksums, a granule at a time: parity, and data no
 /// extent references any more, are still inputs to reconstruct, and nothing
-/// else ever reads them. A stale pointer is an error: the stripe was deleted
-/// or reused under us.
+/// else ever reads them. A granule that can't be read is counted, as one that
+/// doesn't match is; a stale pointer is an error - the stripe was deleted or
+/// reused under us - as is the device going offline.
 pub fn scrub_block(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: usize) -> Result<Scrubbed, BchError> {
     let sh = shape(s);
-    let mut ret = Scrubbed { bad_sectors: 0, want: Default::default(), got: Default::default() };
+    let mut ret = Scrubbed { bad_sectors: 0, mismatch: None, read_err: None };
     if sh.csum_type == CsumType::none {
         return Ok(ret);
     }
@@ -309,21 +311,24 @@ pub fn scrub_block(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, block: usize) -> R
         read_sync(fs, s, &mut buf, one);
 
         if let Some(e) = buf.err[PRE][block] {
-            return Err(e);
+            if e.matches(Errcode::stripe_read_ptr_stale) || e.matches(Errcode::stripe_read_device_offline) {
+                return Err(e);
+            }
+            ret.read_err.get_or_insert(e);
+            ret.bad_sectors += u64::from(buf.size);
+            continue;
         }
 
         let want = s.v().csums().ok_or_else(|| fs.err(Errcode::stripe_unknown_csum_type))?
             .get(block as u32, offset >> sh.csum_granularity_bits);
         let got = block_checksum(s, &buf, block as u32, offset);
         if want != got {
-            if ret.bad_sectors == 0 {
-                (ret.want, ret.got) = (want, got);
-            }
+            ret.mismatch.get_or_insert((want, got));
             ret.bad_sectors += u64::from(buf.size);
         }
     }
 
-    if ret.bad_sectors != 0 {
+    if ret.mismatch.is_some() {
         if let Some(ca) = fs.dev_get(s.v().block_ptrs()[block].dev().into()) {
             ca.io_error(MemberErrorType::checksum);
         }
