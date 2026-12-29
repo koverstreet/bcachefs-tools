@@ -79,6 +79,7 @@ use crate::util::alloc::{kbox_new, KBox, Vec};
 use crate::util::backref::BackRef;
 use crate::util::ffi::Opaque;
 use crate::util::ioctl::Ioctl;
+use crate::util::log::Log;
 use crate::util::place::Placed;
 use crate::util::rcu::read_lock;
 use crate::util::refcount::{RefGuard, TryRefcount};
@@ -306,7 +307,7 @@ fn dev_usage(fs: &Fs, arg: &mut IoctlDevUsage) -> Result<(), BchError> {
         .filter(|_| arg.pad[..3] == [0; 3]) else {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_bad_flags);
     };
-    let ca = dev_lookup(fs, arg.dev, flags)?;
+    let ca = dev_by_index_or_name(fs, arg.dev, flags)?;
     let mut src = DevUsageFull::default();
     ca.usage_full_read_fast_into(&mut src);
 
@@ -330,7 +331,7 @@ fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchEr
         .filter(|_| arg.pad[..3] == [0; 3]) else {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_v2_bad_flags);
     };
-    let ca = dev_lookup(fs, arg.dev, flags)?;
+    let ca = dev_by_index_or_name(fs, arg.dev, flags)?;
     let mut src = DevUsageFull::default();
     ca.usage_full_read_fast_into(&mut src);
 
@@ -361,7 +362,7 @@ fn read_super(fs: &Fs, arg: IoctlReadSuper) -> Result<(), BchError> {
     let sb_lock = fs.sb_lock();
     let ca;
     let sb = if flags.contains(IoctlFlags::READ_DEV) {
-        ca = dev_lookup(fs, arg.dev, flags)?;
+        ca = dev_by_index_or_name(fs, arg.dev, flags)?;
         match fs.dev_sb(&sb_lock, &ca) {
             Some(sb) => sb,
             None     => return fs.throw(Errcode::device_offline),
@@ -482,6 +483,18 @@ impl ErrMsg {
             ErrMsg::User(dst) => copy_err_msg(&dst, err, ret),
         }
     }
+
+    /// report(), v1's @err logged to @log only if @ret failed.
+    fn report_failure(self, err: &mut Printbuf, ret: Result<(), BchError>, log: Log<'_>)
+        -> Result<(), BchError>
+    {
+        self.report(err, ret, |ret, err| {
+            if ret.is_err() {
+                log.err(message!("{}", err));
+            }
+            ret
+        })
+    }
 }
 
 /// What fits of @err, @ret's error appended, to the user's buffer @dst: @ret,
@@ -540,24 +553,32 @@ impl V2 for IoctlDiskResizeJournalV2 {
 /// What remove, offline and set_state take: the data they may lose.
 const FORCE_FLAGS: IoctlFlags = IoctlFlags::FORCE.union(IoctlFlags::BY_INDEX);
 
-fn dev_lookup(fs: &Fs, dev: u64, flags: IoctlFlags) -> Result<DevRef, BchError> {
+fn dev_by_index_or_name(fs: &Fs, dev: u64, flags: IoctlFlags) -> Result<DevRef, BchError> {
     if flags.contains(IoctlFlags::BY_INDEX) {
         if dev >= u64::from(fs.nr_devices()) {
             return fs.throw(Errcode::EINVAL_dev_lookup_idx);
         }
         fs.require(fs.dev_get(dev as u32), Errcode::EINVAL_dev_lookup_no_dev)
     } else {
-        let path = UserStr::read(dev, PATH_MAX)?;
-        fs.dev_lookup(path.as_cstr())
+        let name = UserStr::read(dev, PATH_MAX)?;
+        fs.dev_by_name(name.as_cstr().to_bytes()).ok_or(Errcode::ENOENT_dev_not_found.into())
     }
-}
-
-fn dev_lookup_outer(fs: &Fs, dev: u64, flags: IoctlFlags) -> Result<DevOuterRef, BchError> {
-    Ok(dev_lookup(fs, dev, flags)?.outer_ref())
 }
 
 fn admin(fs: &Fs) -> Result<(), BchError> {
     if capable(Capability::SysAdmin) { Ok(()) } else { fs.throw(Errcode::EPERM_non_admin) }
+}
+
+/// An admin's ioctl on device @dev, its @flags within @allowed and its
+/// argument @valid, or @bad.
+fn admin_dev(fs: &Fs, dev: u64, flags: IoctlFlags, allowed: IoctlFlags, valid: bool, bad: Errcode)
+    -> Result<(IoctlFlags, DevOuterRef), BchError>
+{
+    admin(fs)?;
+    let Some(flags) = flags.within(allowed).filter(|_| valid) else {
+        return fs.throw(bad);
+    };
+    Ok((flags, dev_by_index_or_name(fs, dev, flags)?.outer_ref()))
 }
 
 fn disk_add(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
@@ -573,20 +594,11 @@ fn disk_add(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<()
 }
 
 fn disk_remove(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
-    admin(fs)?;
-    let Some(flags) = a.flags.within(FORCE_FLAGS).filter(|_| a.pad == 0) else {
-        return fs.throw(bad_flags);
-    };
-    let ca = dev_lookup_outer(fs, a.dev, flags)?;
+    let (flags, ca) = admin_dev(fs, a.dev, a.flags, FORCE_FLAGS, a.pad == 0, bad_flags)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_remove(ca, flags.force(), &mut err);
-    msg.report(&mut err, ret, |ret, err| {
-        if ret.is_err() {
-            fs.log().err(message!("{}", err));
-        }
-        ret
-    })
+    msg.report_failure(&mut err, ret, fs.log())
 }
 
 fn disk_online(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
@@ -598,41 +610,23 @@ fn disk_online(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result
 
     let mut err = Printbuf::new();
     let ret = fs.dev_bring_online(path.as_cstr(), &mut err);
-    msg.report(&mut err, ret, |ret, err| {
-        if ret.is_err() {
-            fs.log().err(message!("{}", err));
-        }
-        ret
-    })
+    msg.report_failure(&mut err, ret, fs.log())
 }
 
 fn disk_offline(fs: &Fs, a: IoctlDisk, msg: ErrMsg, bad_flags: Errcode) -> Result<(), BchError> {
-    admin(fs)?;
-    let Some(flags) = a.flags.within(FORCE_FLAGS).filter(|_| a.pad == 0) else {
-        return fs.throw(bad_flags);
-    };
-    let ca = dev_lookup_outer(fs, a.dev, flags)?;
+    let (flags, ca) = admin_dev(fs, a.dev, a.flags, FORCE_FLAGS, a.pad == 0, bad_flags)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_offline(&ca, flags.force(), &mut err);
-    msg.report(&mut err, ret, |ret, err| {
-        if ret.is_err() {
-            ca.log().err(message!("{}", err));
-        }
-        ret
-    })
+    msg.report_failure(&mut err, ret, ca.log())
 }
 
 fn disk_set_state(fs: &Fs, a: IoctlDiskSetState, msg: ErrMsg, bad_args: Errcode)
     -> Result<(), BchError>
 {
-    admin(fs)?;
     let new_state = MemberState(a.new_state);
-    let Some(flags) = a.flags.within(FORCE_FLAGS)
-        .filter(|_| a.pad == [0; 3] && a.new_state < MemberState::NR) else {
-        return fs.throw(bad_args);
-    };
-    let ca = dev_lookup_outer(fs, a.dev, flags)?;
+    let valid = a.pad == [0; 3] && a.new_state < MemberState::NR;
+    let (flags, ca) = admin_dev(fs, a.dev, a.flags, FORCE_FLAGS, valid, bad_args)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_set_state(&ca, new_state, flags.force(), Some(&mut err));
@@ -642,20 +636,11 @@ fn disk_set_state(fs: &Fs, a: IoctlDiskSetState, msg: ErrMsg, bad_args: Errcode)
 fn disk_resize(fs: &Fs, a: IoctlDiskResize, msg: ErrMsg, bad_flags: Errcode)
     -> Result<(), BchError>
 {
-    admin(fs)?;
-    let Some(flags) = a.flags.within(IoctlFlags::BY_INDEX).filter(|_| a.pad == 0) else {
-        return fs.throw(bad_flags);
-    };
-    let ca = dev_lookup_outer(fs, a.dev, flags)?;
+    let (_, ca) = admin_dev(fs, a.dev, a.flags, IoctlFlags::BY_INDEX, a.pad == 0, bad_flags)?;
 
     let mut err = Printbuf::new();
     let ret = fs.dev_resize(&ca, a.nbuckets, &mut err);
-    msg.report(&mut err, ret, |ret, err| {
-        if ret.is_err() {
-            ca.log().err(message!("{}", err));
-        }
-        ret
-    })
+    msg.report_failure(&mut err, ret, ca.log())
 }
 
 fn disk_resize_journal(fs: &Fs, a: IoctlDiskResizeJournal, msg: ErrMsg,
@@ -667,7 +652,7 @@ fn disk_resize_journal(fs: &Fs, a: IoctlDiskResizeJournal, msg: ErrMsg,
     if a.nbuckets > u64::from(u32::MAX) {
         return fs.throw(too_big);
     }
-    let ca = dev_lookup_outer(fs, a.dev, flags)?;
+    let ca = dev_by_index_or_name(fs, a.dev, flags)?.outer_ref();
 
     let ret = set_nr_journal_buckets(fs, &ca, a.nbuckets as u32);
     msg.report(&mut Printbuf::new(), ret, |ret, _| ret)

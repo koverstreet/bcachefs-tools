@@ -37,9 +37,9 @@ pub enum IoctlFlag {
     FORCE_IF_METADATA_DEGRADED = ForceIfFlag::METADATA_DEGRADED as u32,
 
     /*
-     * If cleared, ioctl that refer to a device pass it as a pointer to a pathname
-     * (e.g. /dev/sda1); if set, the dev field is the device's index within the
-     * filesystem:
+     * If cleared, ioctl that refer to a device pass a pointer to its name, as
+     * the filesystem has it - sda1 or /dev/sda1 - matched, not looked up; if
+     * set, the dev field is the device's index within the filesystem:
      */
     BY_INDEX = 4,
 

@@ -1814,14 +1814,10 @@ impl Fs {
         Ok(())
     }
 
-    /* return with ref on ca->ref: */
-    pub fn dev_lookup(&self, name: &CStr) -> Result<DevRef, BchError> {
-        let name = name.to_bytes();
+    /// The member named @name, a leading /dev/ ignored.
+    pub fn dev_by_name(&self, name: &[u8]) -> Option<DevRef> {
         let name = name.strip_prefix(b"/dev/").unwrap_or(name);
-
-        self.members()
-            .find(|ca| ca.name().to_bytes() == name)
-            .ok_or(Errcode::ENOENT_dev_not_found.into())
+        self.members().find(|ca| ca.name().to_bytes() == name)
     }
 
     /// @devs by name, space separated; one there isn't, by its number.

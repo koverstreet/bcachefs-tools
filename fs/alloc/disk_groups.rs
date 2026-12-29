@@ -517,15 +517,8 @@ fn opt_target_parse(fs: &Fs, val: &[u8], err: Option<&mut Printbuf>) -> Result<T
         return Ok(Target::Null);
     }
 
-    // as dev_lookup(): by name, with or without /dev/
-    let name = val.strip_prefix(b"/dev/").unwrap_or(val);
-    let dev = {
-        let rcu = read_lock();
-        let dev = fs.devs_rcu(&rcu).find(|ca| ca.name().to_bytes() == name).map(|ca| ca.dev_idx);
-        dev
-    };
-    if let Some(dev) = dev {
-        return Ok(Target::Dev(dev.into()));
+    if let Some(ca) = fs.dev_by_name(val) {
+        return Ok(Target::Dev(ca.dev_idx.into()));
     }
 
     let g = fs.sb_lock().disk_path_find(val);
