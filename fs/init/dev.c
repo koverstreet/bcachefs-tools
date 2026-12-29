@@ -2380,6 +2380,18 @@ static int bch2_dev_resize_kick(struct bch_dev *ca)
 /* `target_nbuckets` == 0 => cancel resize, < nbuckets => shrink, > nbuckets => grow */
 int bch2_dev_resize(struct bch_fs *c, struct bch_dev *ca, u64 target_nbuckets, struct printbuf *err)
 {
+	/*
+	 * Shrink reduces capacity, write out dirty data while the space still exists.
+	 */
+	struct super_block *sb = c->vfs_sb;
+	if (sb &&
+	    target_nbuckets &&
+	    target_nbuckets < READ_ONCE(ca->mi.nbuckets) &&
+	    down_read_trylock(&sb->s_umount)) {
+		sync_filesystem(sb);
+		up_read(&sb->s_umount);
+	}
+
 	scoped_guard(rwsem_write, &c->state_lock) {
 		// normalize: a target equal to the current size is a cancel
 		target_nbuckets = target_nbuckets == ca->mi.nbuckets ? 0 : target_nbuckets;
