@@ -25,7 +25,11 @@
 //! whose evacuation can't see what's in it.
 //!
 //! A stripe isn't moved: the phys walk of a scrub checks its blocks against
-//! their checksums instead (ec/repair.rs's scrub_stripe_block()).
+//! their checksums instead (ec/repair.rs's scrub_stripe_block()). The extents
+//! in a block are the block's: scrubbed and counted once, as the block - an
+//! open stripe's checksums aren't final, so its blocks are left to their
+//! extents. A scrub remembers what it's done in a bucket: walked again, or
+//! come back to, nothing is scrubbed twice.
 
 use crate::fs::{Dev, Fs};
 use crate::alloc::backpointers::{BpExtents, Extent};
@@ -58,7 +62,7 @@ use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::os::kernel::current_id;
 use crate::os::kthread::Daemon;
-use crate::util::Printbuf;
+use crate::util::{alloc::Vec, Printbuf};
 use crate::{message, warn_once};
 use core::ops::{ControlFlow, Range};
 use crate::format::{Bpos, Btree, DataType, DataTypes, Backpointer, CsumType};
@@ -285,9 +289,13 @@ struct PhysWalker<'a, 'm, 'p> {
     mover:        Mover<'a, 'm, 'p>,
     w:            &'a PhysWalk,
     ca:           &'a Dev,
-    /// The backpointer whose stripe block was scrubbed last: the scrub closed
-    /// the attempt, and the walk comes back to it
-    stripe_scrubbed: Option<Bpos>,
+    scrubbed:     Vec<Bpos>,
+}
+
+fn in_scrubbed_stripe(fs: &Fs, ca: &Dev, k: BkeySC<'_>) -> bool {
+    k.arm::<Ptrs>().is_some_and(|kp| kp.ptrs_decoded(fs).any(|d| {
+        u32::from(d.p.ptr.dev()) == u32::from(ca.dev_idx) && d.p.ec.is_some_and(|ec| !fs.stripe_is_open(ec.idx()))
+    }))
 }
 
 impl PhysWalker<'_, '_, '_> {
@@ -308,9 +316,14 @@ impl PhysWalker<'_, '_, '_> {
 
         let Some((iter, k)) = ext else { return Ok(()) };
 
+        let scrub = self.w.verify_stripes;
+        let bp_pos = Bpos::from(bp.k.p);
+        if scrub && self.scrubbed.contains(&bp_pos) {
+            return Ok(());
+        }
+
         if v.level == 0 && v.btree_id.get() == Btree::stripes {
-            let bp_pos = Bpos::from(bp.k.p);
-            if !(self.w.verify_stripes && moved) || self.stripe_scrubbed == Some(bp_pos) {
+            if !(scrub && moved) {
                 return Ok(());
             }
             let ca = self.ca;
@@ -321,12 +334,12 @@ impl PhysWalker<'_, '_, '_> {
              * relocked after it, and the stripes btree is written as stripes
              * are made - each one a restart, and the block read again
              */
-            let scrubbed = &mut self.stripe_scrubbed;
+            let scrubbed = &mut self.scrubbed;
             return Err(t.close(CommitFlags::empty(), |trans| {
                 let s = BkeySC::from(&stripe).arm::<Stripe>().expect("a stripe");
                 let ret = scrub_stripe_block(moving, trans, ca, s, block);
                 if !ret.as_ref().is_err_and(BchError::is_restart) {
-                    *scrubbed = Some(bp_pos);
+                    scrubbed.push(bp_pos).map_err(|_| fs.err(err::ENOMEM_scrub_bucket_done))?;
                 }
                 ret
             }));
@@ -338,9 +351,16 @@ impl PhysWalker<'_, '_, '_> {
         }
 
         let bucket_len = { v.bucket_len };
-        let ret = self.mover.move_key(t, None, iter, v.level.into(), k);
+        let ret = if scrub && in_scrubbed_stripe(fs, self.ca, k) {
+            Ok(())
+        } else {
+            self.mover.move_key(t, None, iter, v.level.into(), k)
+        };
         if matches!(&ret, Err(e) if e.is_restart()) {
             return ret;
+        }
+        if scrub {
+            self.scrubbed.push(bp_pos).map_err(|_| fs.err(err::ENOMEM_scrub_bucket_done))?;
         }
         moving.stats().walked(iter, bucket_len.into());
         match ret {
@@ -388,7 +408,7 @@ impl Moving<'_> {
             mover:        Mover { moving: self, bucket, name, pred },
             w,
             ca:           &ca,
-            stripe_scrubbed: None,
+            scrubbed:     Vec::new(),
         };
         let mut last_flushed = WbMaybeFlush::deferring();
 
@@ -398,6 +418,7 @@ impl Moving<'_> {
         }
 
         for b in w.buckets.start..w.buckets.end.min(ca.mi.nbuckets()) {
+            walker.scrubbed.clear();
             BpExtents::bucket(&ca, b, w.generation, w.copygc)
                 .for_each(trans, BtreeIterFlags::empty(), last_flushed.borrow(), |t, bp, ext| {
                     walker.bp(t, bp, ext)?;

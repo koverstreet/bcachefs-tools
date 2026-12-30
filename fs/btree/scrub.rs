@@ -18,7 +18,7 @@ use crate::data::checksum::csum_err_msg;
 use crate::data::extents::ReadFlags;
 use crate::data::extents_format::BtreePtrV2;
 use crate::data::inline_data::{Inline, InlineDataRef};
-use crate::data::moving::{Moving, MovingIo};
+use crate::data::moving::Moving;
 use crate::data::ptrs::{BkeyVPtrs, BkeyVRead, PtrBits, Ptrs};
 use crate::data::update::dev_ptr_bit;
 use crate::data_structures::array_vec::ArrayVec;
@@ -225,26 +225,25 @@ async fn other_replica_good(fs: &Fs, key: &BtreeKeyBuf, dev: u32) -> bool {
     reads.iter().zip(read).any(|(r, read)| r.good(read, key, ""))
 }
 
-async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
+async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32) -> Option<(ScrubCounter, u64)> {
     let mut r = match ReplicaRead::new(fs, key.key(), dev) {
         Ok(Some(r)) => r,
-        Ok(None) => return,
+        Ok(None) => return None,
         Err(e) => {
             crate::ratelimit!(fs.log()).err(crate::message!(
                 "btree node scrub: reading replica on dev {dev}: {}", e));
-            return;
+            return None;
         }
     };
     let read = read_replicas(core::slice::from_mut(&mut r), &fs.btree.read_complete_wq).await[0];
     let good = r.good(read, &key, ", rewriting node");
     drop(r);
 
-    if key.level == 1 && key.btree.key_types().into_bits() & <Inline as SumRefinement<AnyVal>>::TAGS != 0 {
-        io.stats().scrub_found(ScrubCounter::inline_data_lost, inline_data_bad(fs, &key));
-    }
-
+    // a bad node's inline data is the node's: rewritten with it, and counted as it
     if good {
-        return;
+        let inline = key.level == 1 && key.btree.key_types().into_bits() & <Inline as SumRefinement<AnyVal>>::TAGS != 0;
+        let bad = if inline { inline_data_bad(fs, &key) } else { 0 };
+        return (bad != 0).then_some((ScrubCounter::inline_data_lost, bad));
     }
 
     // decided before the rewrite: a read that finds the node damaged rewrites
@@ -269,10 +268,10 @@ async fn rewrite_if_bad(fs: &Fs, key: BtreeKeyBuf, dev: u32, io: MovingIo) {
         _ if !good_copy                     => ScrubCounter::btree_node_unverified,
         Ok(())                              => ScrubCounter::btree_node_repaired,
         // the node was rewritten since, its bad replica with it
-        Err(e) if e.matches(Errno::ENOENT)  => return,
+        Err(e) if e.matches(Errno::ENOENT)  => return None,
         Err(_)                              => ScrubCounter::btree_node_rewrite_failed,
     };
-    io.stats().scrub_found(c, fs.btree_sectors().into());
+    Some((c, fs.btree_sectors().into()))
 }
 
 pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>, dev: u32)
@@ -288,5 +287,9 @@ pub fn btree_node_scrub(m: &Moving<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
     let key = BtreeKeyBuf::new(btree, level, k);
     let io = m.io_start(READ, fs.btree_sectors());
 
-    Ok(write.spawn(|fs| Spawn::Queue(&fs.btree.read_complete_wq), async move |w: &WriteRef| rewrite_if_bad(w, key, dev, io).await)?)
+    Ok(write.spawn(|fs| Spawn::Queue(&fs.btree.read_complete_wq), async move |w: &WriteRef| {
+        if let Some((c, sectors)) = rewrite_if_bad(w, key, dev).await {
+            io.stats().scrub_found(c, sectors);
+        }
+    })?)
 }

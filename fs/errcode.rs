@@ -865,6 +865,7 @@ xmacro! {
         (EIO, stripe_repair_block_read_err, 866),
         (stripe_insufficient_devices, stripe_repair_too_few_devs, 867),
         (EIO, stripe_repair_unreconstructable, 868),
+        (ENOMEM, ENOMEM_scrub_bucket_done, 870),
     }
 }
 
