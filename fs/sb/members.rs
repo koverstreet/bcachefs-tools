@@ -18,8 +18,11 @@
 //! repair needn't read whole devices. The shift grows as nodes are written
 //! further out. btree_bitmap_gc rebuilds it from every interior node's key and
 //! each root's, into ca->btree_allocated_bitmap_gc, read without sb_lock as
-//! ca->mi is; it's scheduled daily if a bitmap marks four times its device's
-//! btree buckets.
+//! ca->mi is; it's scheduled daily if a bitmap marks over 4 << hysteresis
+//! times its device's btree buckets. A bit covers a 64th of the range nodes
+//! have been written to, so a btree spread across its device can leave the
+//! bitmap over 4x by itself, with nothing for a gc to clear: each gc sets the
+//! member's hysteresis to put the threshold at twice what it left marked.
 //!
 //! c->devs[] is RCU: a removed device's slot is cleared, and its bch_dev freed
 //! a grace period later. dev_rcu() is good for the reader's ReadGuard; past
@@ -63,7 +66,7 @@ use crate::os::time::{Coarse, Deadline, Duration, Instant, Local, Slack, UNIX_EP
 use crate::os::{kobject::Kobject, workqueue::Queue};
 use crate::sb::io::{sb_field_u64s, SbFieldOps, SbResize, SbState};
 use crate::sb::members_format::{FailureDomain, IopsMeasurement, MEMBERS_MAX, MEMBER_INVALID, Member,
-    MemberErrorType, SbFieldMembersV1, SbFieldMembersV2};
+    MemberErrorType, MemberFlags, SbFieldMembersV1, SbFieldMembersV2};
 use crate::util::backtrace::prt_current_backtrace;
 use crate::util::ffi::{c_char, cstr_in, strscpy};
 use crate::util::place::{Path, Placed};
@@ -135,6 +138,7 @@ pub struct MemberCpu {
     pub rotational: bool,
     pub btree_bitmap_shift: u8,
     pub btree_allocated_bitmap: u64,
+    pub btree_bitmap_gc_hysteresis: u8,
 }
 
 impl MemberCpu {
@@ -532,6 +536,7 @@ pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, id
     }
     write!(out, "Btree allocated bitmap:\t{:064b}", m.btree_allocated_bitmap.get());
     out.newline();
+    write!(out, "Btree bitmap gc hysteresis:\t{}\n", m.btree_bitmap_gc_hysteresis());
 
     write!(out, "Durability:\t{}\n", m.durability().checked_sub(1).unwrap_or(1));
     write!(out, "Discard:\t{}\n", m.discard() as u8);
@@ -612,6 +617,7 @@ impl Member {
             rotational:             self.rotational(),
             btree_bitmap_shift:     self.btree_bitmap_shift,
             btree_allocated_bitmap: self.btree_allocated_bitmap.get(),
+            btree_bitmap_gc_hysteresis: self.btree_bitmap_gc_hysteresis(),
         }
     }
 }
@@ -691,7 +697,20 @@ fn bitmap_coarsen(bitmap: u64, by: u32) -> u64 {
     (0..64).filter(|i| bitmap & 1 << i != 0).fold(0, |new, i| new | 1 << (i >> by))
 }
 
+fn bitmap_wants_gc(marked: u64, btree: u64, k: u8) -> bool {
+    marked > btree.saturating_mul(4 << k)
+}
+
+fn bitmap_gc_hysteresis(marked: u64, btree: u64) -> u8 {
+    let max = MemberFlags::BTREE_BITMAP_GC_HYSTERESIS_MAX;
+    (0..=max).find(|&k| !bitmap_wants_gc(marked.saturating_mul(2), btree, k)).unwrap_or(max)
+}
+
 impl Dev {
+    fn btree_bucket_sectors(&self) -> u64 {
+        self.bucket_to_sector(self.usage_read_fast().buckets[DataType::btree])
+    }
+
     pub(crate) fn btree_bitmap_marked_sectors(&self, start: u64, sectors: u32, with_gc: bool) -> bool {
         let shift = self.mi.btree_bitmap_shift();
         let end = start + u64::from(sectors);
@@ -830,9 +849,12 @@ impl Fs {
                     let shift = ca.mi.btree_bitmap_shift();
                     old += u64::from(ca.mi.btree_allocated_bitmap().count_ones()) << shift;
                     let gc = ca.btree_allocated_bitmap_gc.get();
-                    new += u64::from(gc.count_ones()) << shift;
+                    let marked = u64::from(gc.count_ones()) << shift;
+                    new += marked;
 
-                    sb.fs_member_mut(ca.dev_idx.into()).btree_allocated_bitmap = gc.into();
+                    let m = sb.fs_member_mut(ca.dev_idx.into());
+                    m.btree_allocated_bitmap = gc.into();
+                    m.set_btree_bitmap_gc_hysteresis(bitmap_gc_hysteresis(marked, ca.btree_bucket_sectors()));
                 }
             }
             self.write_super(&mut sb);
@@ -856,13 +878,13 @@ pub(crate) fn btree_bitmap_gc_schedule(fs: &Fs) {
 
     let mut want_schedule = false;
     for ca in fs.members() {
-        let u = ca.usage_read_fast();
-        let btree_sectors = ca.bucket_to_sector(u.buckets[DataType::btree]);
+        let btree_sectors = ca.btree_bucket_sectors();
         let bitmap_sectors = u64::from(ca.mi.btree_allocated_bitmap().count_ones()) << ca.mi.btree_bitmap_shift();
+        let k = ca.mi.btree_bitmap_gc_hysteresis();
 
-        if btree_sectors * 4 < bitmap_sectors {
-            prt!(msg, "{} has {} btree buckets and {} marked in bitmap\n", *ca,
-                 HumanReadable(btree_sectors << 9), HumanReadable(bitmap_sectors << 9));
+        if bitmap_wants_gc(bitmap_sectors, btree_sectors, k) {
+            prt!(msg, "{} has {} btree buckets and {} marked in bitmap, over {}x\n", *ca,
+                 HumanReadable(btree_sectors << 9), HumanReadable(bitmap_sectors << 9), 4u64 << k);
             want_schedule = true;
         }
     }

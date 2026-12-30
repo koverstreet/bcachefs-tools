@@ -158,7 +158,10 @@ pub struct MemberFlags {
     /// Reconcile parked work that can't be read without this device: the
     /// pending list is retried when it's next online
     unpark_on_online:               bool,
-    __:                             u16,
+    /// btree_bitmap_gc runs when the bitmap marks over the device's btree
+    /// times 4 << this - set by each gc, so the next waits for it to double
+    #[bits(4)]  btree_bitmap_gc_hysteresis: u8,
+    __:                             u12,
 }
 
 #[stable_enum(open)]
