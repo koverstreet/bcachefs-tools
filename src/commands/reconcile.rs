@@ -65,6 +65,22 @@ pub struct WaitCli {
     filesystem: String,
 }
 
+#[derive(Parser, Debug)]
+#[command(about = "Run reconcile now, instead of waiting for more writes", disable_help_flag = true)]
+pub struct WakeupCli {
+    /// Print help
+    #[arg(long = "help", action = clap::ArgAction::Help)]
+    _help: (),
+
+    /// Filesystem mountpoint
+    #[arg(default_value = ".")]
+    filesystem: String,
+}
+
+fn wakeup(sysfs_path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(sysfs_path.join("internal/trigger_reconcile_wakeup"), "1")
+}
+
 /// Query reconcile accounting and format status.
 /// Returns true if any selected work is pending.
 fn reconcile_status_to_text(
@@ -147,13 +163,21 @@ fn cmd_reconcile_wait(cli: WaitCli) -> Result<()> {
     let sysfs_path = sysfs::sysfs_path_from_fd(handle.sysfs_fd())?;
 
     // Trigger reconcile wakeup so it starts processing
-    let _ = std::fs::write(sysfs_path.join("internal/trigger_reconcile_wakeup"), "1");
+    let _ = wakeup(&sysfs_path);
 
     if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
         reconcile_wait_tui(&handle, &sysfs_path, &display_types, &wait_types)
     } else {
         reconcile_wait_headless(&handle, &sysfs_path, &display_types, &wait_types)
     }
+}
+
+fn cmd_reconcile_wakeup(cli: WakeupCli) -> Result<()> {
+    let handle = BcachefsHandle::open(&cli.filesystem)
+        .map_err(|e| anyhow!("opening filesystem '{}': {}", cli.filesystem, e))?;
+    let sysfs_path = sysfs::sysfs_path_from_fd(handle.sysfs_fd())?;
+
+    wakeup(&sysfs_path).map_err(|e| anyhow!("waking reconcile on '{}': {}", cli.filesystem, e))
 }
 
 /// Interactive TUI mode: alternate screen, keyboard input, live updates.
@@ -217,7 +241,9 @@ fn reconcile_wait_headless(
 
 pub const CMD_STATUS: super::CmdDef = typed_cmd!("status", "Show reconcile status", StatusCli, cmd_reconcile_status);
 pub const CMD_WAIT: super::CmdDef = typed_cmd!("wait", "Wait for reconcile to complete", WaitCli, cmd_reconcile_wait);
+pub const CMD_WAKEUP: super::CmdDef = typed_cmd!("wakeup", "Run reconcile now, instead of waiting for more writes",
+                                                 WakeupCli, cmd_reconcile_wakeup);
 pub const CMD: super::CmdDef = super::CmdDef {
     name: "reconcile", about: "Reconcile filesystem data", aliases: &[],
-    kind: super::CmdKind::Group { children: &[&CMD_STATUS, &CMD_WAIT] },
+    kind: super::CmdKind::Group { children: &[&CMD_STATUS, &CMD_WAIT, &CMD_WAKEUP] },
 };

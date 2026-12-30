@@ -1134,10 +1134,11 @@ impl Fs {
         match self.reconcile.status.read() {
             Status::Waiting { iotime_start, iotime_end, since } => {
                 let now = self.io_clock[WRITE].now.load(Relaxed) as u64;
-                prt!(out, "waiting:\n");
-                prt!(out, "io wait duration:\t{}\n", HumanReadable((iotime_end.wrapping_sub(iotime_start) << 9) as i64));
-                prt!(out, "io wait remaining:\t{}\n", HumanReadable((iotime_end.wrapping_sub(now) << 9) as i64));
-                prt!(out, "duration waited:\t{}\n", since.elapsed());
+                prt!(out, "waiting for writes: the last pass found nothing it could do\n");
+                prt!(out, "writes to wait for:\t{}\n", HumanReadable((iotime_end.wrapping_sub(iotime_start) << 9) as i64));
+                prt!(out, "writes remaining:\t{}\n", HumanReadable((iotime_end.wrapping_sub(now) << 9) as i64));
+                prt!(out, "waited:\t{}\n", since.elapsed());
+                prt!(out, "to run it now:\tbcachefs reconcile wakeup\n");
             }
             Status::Running { phase: None, .. } => write!(out, "between phases\n"),
             Status::Running { phase: Some(phase), pos } if phase.kind == PhaseKind::Scan => {
