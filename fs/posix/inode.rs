@@ -1568,6 +1568,13 @@ pub fn rm_snapshot(trans: &BtreeTrans<'_>, inum: u64, snapshot: u32) -> Result<(
 /// this with a continue in the body of for_each_btree_key_commit(), which
 /// skips the commit and goes on to the next key.
 fn delete_dead_inodes(fs: &Fs) -> Result<(), BchError> {
+    if !fs.flags.get(FsFlag::rw) {
+        if has_deleted_inodes(fs)? {
+            fs.log().info(message!("read-only: unlinked inodes left for a read-write mount to delete"));
+        }
+        return Ok(());
+    }
+
     let trans = crate::btree_trans!(fs);
     trans.write_buffer_flush_sync()?;
 
@@ -1611,6 +1618,12 @@ fn delete_dead_inodes(fs: &Fs) -> Result<(), BchError> {
             return Ok(());
         }
     }
+}
+
+pub(crate) fn has_deleted_inodes(fs: &Fs) -> Result<bool, BchError> {
+    let trans = crate::btree_trans!(fs);
+    let mut iter = BtreeIter::new(&trans, Btree::deleted_inodes, POS_MIN, BtreeIterFlags::ALL_SNAPSHOTS);
+    trans.lockrestart_do(|t| Ok(iter.peek_max_type(t, SPOS_MAX, BtreeIterFlags::ALL_SNAPSHOTS)?.is_some()))
 }
 
 crate::recovery_pass!(delete_dead_inodes => delete_dead_inodes);

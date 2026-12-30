@@ -971,7 +971,8 @@ fn set_may_go_rw(fs: &Fs) -> Result<(), BchError> {
     /* Before going rw, and anything that could start a logged op: */
     logged_ops::note_unfinished(fs)?;
 
-    if passes::go_rw_in_recovery(fs) {
+    if passes::go_rw_in_recovery(fs) ||
+       (fs.flags.get(Flag::may_upgrade_downgrade) && inode::has_deleted_inodes(fs)?) {
         if fs.feature(SbFeature::no_alloc_info) {
             fs.log().info(message!(
                 "mounting a filesystem with no alloc info read-write; will recreate"));
