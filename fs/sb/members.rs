@@ -491,9 +491,24 @@ fn failure_domain_to_text(out: &mut Printbuf, m: &Member) {
     }
 }
 
+pub(crate) fn has_data_update(fs: &Fs, sb: &mut SbLockGuard<'_>) {
+    if !fs.accounting_read_done() {
+        return;
+    }
+    let rcu = read_lock();
+    for ca in fs.devs_rcu(&rcu) {
+        let has_data = ca.has_data_in_usage();
+        sb.fs_member_mut(ca.dev_idx.into()).set_has_data(has_data);
+    }
+}
+
+fn member_has_data<S: SbState>(sb: &Sb<S>, idx: u32) -> DataTypes {
+    sb_member(sb, idx).map_or(DataTypes::empty(), |m| m.has_data()) | sb.dev_has_data(idx)
+}
+
 fn has_data_to_text<S: SbState>(out: &mut Printbuf, sb: &Sb<S>, idx: u32) {
     write!(out, "Has data:\t");
-    data_types_to_text(out, sb.dev_has_data(idx));
+    data_types_to_text(out, member_has_data(sb, idx));
     out.newline();
 }
 
@@ -1412,6 +1427,13 @@ impl Dev {
 
     pub fn has_data(&self) -> DataTypes {
         self.fs().sb_lock().sb().dev_has_data(self.dev_idx.into())
+    }
+
+    pub(crate) fn has_data_in_usage(&self) -> DataTypes {
+        let u = self.usage_read_fast();
+        DataType::ALL.iter().copied()
+            .filter(|&t| t != DataType::free && t.0 <= DataType::stripe.0 && u.buckets[t] != 0)
+            .fold(DataTypes::empty(), |m, t| m | t)
     }
 
     pub fn bucket_valid(&self, b: u64) -> bool {

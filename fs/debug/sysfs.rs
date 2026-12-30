@@ -451,7 +451,7 @@ const DEV: &[Attr<Dev, BchError>] = &[
     Attr::ro(c"zones",                  |ca, out| ca.zones_to_text(out)),
 
     Attr::ro(c"has_data",               |ca, out| {
-        ca.has_data().to_text(out);
+        ca.has_data_in_usage().to_text(out);
         out.newline();
     }),
     Attr::ro(c"io_done",                io_done_to_text),

@@ -649,6 +649,13 @@ fn read_mem_fixups(trans: &TransGuard<'_>) -> Result<(), BchError> {
     Ok(())
 }
 
+impl Fs {
+    pub(crate) fn accounting_read_done(&self) -> bool {
+        self.flags.get(FsFlag::new_fs) ||
+            self.recovery.runner.passes_complete.get().has(RecoveryPass::accounting_read)
+    }
+}
+
 /// The superblock has no user data replicas entries, so may_start() can't
 /// check them: here, each with data is checked against the devices online,
 /// and refused as may_start() refuses - data_intact if it can all be read

@@ -63,7 +63,6 @@ use crate::data::moving::MoveStats;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, Bpos, Btree, DataType, MemberState, REPLICAS_MAX, SbCompat};
 use crate::fs::{Fs, FsFlag, WriteRef};
-use crate::init::passes::RecoveryPass;
 use crate::journal::buckets::set_nr_journal_buckets;
 use crate::locking::{ByteLock, Locked};
 use crate::os::chrdev::{self, Chrdev, Class, Device};
@@ -105,7 +104,7 @@ pub fn fs_ioctl(fs: &Fs, cmd: u32, user: UserPtr) -> Result<isize, BchError> {
             BCH_IOCTL_FS_USAGE::arg(user, |a| fs_usage(fs, a)),
         <BCH_IOCTL_DEV_USAGE as Ioctl>::OPCODE => {
             // before the argument's read, as C had it
-            if !accounting_read_done(fs) {
+            if !fs.accounting_read_done() {
                 return fs.throw(E::EINVAL_ioctl_dev_usage_accounting_not_read);
             }
             BCH_IOCTL_DEV_USAGE::inout(user, |a| dev_usage(fs, a))
@@ -186,17 +185,12 @@ pub fn ioctl_ret(ret: Result<isize, BchError>) -> isize {
 
 /* The queries */
 
-fn accounting_read_done(fs: &Fs) -> bool {
-    fs.flags.get(FsFlag::new_fs) ||
-        fs.recovery.runner.passes_complete.get().has(RecoveryPass::accounting_read)
-}
-
 fn query_uuid(fs: &Fs) -> Result<IoctlQueryUuid, BchError> {
     Ok(IoctlQueryUuid { uuid: __uuid_t { b: fs.sb.user_uuid.each_ref().map(|b| b.get()) } })
 }
 
 fn fs_usage(fs: &Fs, user: UserArg<IoctlFsUsage>) -> Result<(), BchError> {
-    if !accounting_read_done(fs) {
+    if !fs.accounting_read_done() {
         return fs.throw(Errcode::EINVAL_ioctl_fs_usage_accounting_not_read);
     }
     let entries_bytes = user.read()?.replica_entries_bytes;
@@ -227,7 +221,7 @@ fn query_accounting(fs: &Fs, arg: &mut IoctlQueryAccountingV2,
                     dst: impl FnOnce(usize) -> UserSlice) -> Result<(), BchError> {
     use crate::alloc::accounting_format::DiskAccountingType as T;
 
-    if !accounting_read_done(fs) {
+    if !fs.accounting_read_done() {
         return fs.throw(Errcode::EINVAL_ioctl_query_accounting_not_read);
     }
 
@@ -323,7 +317,7 @@ fn dev_usage(fs: &Fs, arg: &mut IoctlDevUsage) -> Result<(), BchError> {
 }
 
 fn dev_usage_v2(fs: &Fs, user: UserVstruct<IoctlDevUsageV2>) -> Result<(), BchError> {
-    if !accounting_read_done(fs) {
+    if !fs.accounting_read_done() {
         return fs.throw(Errcode::EINVAL_ioctl_dev_usage_v2_accounting_not_read);
     }
     let mut arg = user.head()?;

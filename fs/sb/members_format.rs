@@ -161,7 +161,10 @@ pub struct MemberFlags {
     /// btree_bitmap_gc runs when the bitmap marks over the device's btree
     /// times 4 << this - set by each gc, so the next waits for it to double
     #[bits(4)]  btree_bitmap_gc_hysteresis: u8,
-    __:                             u12,
+    /// Informational: the data types it had buckets of at the last superblock
+    /// write - the replicas section has no user data since no_sb_user_data_replicas
+    #[bits(8)]  has_data:           DataTypes,
+    __:                             u4,
 }
 
 #[stable_enum(open)]

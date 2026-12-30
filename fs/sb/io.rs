@@ -2066,6 +2066,7 @@ fn write_prepare(fs: &Fs, sb: &mut SbLockGuard<'_>, cas: &WriteDevs) -> Result<(
     for ca in cas.iter() {
         sb.fs_member_mut(ca.dev_idx.into()).seq = seq;
     }
+    crate::sb::members::has_data_update(fs, sb);
 
     let s = sb.sb_mut();
     s.write_time = Le64::new(UNIX_EPOCH.elapsed().as_secs());
