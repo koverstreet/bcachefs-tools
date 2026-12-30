@@ -9,14 +9,16 @@
 //! is the whole shape of this file. What there is to consent to depends on
 //! whether the data on the missing devices has another copy, which is a reading
 //! of the replicas table against the devices actually here - the kernel's to
-//! make, at the moment it decides. So we attempt the mount and let
-//! may_start() classify its own refusal, as
-//! insufficient_devices_data_intact or insufficient_devices_data_lost.
+//! make, at the moment it decides. So we attempt the mount and let the kernel
+//! classify its own refusal, as insufficient_devices_data_intact or
+//! insufficient_devices_data_lost.
 //!
-//! Attempting is cheap: may_start() is the first thing
-//! Fs::start() does, before recovery reads and sorts the journal, which
-//! after an unclean shutdown is where the time goes. This would not be worth
-//! doing if it were the other way round.
+//! It refuses in one of two places. may_start(), the first thing Fs::start()
+//! does, has the superblock's replicas entries: metadata. User data's are in
+//! accounting, checked when recovery reads it - after the journal, so that
+//! refusal costs a journal read. A mount can be refused at both: answered
+//! intact for metadata, then lost for user data. The second is asked too, as
+//! it's a worse answer to give; one no worse than what was answered isn't.
 //!
 //! The user is then told which of the two situations they are in, and asked
 //! only what is theirs to decide: mount, mount read-only, or don't. Which
@@ -55,7 +57,7 @@ fn degraded_action(sbs: &[(PathBuf, SbHandle)], cli_opts: &OptsGiven) -> Degrade
 /// The kernel decided this; we only relay it. Recomputing it here would mean
 /// reading the superblock's replicas table against the devices we found and
 /// getting the same answer - or, one version skew later, a different one.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Situation {
     /// Every replica set still has a readable copy. Less redundancy, no holes.
     DataIntact,
@@ -148,6 +150,7 @@ pub struct Ask {
     expected: usize,
     opts:     OptsGiven,
     use_udev: bool,
+    answered: Option<Situation>,
 }
 
 impl Ask {
@@ -177,6 +180,7 @@ impl Ask {
             expected,
             opts:     *cli_opts,
             use_udev: cli_opts.mount_trusts_udev_or_default(),
+            answered: None,
         })
     }
 
@@ -195,8 +199,12 @@ impl Ask {
     /// The devices themselves are not named here: may_start() already
     /// printed them, along with everything it knows about each, on its way to
     /// throwing @err.
-    pub fn put(&self, err: &BchError) -> Result<Outcome> {
-        let Some(s) = Situation::of(err) else {
+    fn to_ask(&self, err: &BchError) -> Option<Situation> {
+        Situation::of(err).filter(|&s| self.answered.is_none_or(|a| s > a))
+    }
+
+    pub fn put(&mut self, err: &BchError) -> Result<Outcome> {
+        let Some(s) = self.to_ask(err) else {
             return Ok(Outcome::No);
         };
 
@@ -248,6 +256,7 @@ impl Ask {
         info!("mounting {}with {}",
               if read_only { "read-only " } else { "" }, s.opt());
 
+        self.answered = Some(s);
         Ok(Outcome::Mount { fs_opt: s.opt(), read_only })
     }
 }
@@ -379,7 +388,7 @@ mod tests {
         let ask = Ask {
             name: "home".into(), uuid: Uuid::nil(),
             missing: 1, expected: 3,
-            opts: Default::default(), use_udev: false,
+            opts: Default::default(), use_udev: false, answered: None,
         };
 
         let intact = ask.question(Situation::DataIntact);
@@ -388,5 +397,26 @@ mod tests {
         assert!(intact.contains("still readable"));
 
         assert!(ask.question(Situation::DataLost).contains("reads of it will fail"));
+    }
+
+    #[test]
+    fn asked_again_only_when_its_worse_than_what_was_answered() {
+        let lost   = BchError::from(Errcode::insufficient_devices_data_lost);
+        let intact = BchError::from(Errcode::insufficient_devices_data_intact);
+        let mut ask = Ask {
+            name: "home".into(), uuid: Uuid::nil(),
+            missing: 1, expected: 2,
+            opts: Default::default(), use_udev: false, answered: None,
+        };
+
+        assert_eq!(ask.to_ask(&intact), Some(Situation::DataIntact));
+
+        ask.answered = Some(Situation::DataIntact);
+        assert_eq!(ask.to_ask(&intact), None);
+        assert_eq!(ask.to_ask(&lost), Some(Situation::DataLost));
+
+        ask.answered = Some(Situation::DataLost);
+        assert_eq!(ask.to_ask(&lost), None);
+        assert_eq!(ask.to_ask(&intact), None);
     }
 }

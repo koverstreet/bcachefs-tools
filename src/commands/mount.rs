@@ -641,8 +641,7 @@ struct Attempt {
     /// Members we found. Short of the full set means someone may yet turn up.
     present: HashSet<u8>,
     short:   bool,
-    /// The degraded question, if it is ours to put. Taken once it is answered:
-    /// there is only one question here, and it is asked at most once.
+    /// The degraded question, if it is ours to put.
     ask:     Option<degraded::Ask>,
 }
 
@@ -700,7 +699,7 @@ fn mount_asking_about_degraded(
             Err(e) => e,
         };
 
-        let Some(ask) = &a.ask else { return Err(err.into()) };
+        let Some(ask) = &mut a.ask else { return Err(err.into()) };
 
         match ask.put(&err.code)? {
             degraded::Outcome::Mount { fs_opt, read_only } => {
@@ -711,7 +710,6 @@ fn mount_asking_about_degraded(
                 if read_only {
                     flags |= MountFlags::RDONLY;
                 }
-                a.ask = None;
             }
             // Everything is here now, so this scan does not wait.
             degraded::Outcome::Rescan => {
