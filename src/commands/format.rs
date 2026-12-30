@@ -345,7 +345,7 @@ fn cmd_format(m: ArgMatches) -> Result<()> {
     let passphrase = cfg.passphrase()?;
     let fmt_opts = cfg.format_opts(passphrase.as_ref());
     let mut fs_opts = cfg.fs_opts;
-    let mut initialize = cfg.initialize && passphrase.is_none();
+    let mut initialize = cfg.initialize;
 
     if cfg.source.is_none() {
         if std::env::var_os("BCACHEFS_KERNEL_ONLY").is_some() {
@@ -427,6 +427,12 @@ fn cmd_format(m: ArgMatches) -> Result<()> {
         crate::wrappers::sb_display::sb_to_text_with_names(&mut buf, None, sb.sb(), false, fields, None);
         print!("{}", buf);
     }
+    let key = match &passphrase {
+        Some(p) => Some(p.check(&sb)
+            .ok_or_else(|| anyhow!("the new filesystem's key doesn't open with the passphrase it was made with"))?
+            .passphrase_key),
+        None => None,
+    };
     drop(sb);
 
     // Initialize filesystem
@@ -439,7 +445,7 @@ fn cmd_format(m: ArgMatches) -> Result<()> {
         // Starting and stopping the filesystem log what the kernel would put
         // in dmesg: shown only if it fails. Copying in --source isn't
         // captured - what it says matters either way.
-        let fs = crate::util::stderr_unless_error(|| Fs::open(&dev_paths, open_opts))
+        let fs = crate::util::stderr_unless_error(|| Fs::open_with_key(&dev_paths, open_opts, key.as_ref()))
             .map_err(|e| anyhow!("error opening {}: {}", dev_paths[0].display(), e))?;
 
         if let Some(ref src) = cfg.source {
