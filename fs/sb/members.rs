@@ -71,7 +71,7 @@ use crate::util::projections::TearSafe;
 use crate::util::rcu::{read_lock, ReadGuard};
 use crate::util::refcount::{AtomicRef, PercpuRef, RefGuard, TryRefcount};
 use crate::util::vstructs::{InPlace, Unvalidated, Validated};
-use crate::util::{Bytes, DateTime, HumanReadable, Printbuf, Sectors, ToText};
+use crate::util::{DateTime, HumanReadable, Printbuf, Sectors, ToText};
 use crate::{at, btree_trans, display_via_to_text, fs_inconsistent, message, percpu_field, prt,
     recovery_pass, sb_err_on};
 use cstruct_macros::{stable_enum, MaybeZeroable, Plain, TypeInfo, VolatileValue};
@@ -526,7 +526,8 @@ pub fn member_to_text<S: SbState>(out: &mut Printbuf, m: &Member, sb: &Sb<S>, id
     write!(out, "Rotational:\t{}\n", m.rotational() as u8);
 
     match m.btree_bitmap_shift {
-        s if s < 64 => prt!(out, "Btree allocated bitmap blocksize:\t{}\n", Bytes(1 << s)),
+        s if u32::from(s) < Member::BTREE_BITMAP_SHIFT_MAX =>
+            prt!(out, "Btree allocated bitmap blocksize:\t{}\n", Sectors(1 << s)),
         s           => prt!(out, "Btree allocated bitmap blocksize:\t(invalid shift {s})\n"),
     }
     write!(out, "Btree allocated bitmap:\t{:064b}", m.btree_allocated_bitmap.get());
