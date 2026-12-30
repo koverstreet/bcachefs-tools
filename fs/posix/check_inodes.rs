@@ -406,7 +406,8 @@ fn check_inode<'t>(
             // unlinked file - so delete_dead_inodes runs after logged ops
             // resume. (The online arm isn't reached: check_inodes isn't
             // PASS_ONLINE.)
-            if !on_deleted_list(t, pos)? &&
+            if fs.snapshots.is_leaf(pos.snapshot()).unwrap_or(true) &&
+               !on_deleted_list(t, pos)? &&
                fsck_err!(t, unlinked_inode_not_on_deleted_list,
                          "inode unlinked, but not on deleted list\n{u}")? {
                 t.bit_mod_buffered(Btree::deleted_inodes, pos, true)?;

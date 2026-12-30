@@ -1199,8 +1199,8 @@ fn update_parent_has_children(t: &TransAttempt<'_>, p: Bpos, have_child: bool)
 ///    1. a version first written in this snapshot gets its own
 ///       has_child_snapshot;
 ///    2. from the final old and new keys, the inode goes on the deleted_inodes
-///       list if it's now unlinked and not kept by a descendant, and comes off
-///       it when that's no longer true;
+///       list if it's now unlinked and not kept by a descendant, at a leaf
+///       snapshot, and comes off it when that's no longer true;
 ///    3. an inode made or deleted in a snapshot with a parent updates
 ///       has_child_snapshot on the version it inherited.
 pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), BchError> {
@@ -1230,7 +1230,8 @@ pub fn trigger(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -> Result<(), B
             set_has_child_snapshot(t, op.new.as_s().arm::<Inodes>().expect("an inode made"))?;
         }
 
-        let on_list = |k: BkeySC<'_>| k.arm::<Inodes>().is_some_and(|k| to_delete(k.flags()));
+        let leaf = fs.snapshots.is_leaf(op.new.k().p.snapshot).unwrap_or(true);
+        let on_list = |k: BkeySC<'_>| leaf && k.arm::<Inodes>().is_some_and(|k| to_delete(k.flags()));
         let (was, is) = (on_list(op.old), on_list(op.new.as_sc()));
         if was != is {
             t.bit_mod_buffered(Btree::deleted_inodes, op.new.k().p.into(), is)?;
@@ -1280,6 +1281,10 @@ fn may_delete_deleted_inode(
 
     let fs = t.fs();
     let delete = || t.bit_mod_buffered(Btree::deleted_inodes, p, false).map(|_| DeadInode::Keep);
+
+    if from_deleted_inodes && !fs.snapshots.is_leaf(p.snapshot()).unwrap_or(true) {
+        return delete();
+    }
 
     let mut iter = BtreeIter::new(t, Btree::inodes, p, BtreeIterFlags::CACHED);
     let k = iter.peek_slot(t)?.expect("a slot always has a key");
