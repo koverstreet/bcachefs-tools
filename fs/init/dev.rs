@@ -1258,6 +1258,7 @@ impl StateLockWrite<'_> {
     fn dev_remove_locked(&self, ca: &Dev, fast_device_removal: bool, flags: ForceIf,
                          err: &mut Printbuf) -> Result<DevKobjRef, BchError> {
         let fs = self.fs();
+        let was = ca.mi.state();
 
         let r = (|| {
             /*
@@ -1352,6 +1353,16 @@ impl StateLockWrite<'_> {
                !ca.io_ref_read.is_zero() {
                 self.dev_read_write(ca);
             }
+
+            let now = ca.mi.state();
+            prt!(err, "Device {} not removed, left {now}", ca.name());
+            if now != was {
+                prt!(err, " - the remove set it {now}, from {was}");
+            }
+            if now == MemberState::evacuating {
+                prt!(err, ": reconcile keeps moving its data off. Retry the remove once that's done, or set it rw to keep using it");
+            }
+            err.newline();
         }
         r
     }
