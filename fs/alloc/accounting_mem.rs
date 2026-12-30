@@ -330,21 +330,6 @@ fn read_key(fs: &Fs, entries: &mut Vec<Entry>, k: BkeySC<'_>) -> Result<(), BchE
     let d = a.v().d();
     let pos = DiskAccountingPos::from_bpos(k.k.p);
 
-    if let Some(r) = replicas_entry(&pos).filter(|_| d.iter().any(|&v| v != 0)) {
-        let flags = match fs.opts().degraded() {
-            DegradedAction::very => ForceIf::DEGRADED | ForceIf::LOST,
-            DegradedAction::yes  => ForceIf::DEGRADED,
-            _ => ForceIf::empty(),
-        };
-
-        let mut buf = Printbuf::new();
-        if !can_read_with_devs(r, &fs.devs_online.load_values(), flags, Some(&mut buf)) {
-            fs.missing_devs_to_text(&mut buf);
-            fs.log().err(&buf);
-            return Err(fs.err(Errcode::insufficient_devices_to_start));
-        }
-    }
-
     if !is_mem(&pos) {
         return Ok(());
     }
@@ -664,6 +649,44 @@ fn read_mem_fixups(trans: &TransGuard<'_>) -> Result<(), BchError> {
     Ok(())
 }
 
+/// The superblock has no user data replicas entries, so may_start() can't
+/// check them: here, each with data is checked against the devices online,
+/// and refused as may_start() refuses - data_intact if it can all be read
+/// degraded, else data_lost - for mount.bcachefs to ask about.
+fn devices_sufficient(fs: &Fs) -> Result<(), BchError> {
+    let flags = match fs.opts().degraded() {
+        DegradedAction::very => ForceIf::DEGRADED | ForceIf::LOST,
+        DegradedAction::yes  => ForceIf::DEGRADED,
+        _ => ForceIf::empty(),
+    };
+    let online = fs.devs_online.load_values();
+
+    let mut msg = Printbuf::new();
+    let mut refused = None;
+    {
+        let mark = fs.mark_lock().read();
+        for e in fs.accounting_mem(&mark).entries.iter() {
+            let pos = DiskAccountingPos::from_bpos(e.pos);
+            let Some(r) = replicas_entry(&pos) else { continue };
+            if e.sum(false).iter().all(|&v| v == 0) ||
+               can_read_with_devs(r, &online, flags, Some(&mut msg)) {
+                continue;
+            }
+            let lost = !can_read_with_devs(r, &online, ForceIf::DEGRADED, None);
+            refused = Some(refused.unwrap_or(false) || lost);
+        }
+    }
+
+    let Some(lost) = refused else { return Ok(()) };
+    fs.missing_devs_to_text(&mut msg);
+    fs.log().err(&msg);
+    Err(fs.err(if lost {
+        Errcode::insufficient_devices_data_lost
+    } else {
+        Errcode::insufficient_devices_data_intact
+    }))
+}
+
 /*
  * At startup time, initialize the in memory accounting from the btree (and
  * journal)
@@ -701,6 +724,7 @@ fn read(fs: &Fs) -> Result<(), BchError> {
         fs.accounting_mem_mut(&mut mark).with_entries(|e| *e = entries);
     }
     walked?;
+    devices_sufficient(fs)?;
 
     trans.unlock();
     journal_keys.drop_overwritten(&mut not_rw);

@@ -1383,10 +1383,15 @@ pub fn fs_recovery(fs: &Fs) -> Result<(), BchError> {
 
     error::flush_fsck_errs(fs, true);
 
-    if let Err(e) = ret {
-        let mut msg = fs.log().msg();
-        prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e);
-        fs.emergency_read_only(&mut msg);
+    match ret {
+        // accounting_read's refusal: it said why, and it runs before set_may_go_rw
+        Err(e) if e.matches(Errcode::insufficient_devices_to_start) => {}
+        Err(e) => {
+            let mut msg = fs.log().msg();
+            prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e);
+            fs.emergency_read_only(&mut msg);
+        }
+        Ok(()) => {}
     }
     ret
 }

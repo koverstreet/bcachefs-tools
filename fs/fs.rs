@@ -1481,7 +1481,7 @@ impl Fs {
     pub fn missing_devs_to_text(&self, out: &mut Printbuf) {
         prt!(out, "Missing devices\n");
         for ca in self.members() {
-            if !ca.is_online() && !ca.has_data().is_empty() {
+            if !ca.is_online() {
                 prt!(out, "Device {}\n", ca.dev_idx);
                 out.indent_add(2);
                 dev_to_text_short(out, self.sb_lock().sb(), ca.dev_idx.into());
