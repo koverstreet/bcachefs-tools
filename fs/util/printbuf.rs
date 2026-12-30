@@ -693,7 +693,8 @@ impl fmt::Display for Printbuf {
 /// number.
 pub struct Bytes(pub u64);
 
-/// A size in 512-byte sectors, printed as Bytes.
+/// A size in 512-byte sectors, printed as Bytes - or as sectors, past what
+/// bytes fit in a u64.
 pub struct Sectors(pub u64);
 
 /// A size in bytes, in human-readable units whatever the printbuf's mode -
@@ -715,7 +716,10 @@ impl ToText for Bytes {
 
 impl ToText for Sectors {
     fn to_text(&self, out: &mut Printbuf) {
-        Bytes(self.0 << 9).to_text(out)
+        match self.0.checked_mul(512) {
+            Some(bytes) => Bytes(bytes).to_text(out),
+            None        => { write!(out, "{} sectors", self.0); }
+        }
     }
 }
 
