@@ -13,8 +13,10 @@
 //! and nothing but validate and to_text sees one that hasn't - keys read from
 //! the btree were validated reading them in, and keys being committed are
 //! validated at commit. So there are two ways to read a value: RawNames, which
-//! takes nothing on faith and is for those two alone, and dirent.rs's Dirent,
-//! which reads a valid dirent with nothing to check.
+//! takes nothing on faith and is for those two alone, and a Validated dirent's
+//! names(), with nothing to check. A casefolded dirent's names are sections:
+//! validate's check that they're short of the value's padding is C's, and the
+//! sections' bounds with it.
 
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{BkeyI, BkeySC, In, KeyState, ValidateFlags, BkeyValidateFrom};
@@ -116,7 +118,10 @@ pub struct DirentPlain {}
 
 /// A casefolded dirent's: C's d_cf_name_block - the names' lengths, then the
 /// name and its casefolded form, d_names[].
-#[whole(sections(d_names: [u8] to_end))]
+#[whole(sections(
+    d_name:    [u8] len(d_name_len),
+    d_cf_name: [u8] len(d_cf_name_len),
+))]
 #[repr(C)]
 #[derive(Clone, Copy, MaybeZeroable, TypeInfo)]
 pub struct DirentCf {
@@ -240,7 +245,7 @@ impl Dirent {
                     d_cf_name_len:      (cf.len() as u16).into(),
                 };
                 Either::Right(collect::<In<Self, Validated>, DirentCf<Validated>, _>(
-                    head, collect(lens, name.iter().chain(cf).copied())))
+                    head, DirentCf::with_sections(lens, name.iter().copied(), cf.iter().copied())))
             }
         })
     }
@@ -283,6 +288,18 @@ fn unpadded(names: &[u8]) -> usize {
     names.len() - last.iter().rev().take_while(|&&b| b == 0).count()
 }
 
+impl Dirent<Validated> {
+    pub fn names(&self) -> DirentName<'_> {
+        match self.typed().expect("a dirent's arm, as either d_casefold has one") {
+            DirentNamesRef::plain(p) => DirentName::Plain(OsStr::from_bytes(&p.d_name()[..unpadded(p.d_name())])),
+            DirentNamesRef::casefold(c) => DirentName::Casefolded {
+                name: OsStr::from_bytes(c.d_name()),
+                cf:   OsStr::from_bytes(c.d_cf_name()),
+            },
+        }
+    }
+}
+
 /// A dirent made one arm or the other - d_casefold set as it chooses - to
 /// write its names.
 impl<S: InPlace> Dirent<S> {
@@ -317,7 +334,7 @@ impl<'k> RawNames<'k> {
         let (block, lens) = match k.v().typed().expect("a dirent's arm, as either d_casefold has one") {
             DirentNamesRef::plain(p) => (p.d_name(), None),
             DirentNamesRef::casefold(c) =>
-                (c.d_names(), Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
+                (c.tail_bytes(), Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
         };
         let block_len = unpadded(block);
         let (name_len, cf_len) = lens.unwrap_or((block_len, 0));

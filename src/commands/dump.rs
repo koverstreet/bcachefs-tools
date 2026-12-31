@@ -22,7 +22,7 @@ use bcachefs_kernel::errcode::BchError;
 use bcachefs_kernel::fs::Fs;
 use bcachefs_kernel::os::blkdev;
 use bcachefs_kernel::journal::read::{entry_type, JsetEntryType};
-use bcachefs_kernel::util::vstructs::{cast_plain, plain_bytes_mut, UnvalidatedWalk, Head, SelfSized, Unvalidated};
+use bcachefs_kernel::util::vstructs::{cast_plain, plain_bytes_mut, UnvalidatedWalk, Head, SelfSized, State, Unvalidated};
 
 use crate::commands::opts::preset;
 use crate::qcow2::{self, Qcow2Image, Ranges, range_add, ranges_sort};
@@ -237,12 +237,15 @@ fn sanitize_val(fs: &Fs, mut k: AnyKeyS<'_, Unvalidated>, opts: SanitizeOpts) ->
         DIRENT if opts.sanitize && opts.sanitize_filenames => {
             let Some(d) = k.arm::<Dirent>() else { return false };
             let raw = RawNames::new(d.as_sc());
-            let (casefold, len) = (raw.casefold, raw.name_len + raw.cf_len);
-
+            let (casefold, name_len) = (raw.casefold, raw.name_len);
             let v = d.into_v_mut();
-            let names = if casefold { v.casefold_mut().d_names_mut() } else { v.plain_mut().d_name_mut() };
-            let len = len.min(names.len());
-            names[..len].fill(b'X');
+            if casefold {
+                let c = v.casefold_mut();
+                Unvalidated::or_have(c.d_name_mut()).fill(b'X');
+                Unvalidated::or_have(c.d_cf_name_mut()).fill(b'X');
+            } else {
+                v.plain_mut().d_name_mut()[..name_len].fill(b'X');
+            }
             true
         }
         _ => false,

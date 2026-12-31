@@ -75,9 +75,7 @@ impl<'k> Dirent<'k> {
 impl<'k> From<BkeySC<'k, dirent_format::Dirent<Validated>>> for Dirent<'k> {
     fn from(k: BkeySC<'k, dirent_format::Dirent<Validated>>) -> Self {
         let v = k.v();
-        let names = RawNames::new(k).names()
-            .expect("dirent names within the value, as validate checked");
-        Dirent { k, v, names }
+        Dirent { k, v, names: v.names() }
     }
 }
 
