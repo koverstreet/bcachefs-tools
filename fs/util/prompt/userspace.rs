@@ -38,7 +38,7 @@ use crate::format::{EncryptedKey, Key, Sb};
 use crate::util::plymouth;
 use crate::util::prompt::{Ask, Question, Reply, UNANSWERED};
 use crate::util::Printbuf;
-use log::debug;
+use log::{debug, warn};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::termios;
 use std::io::{self, stdin, BufRead, IsTerminal, Read, Result, Write};
@@ -141,15 +141,20 @@ impl Prompt {
     }
 }
 
-pub fn answer_record(rec: &[u8]) -> Result<String> {
-    let rec = std::str::from_utf8(rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let ask = Ask::from_record(rec);
+pub fn answer_record(rec: &[u8]) -> String {
+    let rec = String::from_utf8_lossy(rec);
+    let ask = Ask::from_record(&rec);
 
-    Ok(match Prompt::detect().map(|p| p.ask(&ask, None)).transpose()? {
-        Some(Answer::Said(reply))            => String::from_utf8_lossy(&reply).into_owned(),
-        Some(Answer::Silence) if ask.silence => String::new(),
-        _                                    => UNANSWERED.to_string(),
-    })
+    let reply = match Prompt::detect().map(|p| p.ask(&ask, None)) {
+        Some(Ok(Answer::Said(reply)))            => String::from_utf8_lossy(&reply).into_owned(),
+        Some(Ok(Answer::Silence)) if ask.silence => String::new(),
+        Some(Err(e)) => {
+            warn!("putting the filesystem's question \"{}\": {e}", ask.prompt);
+            UNANSWERED.to_string()
+        }
+        _ => UNANSWERED.to_string(),
+    };
+    reply + "\n"
 }
 
 fn ask_password_installed() -> bool {

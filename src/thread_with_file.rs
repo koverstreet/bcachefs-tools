@@ -8,9 +8,9 @@
 //! where the filesystem's side is written.
 //!
 //! What the filesystem says passes through unchanged, but for its questions:
-//! those come framed (fs/util/prompt.rs), and are put here as any of ours are -
-//! on the terminal, or through systemd's agents - the answer written back as a
-//! line. stdin goes to the filesystem only as those answers: forwarded as it
+//! those come framed, and fs/util/prompt.rs takes them out and puts them as any
+//! of ours, the answer written back as a line. stdin goes to the filesystem
+//! only as those answers: forwarded as it
 //! came, a line typed ahead would answer the next question before it was
 //! shown, and every answer after it would be one question late.
 //!
@@ -25,8 +25,7 @@ use std::{
     time::Duration,
 };
 
-use bcachefs_kernel::util::prompt::{self, RECORD_END, RECORD_START};
-use log::warn;
+use bcachefs_kernel::util::prompt::{answer_record, Framing, Said};
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     fs::{fcntl_getfl, fcntl_setfl, OFlags},
@@ -65,16 +64,13 @@ fn write_all(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// The filesystem's side: where what it says goes, and what it's said so far
-/// of a question it's part way through.
 struct Conversation<'a> {
-    fd:       BorrowedFd<'a>,
-    out:      BorrowedFd<'a>,
-    question: Option<Vec<u8>>,
+    fd:      BorrowedFd<'a>,
+    out:     BorrowedFd<'a>,
+    framing: Framing,
 }
 
 impl Conversation<'_> {
-    /// What's readable on the fd, passed on - and a question in it, answered.
     /// `Ok(true)` on end of file.
     fn hear(&mut self) -> io::Result<bool> {
         let mut buf = [0u8; 4096];
@@ -85,33 +81,13 @@ impl Conversation<'_> {
             Err(e) => return Err(e.into()),
         };
 
-        for chunk in buf[..n].split_inclusive(|&b| b == RECORD_START || b == RECORD_END) {
-            let (text, mark) = match chunk.split_last() {
-                Some((&m, text)) if m == RECORD_START || m == RECORD_END => (text, Some(m)),
-                _ => (chunk, None),
-            };
-            match &mut self.question {
-                Some(q) => q.extend_from_slice(text),
-                None    => write_all(self.out, text)?,
-            }
-            match mark {
-                Some(RECORD_START) => self.question = Some(Vec::new()),
-                Some(RECORD_END)   => if let Some(q) = self.question.take() { self.answer(&q)? },
-                _ => {}
+        for said in self.framing.split(&buf[..n]) {
+            match said {
+                Said::Text(t)     => write_all(self.out, t)?,
+                Said::Question(q) => write_all(self.fd, answer_record(&q).as_bytes())?,
             }
         }
         Ok(false)
-    }
-
-    /// A question that couldn't be put still gets its reply - none - or the
-    /// filesystem would wait on it forever.
-    fn answer(&self, q: &[u8]) -> io::Result<()> {
-        let mut reply = prompt::answer_record(q).unwrap_or_else(|e| {
-            warn!("putting the filesystem's question: {e}");
-            prompt::UNANSWERED.to_string()
-        });
-        reply.push('\n');
-        write_all(self.fd, reply.as_bytes())
     }
 }
 
@@ -131,7 +107,7 @@ pub fn relay(
     // after it mustn't wait
     fcntl_setfl(fd, fcntl_getfl(fd)? | OFlags::NONBLOCK)?;
 
-    let mut c = Conversation { fd, out, question: None };
+    let mut c = Conversation { fd, out, framing: Framing::default() };
 
     loop {
         let timeout = display.as_deref().map(|d| {

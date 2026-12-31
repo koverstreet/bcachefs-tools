@@ -1,11 +1,14 @@
 //! Putting a question to whoever is at the machine.
 //!
 //! A question is a [`Question`], answered by one of its [`Choice`]s; where it
-//! goes is a [`Prompt`]. In userspace that's the terminal, or systemd's
-//! password agents. In the kernel it's the stdio redirect of whoever's running
-//! us, the question rendered and framed as a record ([`Question::record()`]):
-//! the redirect's other end, src/thread_with_file.rs's relay, shows it as the
-//! tools would and writes back what was said, for the kernel to parse.
+//! goes is a [`Prompt`]. In userspace that's the terminal, systemd's password
+//! agents, or plymouth. In the kernel it's the stdio redirect of whoever's
+//! running us, the question rendered and framed as a record
+//! ([`Question::record()`]) in the text passing through: the redirect's other
+//! end, src/thread_with_file.rs's relay, takes the records back out
+//! ([`Framing`]), asks them as the tools would, and writes back what was said
+//! - or UNANSWERED where it couldn't ask, the kernel waiting on a reply - for
+//! the kernel to parse.
 //!
 //! Userspace puts a question as an [`Ask`]: rendered, or read back from a
 //! record - a field it doesn't know is a newer kernel's - or a passphrase's,
@@ -74,12 +77,9 @@ pub enum Reply<A> {
     Unanswered,
 }
 
-/// A question's framing, in a stdio redirect: SOH, its fields separated by US,
-/// ETX.
-pub const RECORD_START: u8 = 0x01;
-pub const RECORD_END: u8 = 0x03;
+const RECORD_START: u8 = 0x01;
+const RECORD_END: u8 = 0x03;
 const US: char = '\x1f';
-/// The reply line that's no answer: EOT.
 pub const UNANSWERED: &str = "\x04";
 
 /// @s, if it's one character.
@@ -185,6 +185,43 @@ impl<'a> Ask<'a> {
     }
 }
 
+#[cfg(not(kernel))]
+pub enum Said<'a> {
+    Text(&'a [u8]),
+    Question(Vec<u8>),
+}
+
+#[cfg(not(kernel))]
+#[derive(Default)]
+pub struct Framing(Option<Vec<u8>>);
+
+#[cfg(not(kernel))]
+impl Framing {
+    pub fn split<'a>(&'a mut self, buf: &'a [u8]) -> impl Iterator<Item = Said<'a>> + 'a {
+        buf.split_inclusive(|&b| b == RECORD_START || b == RECORD_END).filter_map(move |chunk| {
+            let (text, mark) = match chunk.split_last() {
+                Some((&m, text)) if m == RECORD_START || m == RECORD_END => (text, Some(m)),
+                _ => (chunk, None),
+            };
+            let said = match &mut self.0 {
+                Some(q) => {
+                    q.extend_from_slice(text);
+                    None
+                }
+                None => (!text.is_empty()).then_some(Said::Text(text)),
+            };
+            match mark {
+                Some(RECORD_START) => {
+                    self.0 = Some(Vec::new());
+                    said
+                }
+                Some(RECORD_END) => self.0.take().map(Said::Question).or(said),
+                _ => said,
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +247,21 @@ mod tests {
         assert!(q.parse("maybe").is_none());
         assert!(q.parse("").is_none());
         assert!(question(Some(1)).parse("\n") == Some(1));
+    }
+
+    #[test]
+    fn a_record_split_across_reads() {
+        let mut framing = Framing::default();
+        let (mut text, mut questions) = (Vec::new(), Vec::new());
+        for buf in [&b"before\x01prompt=fix?"[..], b"\x1fbrief=[y]\x03after"] {
+            for said in framing.split(buf) {
+                match said {
+                    Said::Text(t)     => text.extend_from_slice(t),
+                    Said::Question(q) => questions.push(q),
+                }
+            }
+        }
+        assert_eq!(text, b"beforeafter");
+        assert_eq!(questions, [b"prompt=fix?\x1fbrief=[y]".to_vec()]);
     }
 }
