@@ -410,23 +410,21 @@ fn ask_answer(fs: &Fs, trans: Option<&TransAttempt<'_>>, q: &Question<'_, Answer
     }
 }
 
-/// The answer on stdin, or through an agent; its end is fatal.
 #[cfg(not(kernel))]
 fn ask_answer(fs: &Fs, _: Option<&TransAttempt<'_>>, q: &Question<'_, Answer>) -> Answer {
-    let reply = match Prompt::detect() {
-        Some(p) => p.put(q, None).ok(),
+    let why = match Prompt::detect() {
         None => {
             fs.log().user(q.prompt.as_bytes());
-            None
+            crate::util::prompt::NO_ONE_TO_ASK.to_string()
         }
+        Some(p) => match p.put(q, None) {
+            Ok(Reply::Answer(a)) => return a,
+            Ok(_)  => "input ended, or the prompt was declined".to_string(),
+            Err(e) => format!("error asking: {e}"),
+        },
     };
-    match reply {
-        Some(Reply::Answer(a)) => a,
-        _ => {
-            std::eprintln!("error reading from standard input");
-            std::process::exit(1);
-        }
-    }
+    std::eprintln!("fsck question unanswered: {why}; exiting");
+    std::process::exit(1);
 }
 
 /// @question asked, ending ", @action": the answer, with @trans relocked - a
