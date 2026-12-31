@@ -166,6 +166,14 @@ fn sole_tail(sections: &[Section]) -> Option<&Section> {
     }
 }
 
+/// If @sections is one array, of an element at a time, from the fields to
+/// the end: #[typeinfo_tail], for derive(TypeInfo) to describe it.
+pub(crate) fn typeinfo_tail(sections: &[Section]) -> Option<TokenStream> {
+    let s = sole_tail(sections).filter(|s| s.per.is_none())?;
+    let (name, elem) = (&s.name, s.array_elem()?);
+    Some(quote!(#[::cstruct_macros::typeinfo_tail(#name: #elem)]))
+}
+
 /// If @sections is one, from the fields to the end: the tail's type, in state
 /// S and Validated - a List that ends at end(FIELD) ending at @end_ty, its
 /// ListEnd.

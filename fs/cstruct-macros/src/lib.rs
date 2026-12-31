@@ -155,9 +155,23 @@ pub fn type_name(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -
     })
 }
 
+/// `#[typeinfo_tail(NAME: ELEM)]`, before the derives: a #[whole] type's one
+/// section, an array to the end of the value - its tail, after the fields.
+/// TypeInfo gets it as #[typeinfo_tail_of(..)], as #[type_name] passes its
+/// name, and describes it as a VarTail.
+#[proc_macro_attribute]
+pub fn typeinfo_tail(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    expand_syn("#[typeinfo_tail]", || {
+        let attr = proc_macro2::TokenStream::from(attr);
+        let mut item: syn::DeriveInput = syn::parse(item)?;
+        item.attrs.push(syn::parse_quote!(#[typeinfo_tail_of(#attr)]));
+        Ok(quote!(#item))
+    })
+}
+
 /// `#[derive(TypeInfo)]`: runtime type information for a struct or union, for
 /// kvdb - see typeinfo.rs.
-#[proc_macro_derive(TypeInfo, attributes(type_name_of))]
+#[proc_macro_derive(TypeInfo, attributes(type_name_of, typeinfo_tail_of))]
 pub fn derive_type_info(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand("#[derive(TypeInfo)]", || typeinfo::derive(input.into()))
 }

@@ -4,7 +4,9 @@
 //!
 //! INFO describes every field: name, offset (`offset_of!`, so the compiler
 //! guarantees it) and kind. The fields are cstruct.rs's parse, and a field's
-//! kind is its type's, cstruct::field_type().
+//! kind is its type's, cstruct::field_type(). A #[whole] type's one section,
+//! an array to the end of the value, comes from #[whole] as
+//! #[typeinfo_tail_of] and is described after the fields, as a VarTail.
 //!
 //! Field types it can't describe - pointers, function pointers,
 //! kernel-internal structs - are Opaque rather than an error, so deriving it
@@ -56,9 +58,43 @@ pub(crate) fn derive(input: TokenStream) -> Result<TokenStream, String> {
                 }
             });
         }
+        fields.extend(section_tail(&def)?);
     }
 
     Ok(info(inst, &def.generics, def.name(), shape, &fields))
+}
+
+/// Where sections.rs places it: the fields' end, rounded up to ELEM's
+/// alignment.
+fn section_tail(def: &crate::cstruct::StructDef) -> Result<Option<TokenStream>, String> {
+    let Some(attr) = def.attrs.iter().find(|a| a.path().is_ident("typeinfo_tail_of")) else {
+        return Ok(None);
+    };
+    let (name, elem) = attr.parse_args_with(|i: syn::parse::ParseStream<'_>| {
+        let name: Ident = i.parse()?;
+        i.parse::<syn::Token![:]>()?;
+        Ok((name, i.parse::<syn::Type>()?))
+    }).map_err(|e| format!("#[typeinfo_tail_of(NAME: ELEM)]: {e}"))?;
+
+    let end = match def.fields.last() {
+        Some(l) => {
+            let (field, fty) = (&l.ident, &l.ty);
+            quote!(::core::mem::offset_of!(Self, #field) + ::core::mem::size_of::<#fty>())
+        }
+        None => quote!(0usize),
+    };
+    let elem_kind = kind(&elem, false);
+    let name = name.to_string();
+    Ok(Some(quote! {
+        crate::typeinfo::FieldInfo {
+            name: #name,
+            offset: (#end).next_multiple_of(::core::mem::align_of::<#elem>()),
+            kind: crate::typeinfo::FieldKind::VarTail {
+                elem: &#elem_kind,
+                stride: ::core::mem::size_of::<#elem>(),
+            },
+        }
+    }))
 }
 
 /// The TypeInfo impl for @ty, with @generics, named @name, its Shape @shape:

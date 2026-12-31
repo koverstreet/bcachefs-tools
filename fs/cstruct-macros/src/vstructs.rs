@@ -1405,7 +1405,11 @@ fn sized_family(def: &StructDef, item: TokenStream, grew: Option<(&Ident, usize)
     let is_plain = derives.iter().any(|d| d == "Plain");
     let fl = crate::tokens::derived(name, "floor");
 
-    let mut out = rename_struct(item, def, &written)?;
+    let mut out = match derives.iter().any(|d| d == "TypeInfo") {
+        true  => crate::sections::typeinfo_tail(sections).unwrap_or_default(),
+        false => TokenStream::new(),
+    };
+    out.extend(rename_struct(item, def, &written)?);
     let (shape, methods, doc, generic_doc) = match grew {
         None => whole_in_place(def, &written, sections),
         Some((from, at)) => {

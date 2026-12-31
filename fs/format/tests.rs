@@ -354,6 +354,35 @@ mod typeinfo {
         ));
     }
 
+    /// A #[whole] type's one section to the end is its tail, as a trailing
+    /// `[T; 0]` was: a damage key's entries, each a u128 bitfield whose
+    /// last_error_time crosses bit 64.
+    #[test]
+    fn section_tail() {
+        let info = <crate::init::damage_format::Damage as TypeInfo>::INFO;
+        let entries = info.fields.iter().find(|f| f.name == "entries").unwrap();
+        assert!(matches!(entries.kind, FieldKind::VarTail { stride: 16, .. }));
+        assert_eq!(entries.offset, 0);
+
+        let mut buf = [0u8; 32];
+        let field = |path| resolve_with_bits(info, path).unwrap();
+        let (id, nr, last) = (field("entries[1].v.id"), field("entries[1].v.nr"),
+                              field("entries[1].v.last_error_time"));
+        assert_eq!(last.offset, 16);
+
+        write_scalar(&mut buf, &id, 10).unwrap();
+        write_scalar(&mut buf, &nr, 1).unwrap();
+        write_scalar(&mut buf, &last, (1 << 40) - 1).unwrap();
+        assert_eq!(read_scalar(&buf, &id).unwrap(), 10);
+        assert_eq!(read_scalar(&buf, &nr).unwrap(), 1);
+        assert_eq!(read_scalar(&buf, &last).unwrap(), (1 << 40) - 1);
+        assert_eq!(&buf[16..32], &(10u128 | 1 << 16 | ((1u128 << 40) - 1) << 48).to_le_bytes());
+        assert_eq!(&buf[..16], &[0; 16]);
+
+        // the whole word is wider than a scalar
+        assert!(matches!(read_scalar(&buf, &field("entries[1].v")), Err(AccessError::NotScalar)));
+    }
+
     #[test]
     fn scalar_roundtrip() {
         let info = snapshot_info();
