@@ -545,6 +545,11 @@ impl<'a> PinsRead<'a> {
 
     fn set_locked(&self, old: Option<&PinList>, new: &PinList, new_lists: &mut PinLists,
                   pin: &Pin, seq: u64, ty: PinType) -> bool {
+        /*
+         * New count before the old one drops: update_last_seq() reads counts
+         * without the lists' locks, and between the two would walk past both
+         */
+        new.count.fetch_add(1, Relaxed);
         let reclaim = old.is_some_and(|old| self.drop_locked(old, pin));
 
         /* inactive <=> on no list - or the push below corrupts the old one */
@@ -554,7 +559,6 @@ impl<'a> PinsRead<'a> {
                        pin.name());
         }
 
-        new.count.fetch_add(1, Relaxed);
         pin.seq.set(seq);
         self.locked(pin, new_lists).pin_type.set(ty);
 
