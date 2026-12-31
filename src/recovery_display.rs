@@ -368,8 +368,25 @@ fn fmt_elapsed(d: Duration) -> String {
 }
 
 fn truncate(s: &mut String, cols: usize) {
-    if s.len() > cols {
-        s.truncate(cols.saturating_sub(4));
+    if s.chars().count() > cols {
+        let end = s.char_indices().nth(cols.saturating_sub(4)).map_or(s.len(), |(i, _)| i);
+        s.truncate(end);
         s.push_str(" ...");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate;
+
+    #[test]
+    fn truncate_cuts_on_a_character() {
+        let mut s = "Recovering /dev/disk/by-label/données: 3 of 40 passes".to_string();
+        truncate(&mut s, 39);
+        assert_eq!(s, "Recovering /dev/disk/by-label/donné ...");
+
+        let mut s = "é".repeat(40);
+        truncate(&mut s, 20);
+        assert_eq!(s.chars().count(), 20);
     }
 }
