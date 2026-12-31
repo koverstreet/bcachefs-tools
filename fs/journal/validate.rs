@@ -303,8 +303,8 @@ enum Size {
 /// A journal entry type's checks, made on its bytes as read and repaired
 /// there, and how it prints.
 trait EntryOps: ArmRef + Plain {
-    /// Checked before validate(): one that's bad is nulled. Any, for a type
-    /// whose validate() checks it.
+    /// Checked before validate(), as is that the bytes are one of the type: an
+    /// entry that fails is nulled. Any, for a type any entry's whole u64s are.
     const SIZE: Size = Size::Any;
 
     fn validate(_ctx: &mut Ctx<'_>, _e: &mut [u8]) -> Result<(), BchError> {
@@ -321,11 +321,16 @@ trait EntryOps: ArmRef + Plain {
 }
 
 fn entry_validate<A: EntryOps + ?Sized>(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
-    let len = e.len() - HEAD;
+    const {
+        assert!(!matches!(A::SIZE, Size::Any) ||
+                (A::MIN_BYTES == 0 && 8 % A::ALIGN == 0 && 8 % size_of::<A::Elem>() == 0),
+                "Size::Any, of a type that not every entry's whole u64s are");
+    }
+    let (len, fits) = (e.len() - HEAD, A::arm_len(&e[HEAD..]).is_some());
     let bad = match A::SIZE {
         Size::Any          => None,
-        Size::Exactly(err) => (len != A::MIN_LEN).then_some((err, "")),
-        Size::AtLeast(err) => (len < A::MIN_LEN).then_some((err, "at least ")),
+        Size::Exactly(err) => (len != A::MIN_LEN || !fits).then_some((err, "")),
+        Size::AtLeast(err) => (!fits).then_some((err, "at least ")),
     };
     if let Some((err, at_least)) = bad {
         ctx.err(err, &message!("bad size {len}, expected {at_least}{}", A::MIN_LEN))?;
@@ -435,6 +440,8 @@ fn data_usage_replicas(v: &[u8]) -> Option<SbEntry<'_>> {
 }
 
 impl EntryOps for JsetEntryDataUsage<Unvalidated> {
+    const SIZE: Size = Size::AtLeast(id::journal_entry_data_usage_bad_size);
+
     fn validate(ctx: &mut Ctx<'_>, e: &mut [u8]) -> Result<(), BchError> {
         let Some(r) = data_usage_replicas(&e[HEAD..]) else {
             ctx.err(id::journal_entry_data_usage_bad_size, &message!("invalid journal entry usage: bad size"))?;
