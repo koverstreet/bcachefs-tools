@@ -76,8 +76,7 @@ mod vstructs {
         let mut e = entry(1);
         e.type_ = JsetEntryType::data_usage.0 as u8;
         put(&mut buf, 0, &e);
-        // SAFETY: as above
-        let e = unsafe { JsetEntry::<Unvalidated>::from_bytes(bytes(&buf)).unwrap().assume_validated() };
+        let e = JsetEntry::<Unvalidated>::from_bytes(bytes(&buf)).unwrap();
         assert_eq!(e.as_bytes().len(), 16);
         assert!(e.typed().is_err());
     }

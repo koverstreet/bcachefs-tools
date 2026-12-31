@@ -2576,7 +2576,7 @@ mod tests {
         for (i, d) in sb.field_resize::<Ctrs>(sb_field_u64s::<Ctrs>(3)).unwrap().d_mut().iter_mut().enumerate() {
             *d = (100 + i as u64).into();
         }
-        sb.field_resize::<E>(sb_field_u64s::<E>(2) + 1);
+        sb.field_resize_id(SbFieldType::errors_v2, sb_field_u64s::<E>(2) + 1);
         sb_copy(&sb)
     }
 

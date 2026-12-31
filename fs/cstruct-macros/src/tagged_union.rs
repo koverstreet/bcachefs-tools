@@ -808,8 +808,8 @@ impl Gen<'_> {
                     let (t, len) = (self.ty(), ::core::mem::size_of_val(self));
                     let p = (self as *mut Self).cast::<u8>();
                     match t {
-                        #(#consts if len == ::core::mem::size_of::<#tys>() &&
-                                     p as usize % ::core::mem::align_of::<#tys>() == 0 =>
+                        #(#consts if S::check(len == ::core::mem::size_of::<#tys>() &&
+                                              p as usize % ::core::mem::align_of::<#tys>() == 0, || ()).is_ok() =>
                             return #en_mut::#names(unsafe { &mut *p.cast::<#tys>() }),)*
                         _ => {}
                     }
@@ -894,8 +894,9 @@ impl Gen<'_> {
 
                 /// The arm its tag selects, over its bytes - as many as its count
                 /// says, as its ArmRef has it: Err(the tag) if it isn't one of
-                /// ours, or the bytes are fewer than any valid one's. One shorter
-                /// than its type is an older version, its missing fields zero.
+                /// ours, or, Unvalidated, the bytes can't be one - a Validated
+                /// one's are, as validate checked. One shorter than its type is an
+                /// older version, its missing fields zero.
                 #vis fn typed(&self) -> Result<#en_ref<'_, S>, #tag_enum>
                 where
                     #(#arms_in_s)*
@@ -915,7 +916,7 @@ impl Gen<'_> {
                         return None;
                     }
                     let b = self.payload();
-                    let len = A::arm_len(b)?;
+                    let len = S::check_some(A::arm_len(b), || ()).ok()?;
                     Some(unsafe { &*A::from_raw(b.as_ptr(), len) })
                 }
 
@@ -927,7 +928,7 @@ impl Gen<'_> {
                     if #get_tag != A::TAG || !A::WRITABLE {
                         return None;
                     }
-                    let len = A::arm_len(self.payload())?;
+                    let len = S::check_some(A::arm_len(self.payload()), || ()).ok()?;
                     Some(unsafe { &mut *A::from_raw_mut((self as *mut Self).cast::<u8>().add(#head), len) })
                 }
             }
