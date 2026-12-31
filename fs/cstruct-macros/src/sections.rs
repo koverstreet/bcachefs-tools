@@ -44,12 +44,13 @@
 //! check_sections() before the type's own validate: each section within the
 //! value, none starting before the one before it ends, each a whole number of
 //! its alignment long - so a reference to it, a nested value's especially,
-//! claims no bytes past it - then each section's own check_sections(). A
-//! value we make, we lay out with __lay_out() - each section right after the
-//! one before, at its alignment, the at() offsets set to match - in the
-//! constructor, with_sections(), which also checks each len() section
-//! against its init, and in splice_NAME(). The checks and the moves are
-//! vstructs', generic.
+//! claims no bytes past it - then each section's own check_sections(). The
+//! value's length the ranges are within is size_of_val(): what a reference to
+//! it claims, as Unsized has it. A value we make, we lay out with
+//! __lay_out() - each section right after the one before, at its alignment,
+//! the at() offsets set to match - in the constructor, with_sections(), which
+//! also checks each len() section against its init, and in splice_NAME(). The
+//! checks and the moves are vstructs', generic.
 
 use proc_macro2::{Group, Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote, ToTokens};
@@ -347,13 +348,13 @@ fn accessors(tail: &TokenStream, name: &Ident, p: &Plan<'_>) -> TokenStream {
         impl<S: #vs::InPlace> #name<S> {
             #[inline]
             pub fn #n(&self) -> #ret {
-                let r = self.#at_fn(#tail + self._sections.len())#q;
+                let r = self.#at_fn(::core::mem::size_of_val(self))#q;
                 #some(S::checked(#get))
             }
 
             #[inline]
             pub fn #n_mut(&mut self) -> #ret_mut {
-                let r = self.#at_fn(#tail + self._sections.len())#q;
+                let r = self.#at_fn(::core::mem::size_of_val(self))#q;
                 #some(S::checked(#get_mut))
             }
         }
@@ -430,7 +431,7 @@ fn splice(tail: &TokenStream, name: &Ident, ty: &Ident, plans: &[Plan<'_>], k: u
                 let (t_at, t_len) = ((&raw const *t).cast::<u8>() as usize, ::core::mem::size_of_val(t));
                 let v = x(t);
                 let x_at = (&raw const *v).cast::<u8>() as usize - t_at;
-                let len = #tail + v._sections.len();
+                let len = ::core::mem::size_of_val(v);
                 assert!(x_at + len == t_len, #end_msg);
 
                 let old = [#(#old),*];
@@ -465,7 +466,7 @@ fn check(tail: &TokenStream, name: &Ident, plans: &[Plan<'_>]) -> TokenStream {
     quote! {
         impl<S: #vs::InPlace> #vs::Sections for #name<S> {
             fn check_sections(&self) -> Result<(), #vs::VStructError> {
-                let len = #tail + self._sections.len();
+                let len = ::core::mem::size_of_val(self);
                 #vs::check_sections(#tail, len, [#(#ranges),*])?;
                 #(#nested)*
                 Ok(())
