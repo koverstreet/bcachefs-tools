@@ -301,6 +301,7 @@ pub struct ExtentPtr {
 }
 
 #[bitfield(u64)]
+#[derive(PartialEq, Eq)]
 pub struct ExtentStripePtr {
     #[bits(5, default = ExtentEntryType::stripe_ptr,
            from = ExtentEntryType::from_one_hot, into = ExtentEntryType::one_hot)]

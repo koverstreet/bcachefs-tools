@@ -43,7 +43,7 @@ use crate::data::ec::format::Stripe;
 use crate::data::ec::stripe::{ptr_matches_stripe, ptr_matches_stripe_m};
 use crate::data::extents::ExtentPtrDecoded;
 use crate::data::extents_format::{Extent, ExtentPtr, ExtentStripePtr, Reservation};
-use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, Ptrs};
+use crate::data::ptrs::{BkeyVPtrs, BtreePtrs, DecodedPtr, PtrBits, Ptrs};
 use crate::data::reconcile::needs_reconcile::extent_trigger_set_needs_reconcile;
 use crate::data::reconcile::trigger::trigger_extent_reconcile;
 use crate::data_structures::array_vec::ArrayVec;
@@ -526,10 +526,24 @@ fn trigger_pointer_dev_missing(fs: &Fs, k: BkeySC<'_>, dev: u32, insert: bool) -
     fs.dev_missing_bkey_msg(k, dev, &mut msg)
 }
 
+/// The pointers @old and @new both have, at the same index, in extents of the
+/// same size: each one's bucket counts the same for both. Not cached ones,
+/// which may be stale: only their alloc keys say.
+#[inline(never)]
+fn ptrs_in_both(fs: &Fs, old: BkeySC<'_, Ptrs>, new: BkeySC<'_, Ptrs>) -> PtrBits {
+    let mut both = PtrBits::ZERO;
+    if old.k.size == new.k.size {
+        for (i, (a, b)) in (0..both.len()).zip(old.ptrs_decoded(fs).zip(new.ptrs_decoded(fs))) {
+            both.set(i, !a.p.ptr.cached() && (a.p.ptr, a.p.crc, a.p.ec) == (b.p.ptr, b.p.crc, b.p.ec));
+        }
+    }
+    both
+}
+
 /// A pointer's bucket - its sectors and its backpointer - in the alloc key,
 /// and in gc's copy with gc. Returns the pointer's sectors on disk, negative
 /// going out.
-fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>,
+fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>, in_both: bool,
                    d: &DecodedPtr<'_>, flags: UpdateTriggerFlags) -> Result<i64, BchError> {
     let fs = t.fs();
     let p = &d.p;
@@ -569,8 +583,12 @@ fn trigger_pointer(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>
     }
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {
-        t.start_alloc_update(bucket, UpdateTriggerFlags::empty(),
-                             |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a.v_mut()))?;
+        // in both keys, the alloc key would end up as it is: not worth a btree
+        // node read to find that out
+        if !in_both {
+            t.start_alloc_update(bucket, UpdateTriggerFlags::empty(),
+                                 |a| mark_pointer(t, &ca, k, p, bp_data_type, sectors, a.v_mut()))?;
+        }
         bucket_backpointer_mod(t, k, &mut bp, insert)?;
     }
 
@@ -658,7 +676,7 @@ fn trigger_stripe_ptr(t: &TransAttempt<'_>, k: BkeySC<'_>, ec: ExtentStripePtr, 
 /// pointer's bucket and stripe, then the key's accounting - replicas,
 /// compression, its snapshot's, and its btree's or inode's.
 fn trigger_extent_key(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_, Ptrs>,
-                      flags: UpdateTriggerFlags) -> Result<(), BchError> {
+                      in_both: PtrBits, flags: UpdateTriggerFlags) -> Result<(), BchError> {
     let fs = t.fs();
     let gc = flags.contains(UpdateTriggerFlags::GC);
     let insert = !flags.contains(UpdateTriggerFlags::OVERWRITE);
@@ -680,9 +698,10 @@ fn trigger_extent_key(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<
     let mut compression_type = CompressionType::none;
     let mut compression = one_extent;
 
+    let mut in_both = in_both.into_iter();
     for d in k.ptrs_decoded(fs) {
         let p = &d.p;
-        let disk_sectors = match trigger_pointer(t, btree, level, k.into(), &d, flags) {
+        let disk_sectors = match trigger_pointer(t, btree, level, k.into(), in_both.next().unwrap_or(false), &d, flags) {
             Ok(s) => s,
             // only a cached pointer is ever stale: it isn't counted
             Err(e) if e.matches(Errcode::cached_ptr_stale) => continue,
@@ -763,11 +782,13 @@ pub(crate) fn trigger_extent(t: &TransAttempt<'_>, op: &mut TriggerOp<'_, '_>) -
     }
 
     // either deleted, or of this trigger's type
-    if let Some(old) = op.old.arm::<Ptrs>() {
-        trigger_extent_key(t, op.btree, op.level, old, op.flags - UpdateTriggerFlags::INSERT)?;
+    let (old, new) = (op.old.arm::<Ptrs>(), BkeySC::from(&op.new).arm::<Ptrs>());
+    let in_both = old.zip(new).map_or(PtrBits::ZERO, |(old, new)| ptrs_in_both(t.fs(), old, new));
+    if let Some(k) = old {
+        trigger_extent_key(t, op.btree, op.level, k, in_both, op.flags - UpdateTriggerFlags::INSERT)?;
     }
-    if let Some(new) = BkeySC::from(&op.new).arm::<Ptrs>() {
-        trigger_extent_key(t, op.btree, op.level, new, op.flags - UpdateTriggerFlags::OVERWRITE)?;
+    if let Some(k) = new {
+        trigger_extent_key(t, op.btree, op.level, k, in_both, op.flags - UpdateTriggerFlags::OVERWRITE)?;
     }
 
     trigger_extent_reconcile(t, op)
