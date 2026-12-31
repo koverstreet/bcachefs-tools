@@ -1,15 +1,32 @@
 //! The block mount.bcachefs draws while a filesystem is coming up.
 //!
-//! Until the mount returns there is no sysfs and nothing in its own output to
-//! say whether recovery is working or wedged; BCH_IOCTL_RECOVERY_STATUS is the
-//! only thing that can say.
+//! Until the mount returns there's no sysfs, and nothing else says whether
+//! recovery is working or wedged: BCH_IOCTL_RECOVERY_STATUS is the only
+//! source. Drawing and polling go together - the kernel stops logging progress
+//! to dmesg once anything reads that ioctl. It answers ENODEV but while a
+//! filesystem is coming up on this channel, and ENOTTY on a kernel without it.
+//! Elapsed time counts from the first status read; the numbers are an interval
+//! stale, poll() on the fd meaning text to read, not progress.
 //!
-//! Whether we draw decides whether we poll at all: the kernel stops logging
-//! progress to dmesg as soon as anything reads that ioctl, on the grounds that
-//! whoever read it is showing it.
+//! Sinks, by rows: plymouth, where a display-message replaces the last; a
+//! terminal, redrawn in one write lest the gap show, each line truncated to
+//! its width - a wrapped one breaks the redraw's cursor arithmetic - and a
+//! width under 20 taken as 80, a serial console or hvc0 with no winsize
+//! saying 0; and the console, 80 wide and one line with no newline, systemd
+//! drawing its own there (task #249). The
+//! console only while /run/systemd/show-status says PID 1 is showing status,
+//! so `quiet` still means quiet, and by one filesystem at a time, under a
+//! flock retaken each draw so the next picks it up. Twice a second: systemd
+//! repaints its job line every 333ms over ours, and winning that isn't worth
+//! twenty redraws.
 //!
-//! poll() on the status fd means "text to read", not "progress moved", so the
-//! numbers are one interval stale.
+//! Most useful first, as truncation drops the tail. The headline is passes,
+//! not a percentage: 57% of one pass of fifty says nothing true about how much
+//! longer. The total grows when a pass reschedules an earlier one, so the
+//! count can go backwards. Redundancy - how many more devices can go before
+//! data is unreadable, the worst replicas entry's - is unknown, not 0, until
+//! accounting_read, then kept. It's from BCH_IOCTL_FS_USAGE: QUERY_ACCOUNTING
+//! answers only keys you name, and which device sets exist is the question.
 
 use std::{
     fmt::Write as _,
@@ -37,35 +54,18 @@ use crate::wrappers::ioctl::{
 };
 use crate::wrappers::sysfs::DevInfo;
 
-/// Twice a second: as fast as it can usefully be read. On the console systemd
-/// repaints its own job line on the same row every 333ms
-/// (JOBS_IN_PROGRESS_PERIOD_USEC) and nothing arbitrates, so its line can show
-/// over ours between redraws - systemd-fsck's 50ms wins that race, but isn't
-/// worth twenty redraws a second.
 const INTERVAL: Duration = Duration::from_millis(500);
 const BAR_WIDTH: usize = 20;
 
-/// Every line is truncated to the width: a wrapped line occupies two rows, and
-/// the redraw's cursor arithmetic is off by one from then on.
 const FALLBACK_COLS: usize = 80;
 const MIN_COLS: usize = 20;
 
-/// In descending order of how many rows we get. The console gets one, because
-/// systemd is drawing its own self-overwriting line there and cannot be told to
-/// make room - there is no way for a unit to hand systemd a status to render.
-/// See task #249.
 enum Sink {
     Terminal { out: io::Stderr, rows: u16 },
-    /// A display-message replaces the previous one in place, so the block goes
-    /// here whole - nothing to erase, hence no counter.
     Plymouth,
     Console { file: File, cols: usize },
 }
 
-
-/// /run/systemd/show-status is PID 1 saying it is displaying status; it removes
-/// the file when the admin asked for quiet. Honouring it is how `quiet` keeps
-/// meaning something once we've stopped going through printk.
 fn open_console() -> Option<File> {
     if !Path::new("/run/systemd/show-status").exists() {
         return None;
@@ -75,28 +75,16 @@ fn open_console() -> Option<File> {
 }
 
 pub struct RecoveryDisplay<'a> {
-    fd:     BorrowedFd<'a>,
-    sink:   Sink,
-    source: String,
-
-    /// The member devices as the scan found them - see
-    /// device_scan::devices_from_superblocks(). Fixed for the life of a mount.
-    devs: Vec<DevInfo>,
-
-    devices_line: Option<String>,
-
-    /// Set from the first status we manage to read, not from when we started
-    /// polling: the fd exists from fsconfig(status_fd), which is before there
-    /// is a filesystem behind it.
-    started: Option<Instant>,
-
-    /// Cleared on ENOTTY - a kernel without the ioctl, so stop asking.
-    supported: bool,
+    fd:               BorrowedFd<'a>,
+    sink:             Sink,
+    source:           String,
+    devs:             Vec<DevInfo>,
+    devices_line:     Option<String>,
+    first_status:     Option<Instant>,
+    kernel_has_ioctl: bool,
 }
 
 impl<'a> RecoveryDisplay<'a> {
-    /// None when there is nowhere to draw; the caller must then not poll
-    /// either, for the reason at the top of this file.
     pub fn new(fd: BorrowedFd<'a>, source: String, devs: Vec<DevInfo>) -> Option<Self> {
         let sink = if plymouth::active() {
             Sink::Plymouth
@@ -112,17 +100,11 @@ impl<'a> RecoveryDisplay<'a> {
             source,
             devs,
             devices_line: None,
-            started: None,
-            supported: true,
+            first_status: None,
+            kernel_has_ioctl: true,
         })
     }
 
-    /// Redundancy is unknown, not zero, until accounting_read - the replicas
-    /// entries live in accounting. Saying "0" during a degraded mount because
-    /// we haven't looked yet is the worst thing this could do.
-    ///
-    /// Cached, not polled: accounting settles under mark_lock and doesn't move
-    /// again.
     fn devices_line(&mut self, s: &IoctlRecoveryStatus) -> String {
         if let Some(line) = &self.devices_line {
             return line.clone();
@@ -144,8 +126,6 @@ impl<'a> RecoveryDisplay<'a> {
         line
     }
 
-    /// How many more devices can go before some data is unreadable: the
-    /// worst-off replicas entry decides, so the minimum over all of them.
     fn read_redundancy(&self) -> anyhow::Result<Option<i32>> {
         let usage = fs_usage(self.fd).context("BCH_IOCTL_FS_USAGE")?;
         let replicas = usage.replicas().checked().collect::<Result<Vec<_>, _>>()
@@ -157,10 +137,8 @@ impl<'a> RecoveryDisplay<'a> {
             .min())
     }
 
-    /// ENODEV is ordinary, not a failure: the ioctl only answers while a
-    /// filesystem is coming up on this channel.
     fn read(&mut self) -> Option<IoctlRecoveryStatus> {
-        if !self.supported {
+        if !self.kernel_has_ioctl {
             return None;
         }
 
@@ -168,11 +146,11 @@ impl<'a> RecoveryDisplay<'a> {
 
         match ioctl_rw::<BCH_IOCTL_RECOVERY_STATUS>(self.fd, &mut arg) {
             Ok(_) => {
-                self.started.get_or_insert_with(Instant::now);
+                self.first_status.get_or_insert_with(Instant::now);
                 Some(arg)
             }
             Err(e) => {
-                self.supported = e.raw_os_error() != Some(rustix::io::Errno::NOTTY.raw_os_error());
+                self.kernel_has_ioctl = e.raw_os_error() != Some(rustix::io::Errno::NOTTY.raw_os_error());
                 None
             }
         }
@@ -181,13 +159,10 @@ impl<'a> RecoveryDisplay<'a> {
     fn fields(&mut self, s: &IoctlRecoveryStatus) -> Fields<'_> {
         let running = s.pass != 0;
 
-        // The denominator is what this run will have touched, which grows if a
-        // pass reschedules an earlier one - so the count can go backwards, and
-        // that is the truth rather than a glitch.
         let complete = s.passes_complete.len();
         let remaining = s.passes_remaining.len();
 
-        let elapsed = self.started.map_or(Duration::ZERO, |t| t.elapsed());
+        let elapsed = self.first_status.map_or(Duration::ZERO, |t| t.elapsed());
         let devices = self.devices_line(s);
 
         Fields {
@@ -206,8 +181,6 @@ impl<'a> RecoveryDisplay<'a> {
     fn emit(&mut self, lines: &[String]) -> io::Result<()> {
         match &mut self.sink {
             Sink::Terminal { out, rows } => {
-                // `\x1b[{n}F` is n rows up, column zero; `\x1b[J` clears to end
-                // of display. One write, because two would show the gap.
                 let mut buf = String::new();
 
                 if *rows > 0 {
@@ -223,30 +196,17 @@ impl<'a> RecoveryDisplay<'a> {
                 out.flush()
             }
             Sink::Plymouth => {
-                // No erase: a display-message replaces the one before it, so
-                // the empty block at the end clears the splash by itself -
-                // which is why nothing here drops a line for not fitting.
-                // Empty has to keep meaning "clear", so send() truncates.
-                let msg = lines.join("\n");
-
-                // The splash may have exited; not the mount's problem.
-                let _ = plymouth::send(&msg);
+                let _ = plymouth::send(&lines.join("\n"));
                 Ok(())
             }
             Sink::Console { file, cols } => {
-                // Only one recovering filesystem draws. Re-taken rather than
-                // remembered, so whoever is second picks the line up when the
-                // first finishes; re-locking our own fd is a no-op.
                 if flock(&*file, FlockOperation::NonBlockingLockExclusive).is_err() {
                     return Ok(());
                 }
 
-                // No newline in either direction: return to column zero, lay
-                // the line down, return again. Trailing spaces cover whatever
-                // of the previous line was longer, because without a newline
-                // nothing else erases it.
                 let line = lines.first().map(String::as_str).unwrap_or("");
-                let pad  = cols.saturating_sub(line.chars().count());
+                let len  = line.chars().count();
+                let pad  = cols.saturating_sub(len);
 
                 let mut buf = String::with_capacity(line.len() + pad + 2);
                 buf.push('\r');
@@ -254,7 +214,7 @@ impl<'a> RecoveryDisplay<'a> {
                 buf.extend(std::iter::repeat_n(' ', pad));
                 buf.push('\r');
 
-                *cols = line.chars().count();
+                *cols = len;
                 file.write_all(buf.as_bytes())?;
                 file.flush()
             }
@@ -272,16 +232,10 @@ impl StatusDisplay for RecoveryDisplay<'_> {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        // The console isn't ours to measure - stderr is the one we could ask,
-        // and it's not where this is going - so assume the conservative width.
         let console = matches!(self.sink, Sink::Console { .. });
         let cols = if console {
             FALLBACK_COLS
         } else {
-            // A terminal with no winsize set - a serial console, hvc0 under a
-            // VM - says zero, which truncate() would turn into a block of
-            // " ..." with every line's content thrown away. Only a plausible
-            // answer counts.
             crate::util::terminal_size(io::stderr())
                 .map(|(c, _)| c as usize)
                 .filter(|&c| c >= MIN_COLS)
@@ -303,22 +257,16 @@ impl StatusDisplay for RecoveryDisplay<'_> {
     }
 }
 
-/// Everything either layout could want, worked out once. The block and the
-/// line differ in how much room they have, not in what they have to say.
 struct Fields<'a> {
     source:  &'a str,
     pass:    Option<&'static str>,
     done:    u32,
     total:   u32,
     elapsed: Duration,
-
-    /// Progress within `pass`. pass_total is zero when the pass can't estimate
-    /// its own size, which is a bare count instead of a bar.
     seen:       u64,
     pass_total: u64,
     units:      ProgressUnit,
-
-    devices: String,
+    devices:    String,
 }
 
 impl Fields<'_> {
@@ -327,9 +275,6 @@ impl Fields<'_> {
     }
 }
 
-/// Most-useful-first, because the truncation at the end drops the tail. A
-/// percentage is deliberately not the headline: 57% of one pass out of fifty
-/// implies something about how much longer, and it's wrong.
 fn render_block(f: &Fields, cols: usize) -> Vec<String> {
     let mut lines = vec![
         format!("Recovering {}: {} of {} passes, {}",
@@ -356,7 +301,6 @@ fn render_block(f: &Fields, cols: usize) -> Vec<String> {
     lines
 }
 
-/// The same, folded onto one row.
 fn render_line(f: &Fields, cols: usize) -> String {
     let mut l = format!("Recovering {}: ", f.source);
 
@@ -374,27 +318,17 @@ fn render_line(f: &Fields, cols: usize) -> String {
     l
 }
 
-/// BCH_IOCTL_FS_USAGE's reply: a fixed header followed by variable-size
-/// replicas entries, each as long as its own device list.
 struct FsUsage {
     buf:   IoctlBuf<IoctlFsUsage>,
     bytes: usize,
 }
 
 impl FsUsage {
-    /// Each entry, as long as its nr_devs says - checked against what's left
-    /// of the tail: one that doesn't fit, the kernel and us disagreeing
-    /// about the layout, an error.
     fn replicas(&self) -> Entries<'_, ReplicasUsage<Unvalidated>, Unvalidated> {
         Entries::new(self.buf.trailing_bytes(self.bytes))
     }
 }
 
-/// One BCH_IOCTL_FS_USAGE call, growing the buffer until the reply fits.
-///
-/// FS_USAGE and not QUERY_ACCOUNTING because QUERY_ACCOUNTING answers keys you
-/// name, and the replicas entries are exactly what we don't know in advance:
-/// which combinations of devices exist is the question.
 fn fs_usage(fd: BorrowedFd<'_>) -> io::Result<FsUsage> {
     grow_on_erange(4096, 1 << 20, |bytes| {
         let mut buf = IoctlBuf::<IoctlFsUsage>::with_trailing_bytes(bytes);
@@ -433,8 +367,6 @@ fn fmt_elapsed(d: Duration) -> String {
     }
 }
 
-/// Truncate to `cols` display columns, ellipsizing so it reads as cut short
-/// rather than as a complete list. Pass names are ASCII, so bytes are columns.
 fn truncate(s: &mut String, cols: usize) {
     if s.len() > cols {
         s.truncate(cols.saturating_sub(4));

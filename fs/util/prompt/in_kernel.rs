@@ -6,17 +6,14 @@ use crate::util::errno::Errno;
 use crate::util::thread_with_file::StdioRedirect;
 use crate::util::Printbuf;
 
-/// A question for whoever's at the redirect.
 pub struct Prompt(Arc<StdioRedirect>);
 
-/// What to do if the answer's slow coming: @then, once, at @at.
 pub struct Slow<'a> {
     pub at:   Deadline<Coarse>,
     pub then: &'a mut dyn FnMut(),
 }
 
 impl Prompt {
-    /// None: there's nobody to ask.
     pub fn for_fs(fs: &Fs) -> Option<Self> {
         fs.stdio.get(true).map(Prompt)
     }

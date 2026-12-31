@@ -1,14 +1,29 @@
 //! Putting a question to whoever is at the machine.
 //!
-//! A question is a [`Question`], answered by one of its [`Choice`]s; where it
-//! goes is a [`Prompt`]. In userspace that's the terminal, systemd's password
-//! agents, or plymouth. In the kernel it's the stdio redirect of whoever's
-//! running us, the question rendered and framed as a record
-//! ([`Question::record()`]) in the text passing through: the redirect's other
-//! end, src/thread_with_file.rs's relay, takes the records back out
-//! ([`Framing`]), asks them as the tools would, and writes back what was said
-//! - or UNANSWERED where it couldn't ask, the kernel waiting on a reply - for
-//! the kernel to parse.
+//! A [`Question`] is a prompt and its [`Choice`]s. The prompt is one line: the
+//! agent protocol's `Message=` is one line, and behind a splash it's all anyone
+//! sees, so it says everything the answer turns on. An alarm question, about
+//! losing data, is drawn red where there's a terminal; elsewhere the words
+//! carry it.
+//!
+//! Each answer is written down once, as a Choice, and both renderings - the
+//! lines, a choice with a blurb each, and the bracketed brief - and the parse
+//! derive from it: a question can't offer what it won't accept, and two
+//! questions can't parse each other's answers. A key matches exactly, then
+//! case-insensitively: y and Y can be two answers, and are one where only one
+//! is. Silence is what Enter and a timeout mean, capitalised in the brief;
+//! with none, Enter asks again and a timeout goes unanswered. No timeout waits
+//! forever. A reply that's none of the answers is asked again.
+//!
+//! Where it goes is a [`Prompt`]. In userspace that's the terminal, systemd's
+//! password agents, or plymouth. In the kernel it's the stdio redirect of
+//! whoever's running us: the question framed as a record - SOH, name=value
+//! fields separated by US, ETX - in the text passing through. The redirect's
+//! other end, src/thread_with_file.rs's relay, takes the records back out
+//! ([`Framing`]), asks them as the tools would, and writes back a line: what
+//! was said, empty for silence, or UNANSWERED - also where it couldn't ask,
+//! the kernel waiting on a reply. If the answer's slow, the kernel runs the
+//! caller's Slow once: fsck unlocks its transaction for long.
 //!
 //! Userspace puts a question as an [`Ask`]: rendered, or read back from a
 //! record - a field it doesn't know is a newer kernel's - or a passphrase's,
@@ -31,50 +46,26 @@ pub use userspace::*;
 
 pub const PROMPT_TIMEOUT: Duration<Coarse> = Duration::from_secs(60);
 
-/// The only place an answer is written down: both rendered forms and the parse
-/// derive from this, so a question cannot offer a letter it will not accept.
 pub struct Choice<A> {
-    /// Matched exactly, and failing that case-insensitively, as are the
-    /// aliases: `y` and `Y` can be two answers, and are one where only one is.
     pub key: char,
     pub aliases: &'static [&'static str],
-    /// For the bracketed summary; "" shows the bare key.
     pub short: &'static str,
-    /// For a terminal, which has room for a sentence; "" for none.
     pub blurb: &'static str,
     pub answer: A,
 }
 
-/// Answers live per question rather than in one shared parser, so that two
-/// questions cannot cross-parse each other's vocabulary.
 pub struct Question<'a, A> {
-    /// One line: the agent protocol's `Message=` is one line, and at boot
-    /// behind a splash that line is the whole of what anyone sees. So it says
-    /// everything the answer turns on - there is no second place to put it.
     pub prompt: &'a str,
     pub choices: &'a [Choice<A>],
-    /// Also what a bare Enter and a timed-out boot prompt mean. Shown
-    /// capitalised in the summary. None: Enter asks again, and a timeout goes
-    /// unanswered.
     pub silence: Option<A>,
-    /// This question is about losing data, and the prompt says so. Drawn in
-    /// red where there is a terminal to draw it on; everywhere else the words
-    /// have to carry it alone, which is why they are in `prompt` and not in a
-    /// decoration of their own.
     pub alarm: bool,
     pub uuid: Uuid,
-    /// `None` waits indefinitely - what `--timeout=0` means to
-    /// systemd-ask-password.
     pub timeout: Option<Duration<Coarse>>,
 }
 
-/// What came of a question. A reply that's none of its answers is never one:
-/// the question is asked again.
 pub enum Reply<A> {
     Answer(A),
-    /// A watch's: see Watch.
     Settled,
-    /// Input ended, or a timeout with no silence to take.
     Unanswered,
 }
 
@@ -83,7 +74,6 @@ const RECORD_END: u8 = 0x03;
 const US: char = '\x1f';
 pub const UNANSWERED: &str = "\x04";
 
-/// @s, if it's one character.
 fn single(s: &str) -> Option<char> {
     let mut c = s.chars();
     let k = c.next()?;
@@ -91,7 +81,6 @@ fn single(s: &str) -> Option<char> {
 }
 
 impl<A: Copy + PartialEq> Question<'_, A> {
-    /// @reply as one of the answers: None if it's none of them.
     pub fn parse(&self, reply: &str) -> Option<A> {
         let reply = reply.trim();
         if reply.is_empty() {
@@ -108,13 +97,11 @@ impl<A: Copy + PartialEq> Question<'_, A> {
             .map(|c| c.answer)
     }
 
-    /// The choices with a blurb, a line each.
     pub fn lines(&self, out: &mut Printbuf) {
         out.join("\n", self.choices.iter().filter(|c| !c.blurb.is_empty()),
                  |out, c| prt!(out, "  {}  {}", c.key, c.blurb));
     }
 
-    /// The answer silence resolves to is the one shown capitalised.
     pub fn brief(&self, out: &mut Printbuf) {
         prt!(out, "[");
         out.join(" / ", self.choices, |out, c| {
@@ -129,9 +116,6 @@ impl<A: Copy + PartialEq> Question<'_, A> {
         prt!(out, "]");
     }
 
-    /// Framed, for a stdio redirect's relay to show: each field a name, '='
-    /// and a value. The answer comes back as a line: what was said, empty for
-    /// silence, or UNANSWERED.
     pub fn record(&self, out: &mut Printbuf) {
         out.write_bytes(&[RECORD_START]);
         prt!(out, "prompt={}{US}lines=", self.prompt);

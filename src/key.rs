@@ -1,3 +1,18 @@
+//! Unlocking an encrypted filesystem: its key, from a passphrase or the kernel
+//! keyring.
+//!
+//! A key we derived can be handed to the kernel directly, as the user_key
+//! mount parameter - the bytes add_key() would store, struct Key being opaque
+//! at both ends, so there's no byte order to get wrong. One already in a
+//! keyring we never see: it's left there for request_key(), which is also the
+//! mount(2) path's only channel. The kernel searches the mounting task's
+//! keyring tree, and a fresh session needn't link the user keyring, so a key
+//! goes in both the session and the user keyring.
+//!
+//! Mounting can also take the passphrase over the unlock socket, for whoever's
+//! booting the machine without being at it: the socket checks what it's sent,
+//! and settles the prompt holding it.
+
 use std::{
     fmt::Write as _,
     fs,
@@ -22,12 +37,10 @@ use crate::unlock_socket::UnlockSocket;
 use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-/// Check if a superblock has an encrypted passphrase set.
 pub fn sb_is_encrypted(sb: &DiskSb) -> bool {
     sb.sb().crypt().is_some_and(|c| c.key().is_encrypted())
 }
 
-/// Target keyring for key storage.
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 #[clap(rename_all = "snake_case")]
 pub enum Keyring {
@@ -61,24 +74,12 @@ pub enum UnlockPolicy {
     Stdin,
 }
 
-/// An unlocked filesystem, and whether we are holding the key that unlocked it.
-///
-/// The difference decides how the kernel gets it. A key we derived ourselves
-/// can be handed over directly, which is what the mount helper does; one that
-/// was already in a keyring we have never seen the bytes of, so all we can do
-/// is leave it there for request_key() to find.
 pub enum Unlocked {
     Key(PassphraseCorrect),
     InKeyring,
 }
 
 impl Unlocked {
-    /// The key as the kernel's `user_key` mount parameter wants it, if we have
-    /// it to give.
-    ///
-    /// The same bytes add_key() would have put in a keyring: both ends treat a
-    /// struct Key as an opaque block, so there is no byte order here to get
-    /// wrong.
     pub fn hex(&self) -> Option<Zeroizing<String>> {
         let Self::Key(k) = self else { return None };
 
@@ -91,13 +92,6 @@ impl Unlocked {
         Some(Zeroizing::new(s))
     }
 
-    /// Put it where request_key() will look, for the mount(2) path - that
-    /// has nowhere to carry a parameter, so the keyring is the only channel.
-    ///
-    /// The kernel searches the invoking task's keyring tree, and a fresh
-    /// session need not link the user keyring: add it to the session keyring
-    /// the mount syscall will run under, and to the user keyring as before, for
-    /// anything after us that expects it there.
     pub fn to_keyring(&self) -> Result<()> {
         match self {
             Self::Key(k)    => {
@@ -110,7 +104,6 @@ impl Unlocked {
     }
 }
 
-/// As -k takes it.
 impl std::fmt::Display for UnlockPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use clap::ValueEnum;
@@ -125,7 +118,6 @@ impl UnlockPolicy {
         info!("Using filesystem unlock policy '{self}' on {uuid}");
 
         match self {
-            // Somebody else's key, in a keyring: we never see the bytes.
             Self::Fail => KeyHandle::new_from_search(&uuid).map(|_| Unlocked::InKeyring),
             Self::Wait => KeyHandle::wait_for_unlock(&uuid).map(|_| Unlocked::InKeyring),
             Self::Ask => Ok(Unlocked::Key(Passphrase::ask_and_check(sb, None)?)),
@@ -137,7 +129,6 @@ impl UnlockPolicy {
 }
 
 
-/// Proof that a bcachefs key has been added to or found in the kernel keyring.
 pub struct KeyHandle;
 
 impl KeyHandle {
@@ -145,7 +136,6 @@ impl KeyHandle {
         let key_name = key_description(&passphrase_correct.fs_uuid);
         let key = plain_bytes(&passphrase_correct.passphrase_key);
 
-        // a user key: what the kernel's request_key() looks for
         KeyRing::from_special_id(keyring.id(), true)
             .and_then(|ring| ring.add_key(key_name.as_str(), key))
             .map_err(|e| anyhow!("failed to add key to keyring: {e}"))?;
@@ -177,16 +167,10 @@ impl Passphrase {
         &self.0
     }
 
-    /// From a line somebody typed or sent.
     pub fn from_line(line: &str) -> Self {
         Self(without_line_ending(line.as_bytes()).to_vec())
     }
 
-    /// Ask, and take the passphrase from whoever supplies one first.
-    ///
-    /// @socket is a second way to answer for callers that want one - mounting
-    /// does, because whoever is booting the machine may not be at it. It has
-    /// already checked what it was given, so a passphrase it holds is right.
     pub fn ask_and_check(
         sb: &SbHandle,
         mut socket: Option<&mut UnlockSocket<'_>>,
@@ -194,8 +178,6 @@ impl Passphrase {
         match read_passphrase(sb.sb(), socket.as_deref_mut().map(|s| s as &mut dyn Watch))? {
             Given::Taken(passphrase_key, cleartext_sb_key) =>
                 Ok(PassphraseCorrect { fs_uuid: sb.sb().uuid(), passphrase_key, cleartext_sb_key }),
-            // The socket answers by ending the prompt, so a passphrase
-            // waiting there is why we are here.
             Given::Settled          => socket.and_then(UnlockSocket::take)
                 .ok_or_else(|| anyhow!("incorrect passphrase")),
             Given::Rejected         => bail!("incorrect passphrase"),
@@ -203,14 +185,12 @@ impl Passphrase {
         }
     }
 
-    /// A line of stdin, @prompt shown where it's a terminal.
     fn read(prompt: &str) -> Result<Self> {
         let mut line = read_secret_line(prompt)?
             .ok_or_else(|| anyhow!("no passphrase read: end of file on stdin"))?;
         Ok(Self(std::mem::take(&mut *line)))
     }
 
-    /// Prompt for a new passphrase twice and verify they match.
     pub fn ask_for_new_passphrase() -> Result<Self> {
         let pass1 = Self::read("Enter new passphrase: ")?;
         if !stdin().is_terminal() {
@@ -234,8 +214,6 @@ impl Passphrase {
         Ok(Self::from_line(&passphrase))
     }
 
-    /// Re-encrypt a filesystem key with this passphrase.
-    /// Returns the encrypted key suitable for writing to crypt->key.
     pub fn encrypt_key(
         &self,
         sb: &DiskSb,
