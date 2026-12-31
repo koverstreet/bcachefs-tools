@@ -27,6 +27,7 @@ use bcachefs_kernel::bcachefs_ioctl::{IoctlFsUsage, IoctlRecoveryStatus,
     ReplicasUsage, ProgressUnit};
 use bcachefs_kernel::init::passes::RecoveryPass;
 use bcachefs_kernel::format::DataType;
+use bcachefs_kernel::util::plymouth;
 use bcachefs_kernel::util::vstructs::{Entries, UnvalidatedWalk, Unvalidated};
 
 use crate::commands::fs_usage::replicas_spare_redundancy;
@@ -97,12 +98,10 @@ impl<'a> RecoveryDisplay<'a> {
     /// None when there is nowhere to draw; the caller must then not poll
     /// either, for the reason at the top of this file.
     pub fn new(fd: BorrowedFd<'a>, source: String, devs: Vec<DevInfo>) -> Option<Self> {
-        // Connect, don't send: an empty display-message is a real one, and it
-        // blanks the splash for as long as it takes us to draw the first block.
-        let sink = if io::stderr().is_terminal() {
-            Sink::Terminal { out: io::stderr(), rows: 0 }
-        } else if bcachefs_kernel::util::plymouth::connect().is_ok() {
+        let sink = if plymouth::active() {
             Sink::Plymouth
+        } else if io::stderr().is_terminal() {
+            Sink::Terminal { out: io::stderr(), rows: 0 }
         } else {
             Sink::Console { file: open_console()?, cols: 0 }
         };
@@ -231,7 +230,7 @@ impl<'a> RecoveryDisplay<'a> {
                 let msg = lines.join("\n");
 
                 // The splash may have exited; not the mount's problem.
-                let _ = bcachefs_kernel::util::plymouth::send(&msg);
+                let _ = plymouth::send(&msg);
                 Ok(())
             }
             Sink::Console { file, cols } => {
