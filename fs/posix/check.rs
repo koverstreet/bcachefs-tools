@@ -65,7 +65,8 @@ impl SnapshotsSeen {
         }
 
         // Overwritten by a key seen in a snapshot between the two?
-        !self.ids.iter().any(|&i| i != ancestor && snapshot::is_ancestor(t, id, i))
+        // From the end: the last ones seen are the nearest to @ancestor
+        !self.ids.iter().rev().any(|&i| i != ancestor && snapshot::is_ancestor(t, id, i))
     }
 
     /// Whether a key in @src points at something visible as a key in @dst, in
