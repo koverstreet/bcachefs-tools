@@ -185,7 +185,11 @@ fn writepage_io_done(io: &mut Io, written: Written) {
      * racing with fallocate can cause us to add fewer sectors than
      * expected - but we shouldn't add more sectors than expected:
      */
-    crate::warn_on_once!(i_sectors_delta > 0);
+    crate::warn_once!(i_sectors_delta > 0, inode.fs(),
+        "writeback added {i_sectors_delta} sectors to inode {}: its dirty sectors {}, the write's {} \
+         ({} sectors at {}, inline {}, {:?})",
+        inode.inum().inum, io.i_sectors_delta, written.i_sectors_delta,
+        written.sectors, io.sector, written.inline, written.ret);
 
     /*
      * (error (due to going RO) halfway through a page can screw that up
