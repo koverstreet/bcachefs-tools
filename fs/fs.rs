@@ -865,7 +865,9 @@ impl Fs {
         btree_init(self)?;
         compress_init(self)?;
         counters_init(self);
-        encryption_init(self, user_key)?;
+        if !self.opts().sb_only.get() {
+            encryption_init(self, user_key)?;
+        }
 
         #[cfg(CONFIG_UNICODE)]
         if self.casefold_enabled().is_ok() {

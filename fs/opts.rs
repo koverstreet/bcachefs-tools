@@ -546,7 +546,7 @@ pub struct Opts {
     #[opt]
     pub nostart: bool,
 
-    /// Open for the superblock only: never started
+    /// Open for the superblock only: never started, no encryption key
     #[opt(flags = hidden)]
     pub sb_only: bool,
 
