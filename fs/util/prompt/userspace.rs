@@ -9,8 +9,10 @@
 //! only with evidence someone's there - a terminal plymouth covers, or stdin
 //! on /dev/null, which is what init gives a unit. Plymouth up with no agent -
 //! an initramfs without systemd - is asked through plymouth itself: plymouthd
-//! locks the termios of the terminal under the splash, and reads it too.
-//! That's decided once: what we were started with doesn't change.
+//! locks the termios of the terminal under the splash, and reads it too. A
+//! script's answers come on a pipe, a file or a socket; anything else on
+//! stdin, /dev/zero say, is nobody to ask. That's decided once: what we were
+//! started with doesn't change.
 //!
 //! systemd-ask-password is run from where the build found it, a mount helper
 //! having no PATH, and keeps its own timeout, 0 being none. --no-tty keeps it
@@ -98,7 +100,7 @@ impl Prompt {
             Prompt::Agent
         } else if tty {
             Prompt::Plymouth
-        } else if rustix::fs::fstat(stdin().as_fd()).is_ok() && !stdin_is_dev_null() {
+        } else if stdin_is_a_script() {
             Prompt::Stdin
         } else {
             debug!("{NO_ONE_TO_ASK}");
@@ -189,6 +191,13 @@ fn stdin_is_dev_null() -> bool {
     rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::CharacterDevice
         && rustix::fs::major(stat.st_rdev) == 1
         && rustix::fs::minor(stat.st_rdev) == 3
+}
+
+fn stdin_is_a_script() -> bool {
+    use rustix::fs::FileType;
+
+    rustix::fs::fstat(stdin().as_fd()).is_ok_and(|stat| matches!(FileType::from_raw_mode(stat.st_mode),
+        FileType::Fifo | FileType::RegularFile | FileType::Socket))
 }
 
 fn agent_command(ask: &Ask<'_>) -> Command {
