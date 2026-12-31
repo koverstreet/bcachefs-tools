@@ -1995,7 +1995,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // upgrade/downgrade, last_mount - for start to act on, which an open that
     // never starts mustn't persist:
     if !fs.flags.get(FsFlag::start_begun) &&
-       !fs.opts().will_not_start.get() &&
+       !fs.opts().sb_only.get() &&
        !flags.contains(SbWriteFlags::bringup) {
         return fs.throw(Errcode::erofs_sb_write_before_start);
     }
@@ -2029,7 +2029,7 @@ fn write_super_locked(fs: &Fs, sb: &mut SbLockGuard<'_>, devs: Option<&DevsMask>
     // Defer writing the superblock until filesystem initialization is
     // complete - don't write out a partly initialized superblock.
     if !sb.sb().initialized() {
-        if !fs.opts().will_not_start.get() {
+        if !fs.opts().sb_only.get() {
             return Ok(());
         }
         fs.log().err(message!(

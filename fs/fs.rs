@@ -942,7 +942,7 @@ impl Fs {
                 w.read_only.set(true);
             }
 
-            if opts.will_not_start.get() {
+            if opts.sb_only.get() {
                 w.nostart.set(true);
             }
 
@@ -991,7 +991,7 @@ impl Fs {
             prt!(out, "rewinding journal, fsck required\n");
         }
 
-        if !opts.will_not_start.get() {
+        if !opts.sb_only.get() {
             prep_for_start(self, out);
         }
 
@@ -1370,8 +1370,8 @@ impl Fs {
         assert!(!self.flags.get(Flag::started));
 
         // the open skipped what a start needs: opt_version_init()
-        if self.opts().will_not_start.get() {
-            return self.throw(Errcode::EINVAL_will_not_start);
+        if self.opts().sb_only.get() {
+            return self.throw(Errcode::EINVAL_sb_only);
         }
         // superblock writes from here on are part of bringing it up
         self.flags.set(Flag::start_begun, true);

@@ -653,7 +653,7 @@ xmacro! {
         (EAGAIN, test_no_quiet_window, 616),
         (ENOMEM, ENOMEM_perf_test_job, 617),
         (EROFS, erofs_sb_write_before_start, 619),
-        (EINVAL, EINVAL_will_not_start, 620),
+        (EINVAL, EINVAL_sb_only, 620),
         (EROFS, erofs_sb_never_started, 621),
         (ESHUTDOWN, ioctl_fs_stopping, 622),
         (ENOMEM, ENOMEM_reconcile_stripes_pending, 623),

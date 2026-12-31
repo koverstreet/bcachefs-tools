@@ -546,8 +546,9 @@ pub struct Opts {
     #[opt]
     pub nostart: bool,
 
+    /// Open for the superblock only: never started
     #[opt(flags = hidden)]
-    pub will_not_start: bool,
+    pub sb_only: bool,
 
     /// Reconstruct alloc btree
     #[opt(flags = fs | mount)]

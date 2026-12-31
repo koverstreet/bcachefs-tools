@@ -880,7 +880,7 @@ fn cmd_sb_set(fs: &Fs, dev: Option<u32>, field: &str, v: u64) -> Result<String> 
     typeinfo::write_scalar(plain_bytes_mut(unsafe { unvalidated_mut(s) }), &target, v)
         .map_err(|e| anyhow!("{field}: {e}"))?;
 
-    // Only --rw (started) and --nostart (opened will_not_start, which makes
+    // Only --rw (started) and --nostart (opened sb_only, which makes
     // no version decisions to persist) get here - see the check in the
     // command loop.
     fs.write_super_ret(&mut sb)
@@ -1392,7 +1392,7 @@ fn kvdb(cli: Cli) -> Result<()> {
     // sb-only mode: open the sb but don't run recovery or touch the btree.
     if cli.nostart {
         fs_opts.set_nostart(true);
-        fs_opts.set_will_not_start(true);
+        fs_opts.set_sb_only(true);
     }
     // Whatever repair the superblock has scheduled is not what we came for:
     // check_allocations is pass 5, so recovery_pass_last below is a ceiling it

@@ -134,7 +134,7 @@ fn set_crypt_key(sb: &mut DiskSb, key: EncryptedKey) {
         .key = key;
 }
 
-/// Write the changed crypt field out. The open was will_not_start, so the
+/// Write the changed crypt field out. The open was sb_only, so the
 /// in-memory superblock is what's on disk plus our edit.
 fn write_crypt_super(fs: &Fs, sb: &mut SbLockGuard) -> Result<()> {
     fs.write_super_ret(sb)

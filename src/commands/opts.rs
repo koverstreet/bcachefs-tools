@@ -13,7 +13,7 @@ pub mod preset {
 
     /// To edit it offline - its superblock, its members - never to run it.
     pub const NEVER_START: OptsGiven = OptsGiven {
-        nostart: Some(true), will_not_start: Some(true), ..OptsGiven::NONE
+        nostart: Some(true), sb_only: Some(true), ..OptsGiven::NONE
     };
 
     /// To look at, while it may be in use: not held exclusively, nothing
