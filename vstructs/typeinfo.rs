@@ -103,7 +103,7 @@ pub trait TypeInfo {
 pub struct KindOf<T>(core::marker::PhantomData<T>);
 
 impl<T: TypeInfo> KindOf<T> {
-    // kvdb's integers are up to a u64: a u128's bitfield is its bytes
+    // kvdb's integers are up to a u64: a u128 bitfield is read by its members
     pub const KIND: FieldKind = match T::INFO {
         &StructInfo { size, shape: Shape::Int { endian, signed }, fields: [], .. } if size <= 8 =>
             FieldKind::Int { bytes: size as u8, endian, signed },
@@ -351,25 +351,30 @@ fn is_le(endian: Endian) -> bool {
 
 /// An integer with members - a #[bitfield], a set - as a word: its width and
 /// byte order, read and written whole, as its members are bits of it. Up to
-/// a u64's, as kvdb's integers are.
+/// a u128's; its members are at most a u64, as kvdb's integers are.
 fn int_word(s: &StructInfo) -> Option<(u8, Endian)> {
     match *s {
-        StructInfo { shape: Shape::Int { endian, .. }, size, .. } if size <= 8 => Some((size as u8, endian)),
+        StructInfo { shape: Shape::Int { endian, .. }, size, .. } if size <= 16 => Some((size as u8, endian)),
         _ => None,
     }
+}
+
+/// A word read whole as a scalar: only up to a u64's.
+fn scalar_word(s: &StructInfo) -> Result<(u8, Endian), AccessError> {
+    int_word(s).filter(|&(bytes, _)| bytes <= 8).ok_or(AccessError::NotScalar)
 }
 
 /// Read a scalar field's raw bits (not sign-extended; see [`sign_extend`]).
 pub fn read_scalar(buf: &[u8], r: &FieldRef) -> Result<u64, AccessError> {
     match *r.kind {
-        FieldKind::Int { bytes, endian, .. } => read_word(buf, r.offset, bytes, endian),
+        FieldKind::Int { bytes, endian, .. } => Ok(read_word(buf, r.offset, bytes, endian)? as u64),
         FieldKind::Bits { word, lo, hi } => {
             let (bytes, endian) = int_word(word).ok_or(AccessError::NotScalar)?;
-            Ok((read_word(buf, r.offset, bytes, endian)? >> lo) & bits_mask(lo, hi))
+            Ok((read_word(buf, r.offset, bytes, endian)? >> lo) as u64 & bits_mask(lo, hi))
         }
         FieldKind::Struct(s) => {
-            let (bytes, endian) = int_word(s).ok_or(AccessError::NotScalar)?;
-            read_word(buf, r.offset, bytes, endian)
+            let (bytes, endian) = scalar_word(s)?;
+            Ok(read_word(buf, r.offset, bytes, endian)? as u64)
         }
         _ => Err(AccessError::NotScalar),
     }
@@ -412,25 +417,25 @@ fn bits_mask(lo: u8, hi: u8) -> u64 {
 }
 
 /// The @bytes wide integer at @offset, in byte order @endian.
-fn read_word(buf: &[u8], offset: usize, bytes: u8, endian: Endian) -> Result<u64, AccessError> {
+fn read_word(buf: &[u8], offset: usize, bytes: u8, endian: Endian) -> Result<u128, AccessError> {
     let b = bytes as usize;
     let end = offset + b;
     if end > buf.len() {
         return Err(AccessError::OutOfBounds { need: end, have: buf.len() });
     }
 
-    let mut tmp = [0u8; 8];
+    let mut tmp = [0u8; 16];
     if is_le(endian) {
         tmp[..b].copy_from_slice(&buf[offset..end]);
-        Ok(u64::from_le_bytes(tmp))
+        Ok(u128::from_le_bytes(tmp))
     } else {
-        tmp[8 - b..].copy_from_slice(&buf[offset..end]);
-        Ok(u64::from_be_bytes(tmp))
+        tmp[16 - b..].copy_from_slice(&buf[offset..end]);
+        Ok(u128::from_be_bytes(tmp))
     }
 }
 
 /// read_word(), written: @v fits in @bytes.
-fn write_word(buf: &mut [u8], offset: usize, bytes: u8, endian: Endian, v: u64) -> Result<(), AccessError> {
+fn write_word(buf: &mut [u8], offset: usize, bytes: u8, endian: Endian, v: u128) -> Result<(), AccessError> {
     let b = bytes as usize;
     let end = offset + b;
     if end > buf.len() {
@@ -440,7 +445,7 @@ fn write_word(buf: &mut [u8], offset: usize, bytes: u8, endian: Endian, v: u64) 
     if is_le(endian) {
         buf[offset..end].copy_from_slice(&v.to_le_bytes()[..b]);
     } else {
-        buf[offset..end].copy_from_slice(&v.to_be_bytes()[8 - b..]);
+        buf[offset..end].copy_from_slice(&v.to_be_bytes()[16 - b..]);
     }
     Ok(())
 }
@@ -464,11 +469,12 @@ pub fn write_scalar(buf: &mut [u8], r: &FieldRef, v: u64) -> Result<(), AccessEr
             if v & !mask != 0 {
                 return Err(AccessError::BitsOverflow { bits: hi - lo, val: v });
             }
+            let (mask, v) = ((mask as u128) << lo, (v as u128) << lo);
             let old = read_word(buf, r.offset, bytes, endian)?;
-            return write_word(buf, r.offset, bytes, endian, old & !(mask << lo) | (v << lo));
+            return write_word(buf, r.offset, bytes, endian, old & !mask | v);
         }
         FieldKind::Struct(s) => {
-            let (bytes, endian) = int_word(s).ok_or(AccessError::NotScalar)?;
+            let (bytes, endian) = scalar_word(s)?;
             (bytes, endian, false)
         }
         _ => return Err(AccessError::NotScalar),
@@ -481,7 +487,7 @@ pub fn write_scalar(buf: &mut [u8], r: &FieldRef, v: u64) -> Result<(), AccessEr
     if !fits {
         return Err(AccessError::Overflow { bytes, val: v });
     }
-    write_word(buf, r.offset, bytes, endian, v)
+    write_word(buf, r.offset, bytes, endian, v.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -510,7 +516,7 @@ fn int_to_text(
 /// The members of @w set in word @v: ` (subvol|state=1)`.
 fn set_bits_to_text(
     out: &mut dyn core::fmt::Write,
-    v: u64,
+    v: u128,
     w: &'static StructInfo,
 ) -> core::fmt::Result {
     let bits = w.fields.iter().filter_map(|m| match m.kind {
@@ -519,7 +525,7 @@ fn set_bits_to_text(
     });
     let mut first = true;
     for (name, lo, hi) in bits {
-        let bits = (v >> lo) & bits_mask(lo, hi);
+        let bits = (v >> lo) as u64 & bits_mask(lo, hi);
         if bits == 0 {
             continue;
         }
@@ -538,7 +544,7 @@ fn set_bits_to_text(
 }
 
 /// A #[bitfield] field: its word, and its members that are set - or, a word
-/// kvdb can't read, a u128's, its bytes.
+/// wider than a u128, its bytes.
 fn bitfield_to_text(
     out: &mut dyn core::fmt::Write,
     w: &'static StructInfo,
