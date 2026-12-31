@@ -184,6 +184,14 @@ impl<'a> Ask<'a> {
         }
         ask
     }
+
+    pub fn one_line(&self) -> String {
+        if self.brief.is_empty() {
+            self.prompt.to_string()
+        } else {
+            format!("{} {}", self.prompt, self.brief)
+        }
+    }
 }
 
 #[cfg(not(kernel))]

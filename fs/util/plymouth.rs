@@ -3,7 +3,9 @@
 //!
 //! Two things in the mount path care about plymouth and for opposite reasons:
 //! the status display wants to draw *on* it, and the prompt wants to know it is
-//! there so as not to put a question *under* it. They asked separately, and one
+//! there so as not to put a question *under* it - with no agent to draw one on
+//! it, it's asked through plymouth's ask-question or ask-for-password, the
+//! answer on stdout and failure if none was given. They asked separately, and one
 //! of them asked a different question than it meant to - so one module knows
 //! about plymouth and both callers ask it.
 //!
@@ -63,6 +65,16 @@ pub fn send(text: &str) -> io::Result<()> {
     msg.push(0);
 
     connect()?.write_all(&msg)
+}
+
+pub fn ask(what: &str, prompt: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("plymouth");
+    command
+        .arg(what)
+        .arg(format!("--prompt={prompt}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
+    command
 }
 
 /// Is plymouth drawing over the console?

@@ -179,8 +179,8 @@ pub fn report(sbs: &[(PathBuf, SbHandle)], divergent: &[Divergent]) -> String {
 
 /// Terminal only, and not a limitation to fix later: a destructive choice may
 /// only be offered where its evidence fits, and the evidence here - which
-/// device, written when, how far each side got - does not fit the agent
-/// protocol's one-line `Message=`. Offering the choice without it is worse
+/// device, written when, how far each side got - does not fit the one line an
+/// agent or plymouth shows. Offering the choice without it is worse
 /// than refusing, because they will take the default.
 ///
 /// Yes erases nothing: the diverged devices are left out of this mount and
@@ -193,7 +193,7 @@ pub fn ask(sb: &SbHandle) -> Result<bool> {
         return Ok(false);
     };
 
-    if matches!(p, Prompt::Agent) {
+    if !matches!(p, Prompt::Stdin) {
         warn!("cannot show two histories through a one-line prompt; refusing");
         return Ok(false);
     }

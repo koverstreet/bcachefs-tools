@@ -1,5 +1,5 @@
-//! Asking whoever is at the machine, from userspace: on the terminal, or
-//! through systemd's password agents.
+//! Asking whoever is at the machine, from userspace: on the terminal, through
+//! systemd's password agents, or through plymouth.
 //!
 //! Where: at boot stdin *is* a terminal - /dev/console - but plymouth owns the
 //! screen, so a question written there is never seen; the agents include one
@@ -7,8 +7,10 @@
 //! system /run/systemd/ask-password exists with nothing listening, and a
 //! question posted there times out having shown nobody anything: they're asked
 //! only with evidence someone's there - a terminal plymouth covers, or stdin
-//! on /dev/null, which is what init gives a unit. That's decided once: what
-//! we were started with doesn't change.
+//! on /dev/null, which is what init gives a unit. Plymouth up with no agent -
+//! an initramfs without systemd - is asked through plymouth itself: plymouthd
+//! locks the termios of the terminal under the splash, and reads it too.
+//! That's decided once: what we were started with doesn't change.
 //!
 //! systemd-ask-password is run from where the build found it, a mount helper
 //! having no PATH, and keeps its own timeout, 0 being none. --no-tty keeps it
@@ -76,6 +78,7 @@ fn said(mut line: Zeroizing<Vec<u8>>) -> Answer {
 #[derive(Clone, Copy)]
 pub enum Prompt {
     Agent,
+    Plymouth,
     Stdin,
 }
 
@@ -93,13 +96,19 @@ impl Prompt {
             Prompt::Stdin
         } else if (tty || stdin_is_dev_null()) && ask_password_installed() {
             Prompt::Agent
-        } else if tty || rustix::fs::fstat(stdin().as_fd()).is_ok() && !stdin_is_dev_null() {
+        } else if tty {
+            Prompt::Plymouth
+        } else if rustix::fs::fstat(stdin().as_fd()).is_ok() && !stdin_is_dev_null() {
             Prompt::Stdin
         } else {
             debug!("{NO_ONE_TO_ASK}");
             return None;
         };
-        debug!("asking {}", if matches!(p, Prompt::Agent) { "via systemd's password agents" } else { "on stdin" });
+        debug!("asking {}", match p {
+            Prompt::Agent    => "via systemd's password agents",
+            Prompt::Plymouth => "through plymouth: it's up, with no agent",
+            Prompt::Stdin    => "on stdin",
+        });
         Some(p)
     }
 
@@ -135,8 +144,12 @@ impl Prompt {
 
     fn ask(&self, ask: &Ask<'_>, watch: Option<&mut dyn Watch>) -> Result<Answer> {
         match self {
-            Prompt::Agent => ask_via(agent_command(ask), None, watch),
-            Prompt::Stdin => ask_on_terminal(ask, watch),
+            Prompt::Agent    => ask_via(agent_command(ask), None, watch),
+            Prompt::Plymouth => {
+                let what = if ask.secret { "ask-for-password" } else { "ask-question" };
+                ask_via(plymouth::ask(what, &ask.one_line()), ask.timeout, watch)
+            }
+            Prompt::Stdin    => ask_on_terminal(ask, watch),
         }
     }
 }
@@ -189,12 +202,11 @@ fn agent_command(ask: &Ask<'_>) -> Command {
         if ask.cached {
             command.arg("--accept-cached");
         }
-        command.arg(ask.prompt);
     } else {
         command.arg(format!("--id=bcachefs:UUID={}", ask.uuid))
-            .arg("--echo=yes")
-            .arg(format!("{} {}", ask.prompt, ask.brief));
+            .arg("--echo=yes");
     }
+    command.arg(ask.one_line());
     command
 }
 
