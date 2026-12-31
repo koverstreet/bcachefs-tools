@@ -1,44 +1,47 @@
 // SPDX-License-Identifier: GPL-2.0
-//! A #[whole] type's sections, `#[whole(sections(..))]`: what follows its
-//! fields, each an array `NAME: [E]` or a List of E's entries `NAME: List<E>`,
-//! where and as long as its head says. Positions are bytes from the value's
-//! start; the first section's earliest is where the fields end.
+//! Sections: the arrays and lists that follow a #[whole] type's fields,
+//! declared by `#[whole(sections(..))]` - vstructs' version of Cap'n Proto's
+//! struct layout.
 //!
-//! Where a section starts: after the one before, rounded up to its alignment -
-//! its elements', a List's u64s'; or at(FIELD), FIELD units of its alignment,
-//! Cap'n Proto's offset - found without the sections before it, which is why
-//! validate has to check it. How long: len(FIELD) of its elements, a List's
-//! u64s; len_if(EXPR), an Option of the head's fields, as `self`, None where
-//! it can't be known; or to_end, the last, to the value's end.
+//! A section is an array, `NAME: [E]`, or a List of entries, `NAME: List<E>`.
+//! Positions are bytes from the start of the value, and no section starts
+//! before the header's fields end. The header says where each section is:
 //!
-//! A type with one array or List after its fields - a key value's tail -
-//! has it as one section, NAME: [E] to_end: then that section is the tail,
-//! [E] or the List, and NAME() is it. Its List may end before the value
-//! does, end(FIELD): at an entry whose FIELD is zeroes.
+//!   Where it starts: right after the section before it, rounded up to its
+//!   alignment - or at(FIELD), FIELD units of its alignment from the start
+//!   of the value. An at() section is found without the lengths of the ones
+//!   before it, so a version that can't size those still finds it; its
+//!   offset is what validate has to check.
 //!
-//! Generated, for each section NAME:
-//! - on the head, __NAME_at(len): its range in a value @len bytes long, from
-//!   the one before's end - an Option where a len_if since the last at(..)
-//!   leaves it unknown;
-//! - on X<S>, NAME() and NAME_mut(), State::Checked: the section, of a
-//!   Validated value; of an Unvalidated one, checked against it, an overrun a
-//!   Partial - Options as its range is;
-//! - for an array len(FIELD) one, of a type whose sections are all known,
-//!   splice_NAME(): a range of its elements replaced, in place, through the
-//!   Cursor of what holds the value - FIELD set, the value laid out again and
-//!   its holder's length with it, as EntryCursor edits a List;
-//! - a const assert that it's aligned as far as the value is, and its
-//!   alignment its elements' at least, so its accessors check none.
+//!   How long it is: len(FIELD), FIELD elements - a List's are u64s;
+//!   len_if(EXPR), an Option of the header, `self`, None when this version
+//!   can't know; or to_end, the rest of the value, for the last section.
+//!   An array's elements may be per(FIELD) Es each, a size the header says.
+//!   A List may stop early, end(FIELD), at an entry whose FIELD is zero.
 //!
-//! A Validated value's accessors check no bounds: validate made them so. So
-//! every value type is Sections, and bkey validate runs check_sections() before
-//! the type's validate - a #[whole] type's, each section within the value and
-//! none before the end of the one before. A value we make is one validate
-//! would pass: laid out by __lay_out(), each section where the one before
-//! ends, at its alignment, the at() offsets set to where they are - by
-//! with_sections(), the constructor, a len() section's length checked
-//! against its init's, and again by splice_NAME(). What isn't the type's -
-//! the checks, the moves - is vstructs', generic.
+//! A type whose one section runs to_end - a key value's tail - has it as its
+//! tail, typed [E] or the List, and NAME() returns it.
+//!
+//! Generated for each section:
+//!  - __NAME_at(len): its byte range, in a value len bytes long. An Option
+//!    when a len_if section before it, since the last at(), is unknown.
+//!  - NAME() and NAME_mut(): the section. Of a Validated value, the section;
+//!    of an Unvalidated one, a Result, the error a Partial with what's there
+//!    when it runs past the value.
+//!  - splice_NAME(), for a len(FIELD) array of a type whose sections are all
+//!    known: a range of its elements replaced in place, through the Cursor of
+//!    what holds the value - FIELD set, the sections after it moved, the
+//!    holder's length set - as EntryCursor edits a List.
+//!  - A const assert that its alignment fits the value's.
+//!
+//! The invariant: a Validated value's accessors don't check bounds, so
+//! validate has to. Every value type is Sections, and bkey validate runs
+//! check_sections() before the type's own validate: each section within the
+//! value, none starting before the one before it ends. A value we make, we
+//! lay out with __lay_out() - each section right after the one before, at
+//! its alignment, the at() offsets set to match - in the constructor,
+//! with_sections(), which also checks each len() section against its init,
+//! and in splice_NAME(). The checks and the moves are vstructs', generic.
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
@@ -53,6 +56,7 @@ pub(crate) struct Section {
     list: bool,
     at:   Option<Ident>,
     len:  Len,
+    per:  Option<Ident>,
     end:  Option<Ident>,
 }
 
@@ -81,7 +85,7 @@ pub(crate) fn parse(g: TokenStream) -> Result<Vec<Section>, String> {
                     (list_elem(i, p.path.segments.last().unwrap())?, true),
                 _ => return Err(i.error("a section is NAME: [E] or NAME: List<E>")),
             };
-            let (mut at, mut len, mut end) = (None, None, None);
+            let (mut at, mut len, mut per, mut end) = (None, None, None, None);
             while i.peek(syn::Ident) {
                 let k: Ident = i.parse()?;
                 if k == "to_end" {
@@ -94,13 +98,14 @@ pub(crate) fn parse(g: TokenStream) -> Result<Vec<Section>, String> {
                     "at"     => at = Some(arg.parse()?),
                     "len"    => len = Some(Len::Count(arg.parse()?)),
                     "len_if" => len = Some(Len::CountIf(arg.parse()?)),
+                    "per" if !list => per = Some(arg.parse()?),
                     "end" if list => end = Some(arg.parse()?),
-                    _ => return Err(syn::Error::new(k.span(), "at(FIELD), len(FIELD), len_if(EXPR), to_end, or a \
-                                                               List's end(FIELD)")),
+                    _ => return Err(syn::Error::new(k.span(), "at(FIELD), len(FIELD), len_if(EXPR), to_end, an \
+                                                               array's per(FIELD), or a List's end(FIELD)")),
                 }
             }
             let len = len.ok_or_else(|| i.error(format!("section {name}: len(FIELD), len_if(EXPR) or to_end")))?;
-            out.push(Section { name, elem, list, at, len, end });
+            out.push(Section { name, elem, list, at, len, per, end });
             if !i.is_empty() {
                 i.parse::<Token![,]>()?;
             }
@@ -140,10 +145,21 @@ struct Plan<'a> {
     s:        &'a Section,
     ty:       TokenStream,
     ty_v:     TokenStream,
-    size:     TokenStream,
     align:    TokenStream,
     optional: bool,
     at_fn:    Ident,
+}
+
+impl Plan<'_> {
+    /// An element's size, of the head @of: a List's u64, an E, or per(FIELD) Es.
+    fn size(&self, of: TokenStream) -> TokenStream {
+        let (vs, e) = (vs(), &self.s.elem);
+        match (self.s.list, &self.s.per) {
+            (true, _)        => quote!(8usize),
+            (false, None)    => quote!(::core::mem::size_of::<#e>()),
+            (false, Some(f)) => quote!((::core::mem::size_of::<#e>() * #vs::Count::count(&{ #of.#f }))),
+        }
+    }
 }
 
 fn plans(sections: &[Section]) -> Vec<Plan<'_>> {
@@ -151,14 +167,13 @@ fn plans(sections: &[Section]) -> Vec<Plan<'_>> {
     let mut optional = false;
     sections.iter().map(|s| {
         let elem = &s.elem;
-        let (ty, ty_v, size, align) = match s.list {
+        let (ty, ty_v, align) = match s.list {
             true  => (quote!(#vs::List<#elem<S>, S>), quote!(#vs::List<#elem<#vs::Validated>, #vs::Validated>),
-                      quote!(8usize), quote!(8usize)),
-            false => (quote!([#elem]), quote!([#elem]),
-                      quote!(::core::mem::size_of::<#elem>()), quote!(::core::mem::align_of::<#elem>())),
+                      quote!(8usize)),
+            false => (quote!([#elem]), quote!([#elem]), quote!(::core::mem::align_of::<#elem>())),
         };
         optional = (optional && s.at.is_none()) || matches!(s.len, Len::CountIf(_));
-        Plan { s, ty, ty_v, size, align, optional, at_fn: format_ident!("__{}_at", s.name) }
+        Plan { s, ty, ty_v, align, optional, at_fn: format_ident!("__{}_at", s.name) }
     }).collect()
 }
 
@@ -223,7 +238,8 @@ fn align_assert(name: &Ident, ty: &Ident, p: &Plan<'_>) -> TokenStream {
 
 fn range(tail: &TokenStream, written: &Ident, plans: &[Plan<'_>], k: usize) -> TokenStream {
     let vs = vs();
-    let Plan { s, size, align, optional, at_fn, .. } = &plans[k];
+    let Plan { s, align, optional, at_fn, .. } = &plans[k];
+    let size = plans[k].size(quote!(self));
     let start = match (&s.at, k) {
         (Some(f), _) => quote!(#vs::Count::count(&{ self.#f }) * #align),
         (None, 0)    => quote!(#tail.next_multiple_of(#align)),
@@ -331,11 +347,12 @@ fn splice(tail: &TokenStream, name: &Ident, ty: &Ident, plans: &[Plan<'_>], k: u
     });
     let lens = plans.iter().enumerate().map(|(j, p)| match &p.s.len {
         Len::Count(f) => {
-            let size = &p.size;
+            let size = p.size(quote!(v));
             quote!(#vs::Count::count(&{ v.#f }) * #size)
         }
         _ => quote!(old[#j].len()),
     });
+    let size = p.size(quote!(v));
     let range_msg = format!("{name}.{}: a splice past its elements", p.s.name);
     let count_msg = format!("{name}.{}: more elements than {f} can count", p.s.name);
     let end_msg = format!("{name}: a splice of a value not at its holder's end");
@@ -358,7 +375,7 @@ fn splice(tail: &TokenStream, name: &Ident, ty: &Ident, plans: &[Plan<'_>], k: u
                 let old = [#(#old),*];
                 let n = #vs::Count::count(&{ v.#f });
                 assert!(r.start <= r.end && r.end <= n, #range_msg);
-                let size = ::core::mem::size_of::<#e>();
+                let size: usize = #size;
                 v.#f = #vs::Count::from_count(n - r.len() + #vs::dst_room::DstInit::size(&init) / size)
                     .expect(#count_msg);
                 let lens = [#(#lens),*];
