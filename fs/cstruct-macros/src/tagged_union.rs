@@ -1041,7 +1041,7 @@ impl Gen<'_> {
         let selects = self.select(|a| {
             let (arm, ty) = (&a.name, &a.ty);
             let got = if declared(a) {
-                quote!(#vs::cast_plain::<#ty>(b).expect("an arm in the storage, aligned there: asserted below"))
+                quote!(unsafe { &self.0.t.u.#arm })
             } else {
                 quote! {{
                     type A<S> = <#ty as #vs::CountedHead>::Of<S>;
@@ -1056,6 +1056,7 @@ impl Gen<'_> {
             quote!(Ok(Ok(#en_ref::#arm(#got))))
         });
         let st_use_s = stated.then(|| quote!(, S));
+        let payload = stated.then(|| quote!(let b = &self.as_bytes()[#payload_offset..];));
         let news = arms.iter().map(|a| {
             let arm = &a.name;
             quote!(#ev::#arm(x) => Self::from_arm(x),)
@@ -1207,7 +1208,7 @@ impl Gen<'_> {
                     S: #vs::State,
                 {
                     let t: #tag_ty = #det::get(&self.0);
-                    let b = &self.as_bytes()[#payload_offset..];
+                    #payload
                     #selects
                     Ok(Err(#t_tag))
                 }
