@@ -983,6 +983,19 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
         let fty = &f.ty;
         quote!(::core::mem::size_of::<#fty>())
     });
+    let slice_tail = match (sealed, list, value) {
+        (Some(t), ..)      => matches!(syn::parse2::<syn::Type>(t.clone()), Ok(syn::Type::Slice(_))),
+        (None, None, None) => true,
+        _                  => false,
+    };
+    let tail_bytes = slice_tail.then(|| quote! {
+        impl<#params> #ty #args {
+            /// Its tail's bytes: what a union over it has its arm in.
+            pub fn tail_bytes(&self) -> &[u8] {
+                #vs::plain_bytes(&self.#tail)
+            }
+        }
+    });
     let pad_msg = format!("{ty}: padding between its fields - its bytes aren't all its fields'");
     let tail_msg = format!("{ty}: its tail starts where its fields end, at TAIL");
     quote! {
@@ -1012,6 +1025,8 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
         };
 
         #list_impls
+
+        #tail_bytes
 
         #methods
     }

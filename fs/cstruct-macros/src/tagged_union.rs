@@ -845,13 +845,11 @@ impl Gen<'_> {
         let doc = format!(" One of {name}'s arms, with the bytes its header says are its - as\n \
                            many as there are, for one written before its type grew: what\n \
                            {name}'s typed() gives.");
-        let (mut out, get_tag, det_bound, head, state) = match &tu.tag_by {
-            Some(f) => (TokenStream::new(), quote!(#f(self)), quote!(),
-                        quote!(<Self as #vs::Unsized>::TAIL), quote!(#vs::InPlace)),
+        let (mut out, get_tag, det_bound, state) = match &tu.tag_by {
+            Some(f) => (TokenStream::new(), quote!(#f(self)), quote!(), quote!(#vs::InPlace)),
             None    => (self.given_storage(&storages),
                         quote!(<#determinant as crate::util::vstructs::Determinant<Self>>::get(self)),
                         quote!(#determinant: crate::util::vstructs::Determinant<Self, Tag = #tag_ty>,),
-                        quote!(::core::mem::size_of::<<Self as #vs::DstHead>::Head>()),
                         quote!(#vs::State)),
         };
         out.extend(self.arms_enum(en_ref, &doc, quote!(#[derive(Clone, Copy)]),
@@ -887,9 +885,9 @@ impl Gen<'_> {
             {
                 #tag_fn
 
-                /// Its arm's bytes: what's past its header.
+                /// Its arm's bytes: its tail, past its header.
                 #vis fn payload(&self) -> &[u8] {
-                    &self.as_bytes()[#head..]
+                    self.tail_bytes()
                 }
 
                 /// The arm its tag selects, over its bytes - as many as its count
@@ -929,7 +927,8 @@ impl Gen<'_> {
                         return None;
                     }
                     let len = S::check_some(A::arm_len(self.payload()), || ()).ok()?;
-                    Some(unsafe { &mut *A::from_raw_mut((self as *mut Self).cast::<u8>().add(#head), len) })
+                    let tail = <Self as #vs::Unsized>::TAIL;
+                    Some(unsafe { &mut *A::from_raw_mut((self as *mut Self).cast::<u8>().add(tail), len) })
                 }
             }
         });
