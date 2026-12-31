@@ -1016,7 +1016,7 @@ pub struct JsetEntry {
     pub _data: [u64; 0],
 }
 
-#[whole(sections(start: List<JsetEntry> to_end))]
+#[whole(sections(start: List<JsetEntry<S>, S> to_end))]
 #[repr(C)]
 #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldClean {
@@ -1814,7 +1814,7 @@ tagged_union! {
 /* The entries whose payload is keys: */
 macro_rules! jset_entry_keys {
     ($($name:ident),*) => { $(
-        #[whole(sections(start: List<AnyKey> to_end))]
+        #[whole(sections(start: List<AnyKey<S>, S> to_end))]
         #[repr(C, align(8))]
         #[derive(Default, MaybeZeroable, Plain, TypeInfo)]
         pub struct $name {}

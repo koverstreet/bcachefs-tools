@@ -355,13 +355,16 @@ pub unsafe fn section_mut<S: State, T: ?Sized + Unsized>(b: &mut [u8], at: usize
         .map(of).map_err(|e| S::map_err(e, |p| Partial { have: of(p.have), err: p.err }))
 }
 
-/// Each section of @ranges within the value, @len bytes long, and none
-/// starting before the end of the one before, or of its fields, @tail.
-pub fn check_sections(tail: usize, len: usize, ranges: impl IntoIterator<Item = (&'static str, Option<Range<usize>>)>)
+/// Each section of @ranges, (name, alignment, range), within the value, @len
+/// bytes long, none starting before the end of the one before, or of its
+/// fields, @tail, and each a whole number of its alignment long: a reference
+/// to one claims no bytes past it.
+pub fn check_sections(tail: usize, len: usize,
+                      ranges: impl IntoIterator<Item = (&'static str, usize, Option<Range<usize>>)>)
     -> Result<(), VStructError>
 {
     let mut end = tail;
-    for (ty, r) in ranges {
+    for (ty, align, r) in ranges {
         let Some(r) = r else { continue };
         if r.start < end {
             return Err(VStructError::Overlap { ty, at: r.start, end });
@@ -370,18 +373,26 @@ pub fn check_sections(tail: usize, len: usize, ranges: impl IntoIterator<Item = 
         if end > len {
             return Err(VStructError::Overrun { ty, want: end, have: len });
         }
+        if (end - r.start) % align != 0 {
+            return Err(VStructError::Ragged { ty, len: end - r.start });
+        }
     }
     Ok(())
 }
 
 /// What validate checks of every value before its type's validate: a
 /// #[whole] type's sections each within it, none before the one before - the
-/// ranges its accessors don't check in a value validate made.
+/// ranges its accessors don't check in a value validate made - and each
+/// section's own: a nested value's. An array and a List have none.
 pub trait Sections {
     fn check_sections(&self) -> Result<(), VStructError> {
         Ok(())
     }
 }
+
+impl<E> Sections for [E] {}
+
+impl<E: ?Sized, S: State, End> Sections for crate::List<E, S, End> {}
 
 pub(crate) fn overrun<T: ?Sized>(r: Range<usize>, have: usize) -> VStructError {
     VStructError::Overrun { ty: core::any::type_name::<T>(), want: r.end, have }
@@ -820,10 +831,12 @@ mod tests {
 
     #[test]
     fn check_sections_bounds() {
-        assert!(matches!(check_sections(8, 16, [("a", Some(24..16))]),
+        assert!(matches!(check_sections(8, 16, [("a", 1, Some(24..16))]),
                          Err(VStructError::Overrun { want: 24, have: 16, .. })));
-        assert!(matches!(check_sections(8, 16, [("a", Some(8..12)), ("b", Some(4..16))]),
+        assert!(matches!(check_sections(8, 16, [("a", 1, Some(8..12)), ("b", 1, Some(4..16))]),
                          Err(VStructError::Overlap { at: 4, end: 12, .. })));
-        assert!(check_sections(8, 16, [("a", Some(8..12)), ("b", None), ("c", Some(16..16))]).is_ok());
+        assert!(matches!(check_sections(8, 16, [("a", 8, Some(8..14))]),
+                         Err(VStructError::Ragged { len: 6, .. })));
+        assert!(check_sections(8, 16, [("a", 4, Some(8..12)), ("b", 1, None), ("c", 8, Some(16..16))]).is_ok());
     }
 }

@@ -3,6 +3,7 @@
 use crate::data::extents_format::{AnyExtentEntry, InlineDataCsum};
 use crate::format::Val;
 use crate::types::{Le32, Le64};
+use crate::util::vstructs::List;
 use cstruct_macros::{bitfield, whole, BitfieldMembers, MaybeZeroable, Plain, TypeInfo, sized_val};
 
 #[repr(C, align(8))]
@@ -35,7 +36,7 @@ pub struct ReflinkPIdxFlags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, IndirectVal, IndirectValMut,
                            ExtentVal, AllocationVal, DataVal)]
-#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
+#[whole(bkey, sections(start: List<AnyExtentEntry<S>, S> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct ReflinkV {

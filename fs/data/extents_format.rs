@@ -2,7 +2,7 @@
 
 use crate::data::reconcile::format::{ExtentReconcile, ExtentReconcileBp};
 use crate::types::{Le8, Le16, Le32, Le64};
-use crate::util::vstructs::{dst_room::{DstInit, Slot}, InPlace};
+use crate::util::vstructs::{dst_room::{DstInit, Slot}, InPlace, List};
 use cstruct_macros::{bitfield, stable_enum, tagged_union, whole, MaybeZeroable, Plain, TypeInfo, sized_val, BitfieldMembers};
 use nestify::nest;
 use crate::format::{DiskBpos, Csum, REPLICAS_MAX, Val, BKEY_U64s, CompressionType,
@@ -334,7 +334,7 @@ pub struct ExtentFlagsEntry {
 pub struct AnyExtentEntry {}
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
+#[whole(bkey, sections(start: List<AnyExtentEntry<S>, S> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct BtreePtr {
@@ -342,7 +342,7 @@ pub struct BtreePtr {
 }
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, BtreePtrVal)]
-#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
+#[whole(bkey, sections(start: List<AnyExtentEntry<S>, S> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Default, MaybeZeroable, Plain, TypeInfo, BitfieldMembers)]
 pub struct BtreePtrV2 {
@@ -365,7 +365,7 @@ pub struct BtreePtrV2Flags {
 
 #[sum_refinements::summand(HasPtrs, HasPtrsEdit, HasPtrsMut, HasPtrsMutEdit, ExtentVal, AllocationVal, DataVal,
                            UserDataVal)]
-#[whole(bkey, sections(start: List<AnyExtentEntry> to_end))]
+#[whole(bkey, sections(start: List<AnyExtentEntry<S>, S> to_end))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct Extent {

@@ -2,6 +2,7 @@
 
 use crate::alloc::accounting_format::DataType;
 use crate::types::Le8;
+use crate::util::vstructs::List;
 use cstruct_macros::{counted, whole, MaybeZeroable, Plain, TypeInfo};
 
 #[counted(nr_devs)]
@@ -13,7 +14,7 @@ pub struct ReplicasEntryV0 {
     pub devs: [u8; 0],
 }
 
-#[whole(sections(start: List<ReplicasEntryV0> to_end end(data_type)))]
+#[whole(sections(start: List<ReplicasEntryV0<S>, S> to_end end(data_type)))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldReplicasV0 {}
@@ -31,7 +32,7 @@ pub struct ReplicasEntryV1 {
 
 /// Its default: of no devices.
 
-#[whole(sections(start: List<ReplicasEntryV1> to_end end(data_type)))]
+#[whole(sections(start: List<ReplicasEntryV1<S>, S> to_end end(data_type)))]
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default, MaybeZeroable, Plain, TypeInfo)]
 pub struct SbFieldReplicas {}

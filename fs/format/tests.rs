@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! The library's code over the on-disk format's types: what a real layout
-//! exercises that a type made up for the test wouldn't.
+//! exercises that a type made up for the test wouldn't - and, in sections,
+//! what no real layout uses yet, on types made up for it.
 
 mod vstructs {
     use crate::util::vstructs::*;
@@ -479,5 +480,78 @@ mod typeinfo {
         s.set_no_keys_obsolete(false);
         assert!(!s.no_keys_obsolete());
         assert_eq!(s.flags.into_bits().get(), 0);
+    }
+}
+
+mod sections {
+    use crate::util::vstructs::*;
+    use crate::types::Le16;
+    use cstruct_macros::{whole, MaybeZeroable, TypeInfo};
+
+    #[whole(sections(name: [u8] len(name_len)))]
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+    pub struct TestInner {
+        pub name_len: u8,
+    }
+
+    #[whole(sections(
+        tag:   [u8]         len(tag_len),
+        inner: TestInner<S> at(inner_at) to_end,
+    ))]
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+    pub struct TestOuter {
+        pub tag_len:  u8,
+        pub inner_at: u8,
+    }
+
+    #[test]
+    fn nested() {
+        let mut buf = [0u64; 3];
+        let b = plain_bytes_mut(&mut buf);
+        b[..2].copy_from_slice(&[3, 1]);
+        b[2..5].copy_from_slice(b"abc");
+        b[8] = 4;
+        b[9..13].copy_from_slice(b"wxyz");
+
+        let outer = <TestOuter<Unvalidated> as ArmRef>::arm_ref(plain_bytes(&buf)).expect("its head");
+        assert!(outer.check_sections().is_ok());
+        assert_eq!(outer.tag().ok(), Some(&b"abc"[..]));
+        let inner = outer.inner().ok().expect("its inner section");
+        assert_eq!(inner.name().ok(), Some(&b"wxyz"[..]));
+
+        let mut bad = buf;
+        plain_bytes_mut(&mut bad)[8] = 20;
+        let outer = <TestOuter<Unvalidated> as ArmRef>::arm_ref(plain_bytes(&bad)).expect("its head");
+        assert!(matches!(outer.check_sections(), Err(VStructError::Overrun { .. })));
+    }
+
+    #[whole(sections(words: [Le16] to_end))]
+    #[repr(C)]
+    #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+    pub struct TestWords {
+        pub n:   u8,
+        pub pad: u8,
+    }
+
+    #[whole(sections(words: TestWords<S> len(words_len)))]
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy, Default, MaybeZeroable, TypeInfo)]
+    pub struct TestHolder {
+        pub words_len: u8,
+    }
+
+    #[test]
+    fn nested_len_is_bytes() {
+        let mut buf = [0u64; 1];
+        let b = plain_bytes_mut(&mut buf);
+        b[0] = 6;
+        b[3..7].copy_from_slice(&[1, 0, 2, 0]);
+
+        let h = <TestHolder<Unvalidated> as ArmRef>::arm_ref(plain_bytes(&buf)).expect("its head");
+        assert!(h.check_sections().is_ok());
+        let w = h.words().ok().expect("its nested value");
+        assert_eq!(w.words().iter().map(|w| w.get()).collect::<Vec<_>>(), [1, 2]);
     }
 }

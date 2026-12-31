@@ -894,9 +894,9 @@ struct Shape<'a> {
     /// entries, in its state, over @elem, ending where @end's FIELD is zero
     /// if not at the end; or @value, a value in its state, its tail ours.
     tail:    Ident,
-    /// @tail is private: what's there is reached through what's generated
-    /// for it - a #[whole] type's sections.
-    sealed:  bool,
+    /// @tail is private, of this type: what's there is reached through what's
+    /// generated for it - a #[whole] type's sections.
+    sealed:  Option<TokenStream>,
     elem:    syn::Type,
     list:    Option<TokenStream>,
     end:     Option<Ident>,
@@ -924,13 +924,14 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
     let (decl, params, args, state) = (quote!(<S: #vs::State = #vs::Validated>), quote!(S: #vs::State),
                                        quote!(<S>), quote!(_state: ::core::marker::PhantomData<S>,));
     let Shape { repr, fields, private, head, deref, tail, sealed, elem, list, end, value, tail_at, align } = shape;
-    let tail_vis = if *sealed { quote!() } else { quote!(pub) };
+    let tail_vis = if sealed.is_some() { quote!() } else { quote!(pub) };
     let end_ty = crate::tokens::derived(ty, "end");
-    let tail_ty = match (list, end, value) {
-        (Some(e), Some(_), _) => quote!(#vs::List<#e<S>, S, #end_ty>),
-        (Some(e), None, _)    => quote!(#vs::List<#e<S>, S>),
-        (_, _, Some(v))       => quote!(#v<S>),
-        _                     => quote!([#elem]),
+    let tail_ty = match (sealed, list, end, value) {
+        (Some(t), ..)            => t.clone(),
+        (_, Some(e), Some(_), _) => quote!(#vs::List<#e<S>, S, #end_ty>),
+        (_, Some(e), None, _)    => quote!(#vs::List<#e<S>, S>),
+        (_, _, _, Some(v))       => quote!(#v<S>),
+        _                        => quote!([#elem]),
     };
     // a List's words are u64s, at its container's offset: say so, and that an
     // entry asks for no more alignment than they have
@@ -939,27 +940,7 @@ fn dst(ty: &Ident, doc: &str, shape: &Shape<'_>, methods: TokenStream) -> TokenS
             format!("{ty}: its entries' List is of u64s - its head, where it starts, 8 aligned"),
             format!("{ty}: its entries' List starts on a u64"),
             format!("{ty}: its entries are aligned to more than its List's u64s"));
-        let ends = end.as_ref().map(|field| quote! {
-            #[doc(hidden)]
-            #[allow(non_camel_case_types)]
-            pub struct #end_ty;
-
-            // C's for_each: the entries up to the first whose field is zeroes -
-            // or the List's padding, too short to be one: its entries are
-            // counted in bytes, not u64s, and C reads only the field, zeroes,
-            // there
-            impl<S: #vs::State> #vs::ListEnd<#e<S>> for #end_ty {
-                #[inline]
-                fn ends(e: &#e<S>) -> bool {
-                    #vs::plain_bytes(&{ e.#field }).iter().all(|&b| b == 0)
-                }
-
-                #[inline(always)]
-                fn padding(rest: &[u8]) -> bool {
-                    rest.len() < <#e<S> as #vs::SelfSized>::MIN_BYTES
-                }
-            }
-        });
+        let ends = end.as_ref().map(|field| crate::sections::list_end(&end_ty, &quote!(#e<S>), field));
         quote! {
             #ends
 
@@ -1162,7 +1143,7 @@ pub(crate) fn unsized_vstruct(attr: TokenStream, item: TokenStream) -> Result<To
     }
     let (item, align) = take_align(item)?;
     let shape = Shape { repr: repr_attrs(&def), fields, private, head: written.clone(),
-                        deref: written.clone(), tail, sealed: false, elem, list, end: args.end, value, tail_at,
+                        deref: written.clone(), tail, sealed: None, elem, list, end: args.end, value, tail_at,
                         align };
 
     let mut out = rename_struct(item, &def, &written)?;
@@ -1244,7 +1225,7 @@ pub(crate) fn counted(attr: TokenStream, item: TokenStream) -> Result<TokenStrea
         false => quote!(::core::mem::offset_of!(#written, #tail)),
     };
     let shape = Shape { repr: repr_attrs(&def), fields, private: vec![count_field.clone()], head: written.clone(),
-                        deref: written.clone(), tail, sealed: false, elem: elem.clone(), list: None, end: None,
+                        deref: written.clone(), tail, sealed: None, elem: elem.clone(), list: None, end: None,
                         value: None, tail_at: None, align: None };
 
     let mut out = rename_struct(item, &def, &written)?;
@@ -1345,10 +1326,10 @@ pub(crate) fn grown(attr: TokenStream, item: TokenStream) -> Result<TokenStream,
 /// those that hold a count private, then the bytes past them there are, at
 /// exactly the value's length; it derefs to X, to read, and X's methods.
 ///
-/// Or `sections(..)`: after its fields, arrays and Lists, each where and as
-/// long as its head says - one, NAME: [E] to_end, a key value's tail - the
-/// whole of what follows them reached by what's generated for each:
-/// sections.rs'.
+/// Or `sections(..)`: after its fields, values of any Unsized type - arrays,
+/// Lists, other sectioned values - each where and as long as its head says;
+/// one to_end is a key value's tail. What follows the fields is reached only
+/// by what's generated for each: sections.rs'.
 pub(crate) fn whole(attr: TokenStream, item: TokenStream) -> Result<TokenStream, String> {
     let def = parse_cstruct(&item)?;
     let name = def.name();
@@ -1507,11 +1488,16 @@ fn whole_in_place<'a>(def: &'a StructDef, written: &Ident, sections: &[Section])
     // In place it derefs to the struct as written, its definition, which
     // reads the same in any state; a Whole one, every field a field, is a
     // Validated one's alone
-    let ty = crate::tokens::derived(name, "validated");
-    let (elem, list, end) = crate::sections::tail(sections).unwrap_or((parse_quote!(u8), None, None));
+    let (vs, ty) = (vs(), crate::tokens::derived(name, "validated"));
+    let tail_ty = crate::sections::tail(sections, &crate::tokens::derived(&ty, "end"));
+    let elem = match &tail_ty {
+        Some((_, t)) => parse_quote!(<#t as #vs::Unsized>::Elem),
+        None         => parse_quote!(u8),
+    };
+    let sealed = sealed.then(|| tail_ty.map_or(quote!([u8]), |(t, _)| t));
     let shape = Shape { repr: repr_attrs(def), fields, private: Vec::new(), head: written.clone(),
-                        deref: written.clone(), tail, sealed, elem, list, end, value: None, tail_at, align: None };
-    let vs = vs();
+                        deref: written.clone(), tail, sealed, elem, list: None, end: None, value: None, tail_at,
+                        align: None };
     let mut methods = crate::sections::generate(name, written, &ty, sections);
     methods.extend(match derive_names(def).iter().any(|d| d == "Clone") {
         true => quote! {
@@ -1631,7 +1617,7 @@ fn grown_in_place<'a>(name: &Ident, fl: &Ident, ty: &Ident, written: &Ident, flo
                                it had its floor: the floor's fields, then the bytes there are; a\n \
                                field it gained later is a getter, zero where the value ends.");
     let shape = Shape { repr: quote!(#[repr(C)]), fields: floor, private: Vec::new(), head: fl.clone(),
-                        deref: fl.clone(), tail: format_ident!("_rest"), sealed: false, elem: parse_quote!(u8),
+                        deref: fl.clone(), tail: format_ident!("_rest"), sealed: None, elem: parse_quote!(u8),
                         list: None, end: None, value: None, tail_at: None, align: None };
     Ok((shape, methods, dst_doc, generic_doc))
 }
