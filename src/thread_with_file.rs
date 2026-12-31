@@ -110,10 +110,7 @@ pub fn relay(
     let mut c = Conversation { fd, out, framing: Framing::default() };
 
     loop {
-        let timeout = display.as_deref().map(|d| {
-            let i = d.interval();
-            Timespec { tv_sec: i.as_secs() as _, tv_nsec: i.subsec_nanos() as _ }
-        });
+        let timeout = display.as_deref().and_then(|d| Timespec::try_from(d.interval()).ok());
         let _ = poll(&mut [PollFd::new(&fd, PollFlags::IN)], timeout.as_ref());
 
         if let Some(d) = display.as_deref_mut() {

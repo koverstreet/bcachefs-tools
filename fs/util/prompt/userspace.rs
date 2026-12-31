@@ -203,10 +203,7 @@ fn interrupted(fd: BorrowedFd<'_>, timeout: Option<Duration<Coarse>>, mut watch:
 {
     let end = timeout.map(|t| Instant::now() + t);
     loop {
-        let spec = end.map(|end| {
-            let d = end - Instant::now();
-            Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ }
-        });
+        let spec = end.and_then(|end| Timespec::try_from(core::time::Duration::from(end - Instant::now())).ok());
         let watched = watch.as_ref().map(|w| w.as_fd());
         let mut fds = vec![PollFd::new(&fd, PollFlags::IN)];
         fds.extend(watched.as_ref().map(|w| PollFd::new(w, PollFlags::IN)));

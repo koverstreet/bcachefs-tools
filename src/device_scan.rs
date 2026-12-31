@@ -389,16 +389,13 @@ where
                     None    => remaining.min(QUIET_WAIT),
                 };
 
-                let deadline = Timespec {
-                    tv_sec:  remaining.as_secs() as _,
-                    tv_nsec: remaining.subsec_nanos() as _,
-                };
+                let deadline = Timespec::try_from(remaining).ok();
 
                 // POLLERR on a netlink socket is its buffer overflowing - a
                 // coldplug's burst of events, after switch-root and before
                 // udevd - which drain() reads as ENOBUFS: a reason to look
                 // again, as every event is.
-                poll(&mut fds, Some(&deadline))?;
+                poll(&mut fds, deadline.as_ref())?;
 
                 // Nothing drained means the poll timed out.
                 if socket.drain()? {
