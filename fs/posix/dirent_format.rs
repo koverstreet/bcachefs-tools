@@ -279,19 +279,24 @@ impl<'k> DirentName<'k> {
     }
 }
 
-/// How much of @names, a name block's tail, is short of the NUL padding at
-/// the end of the value. Padding is to a u64, so it's only ever in the last
-/// one; on a damaged key it can reach back past the start of @names - C's
-/// unsigned arithmetic wraps there, and empty names are what it means.
-fn unpadded(names: &[u8]) -> usize {
-    let last = &names[names.len().saturating_sub(8)..];
-    names.len() - last.iter().rev().take_while(|&&b| b == 0).count()
+/// @names, a name block's tail, short of the NUL padding at the end of the
+/// value. Padding is to a u64, so it's only ever in the last one; on a
+/// damaged key it can reach back past the start of @names - C's unsigned
+/// arithmetic wraps there, and empty names are what it means.
+fn unpadded(mut names: &[u8]) -> &[u8] {
+    for _ in 0..size_of::<u64>() {
+        match names.split_last() {
+            Some((0, rest)) => names = rest,
+            _ => break,
+        }
+    }
+    names
 }
 
 impl Dirent<Validated> {
     pub fn names(&self) -> DirentName<'_> {
         match self.typed().expect("a dirent's arm, as either d_casefold has one") {
-            DirentNamesRef::plain(p) => DirentName::Plain(OsStr::from_bytes(&p.d_name()[..unpadded(p.d_name())])),
+            DirentNamesRef::plain(p) => DirentName::Plain(OsStr::from_bytes(unpadded(p.d_name()))),
             DirentNamesRef::casefold(c) => DirentName::Casefolded {
                 name: OsStr::from_bytes(c.d_name()),
                 cf:   OsStr::from_bytes(c.d_cf_name()),
@@ -336,7 +341,7 @@ impl<'k> RawNames<'k> {
             DirentNamesRef::casefold(c) =>
                 (c.tail_bytes(), Some((c.d_name_len.get() as usize, c.d_cf_name_len.get() as usize))),
         };
-        let block_len = unpadded(block);
+        let block_len = unpadded(block).len();
         let (name_len, cf_len) = lens.unwrap_or((block_len, 0));
 
         RawNames { block, block_len, casefold: lens.is_some(), name_len, cf_len }
