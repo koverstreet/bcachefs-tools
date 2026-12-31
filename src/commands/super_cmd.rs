@@ -66,7 +66,7 @@ fn cmd_show_super(cli: ShowSuperCli) -> Result<()> {
         print_default_fields = false;
     }
 
-    let fs_opts = OptsGiven { no_version_check: Some(true), nostart: Some(true), ..preset::INSPECT };
+    let fs_opts = OptsGiven { no_version_check: Some(true), nostart: Some(true), sb_only: Some(true), ..preset::INSPECT };
 
     let fs = bcachefs_kernel::fs::Fs::open(&[std::path::PathBuf::from(&cli.device)], fs_opts)?;
 
