@@ -24,7 +24,8 @@
 //! passphrase by scrypt, its parameters in the section. At mount it's
 //! decrypted with the user's key: handed to us at mount, or found in
 //! the keyring under "bcachefs:<uuid>", or, in userspace, from a passphrase
-//! prompted for.
+//! prompted for. The right passphrase is the one that decrypts it with its
+//! magic intact.
 
 use core::borrow::Borrow;
 
@@ -597,44 +598,25 @@ fn keyring_key(desc: &core::ffi::CStr) -> Result<Key, BchError> {
     }
 }
 
-/// The key derived from a passphrase, asked for, if it's the one @sb's key is
-/// encrypted with.
-///
-/// Whether it was the right passphrase used to be thrown away here: a wrong
-/// one handed back a garbage key and success, and the caller found out as a
-/// checksum error somewhere further on.
+#[cfg(not(kernel))]
+pub fn passphrase_check(sb: &Sb, passphrase: &[u8]) -> Result<Option<(Key, EncryptedKey)>, BchError> {
+    let crypt = sb.crypt().expect("filesystem is not encrypted");
+    let key = crypt.derive_passphrase(passphrase)?;
+    let mut sb_key = crypt.key.clone();
+    sb_key.chacha20(&key, sb.nonce());
+    Ok((!sb_key.is_encrypted()).then_some((key, sb_key)))
+}
+
 #[cfg(not(kernel))]
 fn passphrase_key(sb: &Sb) -> Result<Key, BchError> {
     use crate::util::prompt::{read_passphrase, Given};
 
-    let crypt = sb.crypt().expect("filesystem is not encrypted");
-    assert!(crypt.key.is_encrypted(), "filesystem does not have encryption key");
-
-    let reply = read_passphrase(sb, None, |passphrase| {
-        let key = match crypt.derive_passphrase(passphrase) {
-            Ok(key) => key,
-            Err(e) => {
-                eprintln!("error deriving key from passphrase: {e}");
-                return Some(Err(BchError::from(Errcode::crypt_kdf_failed)));
-            }
-        };
-        let mut sb_key = crypt.key.clone();
-        sb_key.chacha20(&key, sb.nonce());
-
-        /*
-         * sb_key has just been decrypted in place: the right passphrase leaves
-         * the magic intact, so it is no longer "encrypted".
-         */
-        (!sb_key.is_encrypted()).then_some(Ok(key))
-    });
-
-    let why: String = match reply {
-        Ok(Given::Taken(key)) => return key,
-        Ok(Given::Rejected)   => return Err(Errcode::ENOKEY_passphrase_rejected.into()),
-        Ok(Given::Ended)      => "no passphrase read: end of file on stdin".into(),
-        Ok(Given::Declined)   => "no passphrase given: systemd-ask-password was declined".into(),
-        Ok(Given::Settled)    => "no passphrase read".into(),
-        Err(e)                => format!("error reading passphrase: {e}"),
+    let why = match read_passphrase(sb, None) {
+        Ok(Given::Taken(key, _))   => return Ok(key),
+        Ok(Given::Rejected)        => return Err(Errcode::ENOKEY_passphrase_rejected.into()),
+        Ok(Given::Unanswered(why)) => why.to_string(),
+        Ok(Given::Settled)         => "no passphrase read".to_string(),
+        Err(e)                     => format!("error reading passphrase: {e}"),
     };
     eprintln!("{why}");
     Err(Errcode::no_encryption_key.into())

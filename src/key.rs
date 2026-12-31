@@ -12,6 +12,7 @@ use bcachefs_kernel::format::{Key, EncryptedKey};
 use bcachefs_kernel::init::dev::{SbHandle, DiskSb};
 use bcachefs_kernel::data::checksum::key_description;
 use bcachefs_kernel::os::keyring::request_key;
+use bcachefs_kernel::data::checksum::passphrase_check;
 use bcachefs_kernel::util::prompt::{read_passphrase, read_secret_line, without_line_ending, Given, Watch};
 use bcachefs_kernel::util::vstructs::plain_bytes;
 use linux_keyutils::{KeyRing, KeyRingIdentifier};
@@ -190,28 +191,23 @@ impl Passphrase {
         sb: &SbHandle,
         mut socket: Option<&mut UnlockSocket<'_>>,
     ) -> Result<PassphraseCorrect> {
-        match read_passphrase(
-            sb.sb(),
-            socket.as_deref_mut().map(|s| s as &mut dyn Watch),
-            |p| Self(p.to_vec()).check(sb),
-        )? {
-            Given::Taken(p)   => Ok(p),
+        match read_passphrase(sb.sb(), socket.as_deref_mut().map(|s| s as &mut dyn Watch))? {
+            Given::Taken(passphrase_key, cleartext_sb_key) =>
+                Ok(PassphraseCorrect { fs_uuid: sb.sb().uuid(), passphrase_key, cleartext_sb_key }),
             // The socket answers by ending the prompt, so a passphrase
             // waiting there is why we are here.
-            Given::Settled    => socket.and_then(UnlockSocket::take)
+            Given::Settled          => socket.and_then(UnlockSocket::take)
                 .ok_or_else(|| anyhow!("incorrect passphrase")),
-            Given::Rejected   => bail!("incorrect passphrase"),
-            Given::Ended      => bail!("no passphrase read: end of file on stdin"),
-            Given::Declined   => bail!("no passphrase given: systemd-ask-password was declined"),
+            Given::Rejected         => bail!("incorrect passphrase"),
+            Given::Unanswered(why)  => bail!("{why}"),
         }
     }
 
     /// A line of stdin, @prompt shown where it's a terminal.
     fn read(prompt: &str) -> Result<Self> {
-        match read_secret_line(prompt, None)? {
-            Given::Taken(mut line) => Ok(Self(std::mem::take(&mut *line))),
-            _ => bail!("no passphrase read: end of file on stdin"),
-        }
+        let mut line = read_secret_line(prompt)?
+            .ok_or_else(|| anyhow!("no passphrase read: end of file on stdin"))?;
+        Ok(Self(std::mem::take(&mut *line)))
     }
 
     /// Prompt for a new passphrase twice and verify they match.
@@ -256,33 +252,9 @@ impl Passphrase {
     }
 
     pub fn check(&self, sb: &DiskSb) -> Option<PassphraseCorrect> {
-        let crypt = sb
-            .sb()
-            .crypt()
-            .expect("superblock should have crypt when calling Passphrase::check");
-        assert!(
-            crypt.key().is_encrypted(),
-            "sb_key should be encrypted when calling Passphrase::check",
-        );
-
-        // The key is encrypted (asserted above), so a passphrase was set on
-        // it, so the KDF parameters exist. Failing here means a corrupt
-        // superblock, not a wrong passphrase - returning None would report it
-        // as the latter.
-        let passphrase_key = crypt.derive_passphrase(self.get())
-            .expect("sb key is encrypted, so its KDF parameters must be usable");
-
-        let mut cleartext_sb_key = crypt.key().clone();
-        cleartext_sb_key.chacha20(&passphrase_key, sb.sb().nonce());
-        if cleartext_sb_key.is_encrypted() {
-            return None;
-        }
-
-        Some(PassphraseCorrect {
-            fs_uuid: sb.sb().uuid(),
-            passphrase_key,
-            cleartext_sb_key,
-        })
+        let (passphrase_key, cleartext_sb_key) = passphrase_check(sb.sb(), self.get())
+            .expect("sb key is encrypted, so its KDF parameters must be usable")?;
+        Some(PassphraseCorrect { fs_uuid: sb.sb().uuid(), passphrase_key, cleartext_sb_key })
     }
 }
 

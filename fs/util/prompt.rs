@@ -6,6 +6,10 @@
 //! us, the question rendered and framed as a record ([`Question::record()`]):
 //! the redirect's other end, src/thread_with_file.rs's relay, shows it as the
 //! tools would and writes back what was said, for the kernel to parse.
+//!
+//! Userspace puts a question as an [`Ask`]: rendered, or read back from a
+//! record - a field it doesn't know is a newer kernel's - or a passphrase's,
+//! secret, the agents' cache tried first if cached.
 
 use crate::os::time::{Coarse, Duration};
 
@@ -144,6 +148,40 @@ impl<A: Copy + PartialEq> Question<'_, A> {
             prt!(out, "{US}timeout={}", t.as_secs());
         }
         out.write_bytes(&[RECORD_END]);
+    }
+}
+
+#[cfg(not(kernel))]
+#[derive(Default)]
+pub(crate) struct Ask<'a> {
+    pub prompt:  &'a str,
+    pub lines:   &'a str,
+    pub brief:   &'a str,
+    pub silence: bool,
+    pub alarm:   bool,
+    pub uuid:    &'a str,
+    pub timeout: Option<Duration<Coarse>>,
+    pub secret:  bool,
+    pub cached:  bool,
+}
+
+#[cfg(not(kernel))]
+impl<'a> Ask<'a> {
+    pub fn from_record(rec: &'a str) -> Self {
+        let mut ask = Ask::default();
+        for (name, v) in rec.split(US).filter_map(|f| f.split_once('=')) {
+            match name {
+                "prompt"  => ask.prompt = v,
+                "lines"   => ask.lines = v,
+                "brief"   => ask.brief = v,
+                "silence" => ask.silence = true,
+                "alarm"   => ask.alarm = true,
+                "uuid"    => ask.uuid = v,
+                "timeout" => ask.timeout = v.parse().ok().map(Duration::from_secs),
+                _ => {}
+            }
+        }
+        ask
     }
 }
 
