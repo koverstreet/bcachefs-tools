@@ -326,8 +326,7 @@ pub fn read_passphrase(sb: &Sb, mut watch: Option<&mut dyn Watch>) -> Result<Giv
         return Ok(Given::Unanswered(NO_ONE_TO_ASK));
     };
     let prompt = format!("Please enter passphrase for disk {}:", fs_name(sb));
-    let uuid = sb.uuid().hyphenated().to_string();
-    let mut ask = Ask { prompt: &prompt, uuid: &uuid, secret: true, cached: true, ..Default::default() };
+    let mut ask = Ask { prompt: &prompt, uuid: sb.uuid(), secret: true, cached: true, ..Default::default() };
 
     loop {
         let watch = watch.as_mut().map(|w| &mut **w as &mut dyn Watch);

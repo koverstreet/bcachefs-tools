@@ -223,14 +223,13 @@ impl Ask {
         let mut dw = device_scan::DeviceWatch::new(self.uuid, &self.opts, self.use_udev);
         let watch = dw.as_mut().map(|d| d as &mut dyn Watch);
 
-        let id = self.uuid.hyphenated().to_string();
 
         let answer = match p.put(&Question {
             prompt:  &q,
             choices: CHOICES,
             silence: Some(Answer::No),
             alarm:   s == Situation::DataLost,
-            uuid:    &id,
+            uuid:    self.uuid,
             timeout: Some(PROMPT_TIMEOUT),
         }, watch)? {
             Reply::Answer(a) => a,
@@ -279,7 +278,7 @@ mod tests {
     fn q(prompt: &str) -> Question<'_, Answer> {
         Question {
             prompt, choices: CHOICES,
-            silence: Some(Answer::No), alarm: false, uuid: "", timeout: None,
+            silence: Some(Answer::No), alarm: false, uuid: Uuid::nil(), timeout: None,
         }
     }
 

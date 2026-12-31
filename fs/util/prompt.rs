@@ -15,6 +15,7 @@
 //! secret, the agents' cache tried first if cached.
 
 use crate::os::time::{Coarse, Duration};
+use uuid::Uuid;
 
 use crate::prt;
 use crate::util::Printbuf;
@@ -61,7 +62,7 @@ pub struct Question<'a, A> {
     /// have to carry it alone, which is why they are in `prompt` and not in a
     /// decoration of their own.
     pub alarm: bool,
-    pub uuid: &'a str,
+    pub uuid: Uuid,
     /// `None` waits indefinitely - what `--timeout=0` means to
     /// systemd-ask-password.
     pub timeout: Option<Duration<Coarse>>,
@@ -159,7 +160,7 @@ pub(crate) struct Ask<'a> {
     pub brief:   &'a str,
     pub silence: bool,
     pub alarm:   bool,
-    pub uuid:    &'a str,
+    pub uuid:    Uuid,
     pub timeout: Option<Duration<Coarse>>,
     pub secret:  bool,
     pub cached:  bool,
@@ -176,7 +177,7 @@ impl<'a> Ask<'a> {
                 "brief"   => ask.brief = v,
                 "silence" => ask.silence = true,
                 "alarm"   => ask.alarm = true,
-                "uuid"    => ask.uuid = v,
+                "uuid"    => ask.uuid = v.parse().unwrap_or_default(),
                 "timeout" => ask.timeout = v.parse().ok().map(Duration::from_secs),
                 _ => {}
             }
@@ -233,7 +234,7 @@ mod tests {
     ];
 
     fn question(silence: Option<u8>) -> Question<'static, u8> {
-        Question { prompt: "fix?", choices: CHOICES, silence, alarm: false, uuid: "u", timeout: None }
+        Question { prompt: "fix?", choices: CHOICES, silence, alarm: false, uuid: Uuid::nil(), timeout: None }
     }
 
     /// y and Y are two answers here; N is n, there being no N.

@@ -199,7 +199,6 @@ pub fn ask(sb: &SbHandle) -> Result<bool> {
     }
 
     let name = fs_name(sb.sb());
-    let uuid = sb.sb().uuid().hyphenated().to_string();
 
     // Moot cannot happen: a device arriving does not un-diverge anything, so
     // no watch is passed.
@@ -210,7 +209,7 @@ pub fn ask(sb: &SbHandle) -> Result<bool> {
         // Not an alarm: what this question risks is in the report the scan
         // already printed above it, not in the one line here.
         alarm:   false,
-        uuid:    &uuid,
+        uuid:    sb.sb().uuid(),
         timeout: Some(PROMPT_TIMEOUT),
     }, None)?, Reply::Answer(true)))
 }
@@ -247,11 +246,12 @@ fn other_side(sbs: &[(PathBuf, SbHandle)], divergent: &[Divergent]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     fn parse(reply: &str) -> Option<bool> {
         Question {
             prompt: "", choices: CHOICES,
-            silence: Some(false), alarm: false, uuid: "", timeout: None,
+            silence: Some(false), alarm: false, uuid: Uuid::nil(), timeout: None,
         }.parse(reply)
     }
 

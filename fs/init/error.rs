@@ -437,14 +437,12 @@ fn ask(fs: &Fs, trans: Option<&TransAttempt<'_>>, question: &mut Printbuf, actio
     write!(question, ", ");
     question.write_bytes(action);
 
-    let mut uuid = Printbuf::new();
-    prt!(&mut uuid, "{}", fs.sb.user_uuid());
     let q = Question {
         prompt:  question.as_str(),
         choices: CHOICES,
         silence: None,
         alarm:   false,
-        uuid:    uuid.as_str(),
+        uuid:    uuid::Uuid::from_bytes(fs.sb.user_uuid().b),
         timeout: None,
     };
     let a = ask_answer(fs, trans, &q);
