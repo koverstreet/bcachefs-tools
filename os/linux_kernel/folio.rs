@@ -115,6 +115,10 @@ impl<A> Folio<A> {
         self.0.as_ptr()
     }
 
+    pub fn try_lock(&self) -> Option<FolioGuard<'_, A>> {
+        unsafe { c::folio_trylock(self.as_ptr()) }.then(|| FolioGuard(NonNull::from(self).cast(), PhantomData))
+    }
+
     pub fn size(&self) -> usize {
         unsafe { c::folio_size(self.as_ptr()) }
     }

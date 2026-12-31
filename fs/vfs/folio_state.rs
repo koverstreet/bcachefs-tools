@@ -34,7 +34,9 @@
 //!
 //! writeback_stable: its writeback writes from the folio, not a copy, so its
 //! data mustn't change till writeback ends - set by writepage, meaningless
-//! once the folio's no longer under writeback.
+//! once the folio's no longer under writeback. dirtied_since_writeback: its
+//! sectors have been dirtied since writeback last sent them - a failed write's
+//! are dirty again, not just unwritten, if so.
 //!
 //! A folio's state is created before it's read into, and partially_uptodate is
 //! the read path's to maintain.
@@ -152,6 +154,7 @@ pub struct FolioState {
     read_covered: bool,
     read_failed: bool,
     writeback_stable: bool,
+    dirtied_since_writeback: bool,
     /*
      * The data: sectors [0, partially_uptodate) are read but the folio
      * isn't uptodate. One offset suffices because reads start at the front
@@ -200,7 +203,8 @@ struct Inline {
     read_covered:      bool,
     read_failed:       bool,
     writeback_stable:  bool,
-    __pad:             u5,
+    dirtied_since_writeback: bool,
+    __pad:             u4,
 }
 
 const _: () = assert!(Inline::new().with_tag(true).into_bits() == 1, "an inline folio state's tag, bit 0");
@@ -233,6 +237,7 @@ impl Inline {
             read_covered:         self.read_covered(),
             read_failed:          self.read_failed(),
             writeback_stable:     self.writeback_stable(),
+            dirtied_since_writeback: self.dirtied_since_writeback(),
             partially_uptodate:   0,
         }, FolioSector { bits: self.bits(), state: self.state() })
     }
@@ -253,6 +258,7 @@ impl Inline {
             .with_read_covered(head.read_covered)
             .with_read_failed(head.read_failed)
             .with_writeback_stable(head.writeback_stable)
+            .with_dirtied_since_writeback(head.dirtied_since_writeback)
             .with_bits(x.bits)
             .with_state(x.state)
     }
@@ -496,6 +502,7 @@ impl Folio {
             assert!(head.state_uptodate);
             let moved = raise_reserved_at(head, s, nr_replicas);
             head.reserved_degraded |= degraded;
+            head.dirtied_since_writeback = true;
 
             let (mut spent, mut i_sectors) = (0, 0);
             for (run, x) in s.runs_mut(sectors.clone()) {
@@ -570,6 +577,16 @@ impl Folio {
         });
     }
 
+    pub fn unwritten(&self, sectors: Range<usize>, before: SectorState) -> i64 {
+        self.with_state_if_any(|head, s| {
+            let state = if head.dirtied_since_writeback { before.dirty() } else { before };
+            s.runs_mut(sectors.clone())
+                .filter(|(_, x)| x.state == SectorState::allocated)
+                .map(|(run, x)| run.len() as i64 * x.set_state(state))
+                .sum()
+        }).unwrap_or(0)
+    }
+
     pub fn unallocate_sectors(&self, sectors: Range<usize>) -> i64 {
         self.with_state_if_any(|_, s| {
             s.runs_mut(sectors.clone()).map(|(run, x)| {
@@ -585,6 +602,7 @@ impl Folio {
     pub fn mark_written(&self, compressed: bool, stable: bool, snapshot: &mut [FolioSector]) -> (u32, u32) {
         self.with_state(|head, s| {
             head.writeback_stable = stable;
+            head.dirtied_since_writeback = false;
             for (run, x) in s.runs(..) {
                 snapshot[run].fill(x);
             }

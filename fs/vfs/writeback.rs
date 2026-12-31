@@ -32,6 +32,15 @@
 //! A failed write is EIO on its mapping and on the superblock, for syncfs() -
 //! but a revoked subvolume's is ESTALE, on its mapping alone: its data's being
 //! thrown away, and another subvolume's syncfs mustn't fail for it.
+//!
+//! Its sectors past those its index update committed aren't on disk, though
+//! writeback marked them allocated as it sent them. So an io keeps what its
+//! sectors held before - hole, reservation or extent - as runs, a bvec each
+//! of one, and a failed write's go back to that - dirty, if the folio state
+//! says it's been dirtied since, so the newer data is written. Under the folio
+//! lock, as a writer's reservation is taken from the states it holds them at -
+//! tried: truncate locks a folio, then waits on its writeback, which ends after
+//! this. A folio whose lock is held keeps its sectors allocated.
 
 use core::pin::Pin;
 use crate::c;
@@ -57,6 +66,7 @@ use crate::os::blkdev::plugged;
 use crate::os::bio::{BioRange, BioVecs, Bvec, BvecMempool, Holds};
 use crate::util::mempool::Mempool;
 use crate::util::rcu_pending::RcuPool;
+use crate::data_structures::array_vec::ArrayVec;
 use crate::util::refcount::TryRefcount;
 use crate::util::task::{CallerQueue, Exclusive, Resume, Spawn, TaskPool, TaskSlot};
 use crate::util::alloc::flags;
@@ -94,6 +104,65 @@ struct Io {
     stable:      bool,
     pages:       BioVecs<Holds<Writeback>>,
     len:         u32,
+    before:      ArrayVec<Before, BEFORE_RUNS>,
+}
+
+#[derive(Clone, Copy)]
+struct Before {
+    sectors: u16,
+    state:   SectorState,
+}
+
+const BEFORE_RUNS: usize = 16;
+
+const _: () = assert!((crate::os::kernel::PAGE_SIZE >> 9) << c::MAX_PAGECACHE_ORDER <= u16::MAX as usize,
+                      "a folio's sectors in one writeback run");
+
+impl Before {
+    fn merged(&self, sectors: u16, state: SectorState) -> Option<u16> {
+        (self.state == state).then(|| self.sectors.checked_add(sectors)).flatten()
+    }
+}
+
+impl Io {
+    fn before_room(&self, sectors: u16, state: SectorState) -> bool {
+        !self.before.is_full() || self.before.last().is_some_and(|l| l.merged(sectors, state).is_some())
+    }
+
+    fn add_before(&mut self, sectors: u16, state: SectorState) {
+        if let Some(last) = self.before.last_mut() && let Some(merged) = last.merged(sectors, state) {
+            last.sectors = merged;
+        } else {
+            self.before.push(Before { sectors, state });
+        }
+    }
+
+    fn unwritten(&self, indexed: u32) -> i64 {
+        let mut runs = self.before.iter().copied();
+        let mut run = runs.next();
+        let (mut at, mut i_sectors) = (0u32, 0);
+
+        for v in self.pages.iter() {
+            let folio = v.folio();
+            let locked = folio.try_lock();
+            let (mut f, mut left) = (v.offset() >> 9, v.len() >> 9);
+
+            while left > 0 {
+                let r = run.as_mut().expect("a writepage io's runs: as many sectors as its bvecs");
+                let n = left.min(r.sectors.into());
+                let skip = indexed.saturating_sub(at).min(n);
+
+                if locked.is_some() && skip < n {
+                    i_sectors += folio.unwritten(f + skip as usize..f + n as usize, r.state);
+                }
+                (at, f, left, r.sectors) = (at + n, f + n as usize, left - n, r.sectors - n as u16);
+                if r.sectors == 0 {
+                    run = runs.next();
+                }
+            }
+        }
+        i_sectors
+    }
 }
 
 type Pool = TaskPool<Io, WritepageFut<'static>>;
@@ -175,6 +244,7 @@ fn writepage_io_done(io: &mut Io, written: Written) {
     if let Err(e) = &written.ret {
         inode.ei_flags.set(InodeInfoFlag::EI_INODE_ERROR, true);
         set_writeback_error(mapping, e);
+        inode.i_sectors_acct(None, io.unwritten(written.sectors));
     }
 
     if written.ret.is_err() || written.inline {
@@ -287,6 +357,7 @@ fn writepage_io_alloc(wbc: &Wbc, w: &mut WritepageState, mapping: Mapping,
             stable,
             pages:       BioVecs::<Holds<Writeback>>::new_in(WRITEPAGE_BVECS.alloc()),
             len:         0,
+            before:      ArrayVec::new(),
         }));
         drop(nowait);
         match (io, ours) {
@@ -392,7 +463,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     let folio = folio.start_writeback();
 
     let mut offset = 0;
-    for run in tmp.chunk_by(|a, b| a.has_data() == b.has_data()) {
+    for run in tmp.chunk_by(|a, b| a.has_data() == b.has_data() && a.state.undirty() == b.state.undirty()) {
         let start = offset;
         offset += run.len();
         if !run[0].has_data() {
@@ -411,7 +482,8 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
                io.stable != stable ||
                io.pages.len() >= c::BIO_MAX_VECS as usize ||
                io.len > u32::MAX - (run.len() << 9) as u32 ||
-               io.sector + u64::from(io.len >> 9) != sector {
+               io.sector + u64::from(io.len >> 9) != sector ||
+               !io.before_room(run.len() as u16, run[0].state.undirty()) {
                 writepage_do_io(w);
             }
         }
@@ -438,6 +510,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         io.res.sectors.set(io.res.sectors.get() +
                            run.iter().map(|x| u64::from(x.bits.replicas_reserved())).sum::<u64>());
         io.i_sectors_delta -= run.iter().filter(|x| x.state == SectorState::dirty).count() as i64;
+        io.add_before(run.len() as u16, run[0].state.undirty());
         io.new_i_size = i_size;
     }
 
