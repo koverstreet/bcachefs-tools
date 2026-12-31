@@ -9,6 +9,9 @@ userspace libblkid and the compression libraries.
 
 The primary maintainer is Kent Overstreet.
 
+Read [CONTRIBUTING.rst](CONTRIBUTING.rst) first: how we work on this
+codebase, and what good work here looks like.
+
 ## mem::forget is banned
 
 `mem::forget` is not used in this codebase unless something specifically

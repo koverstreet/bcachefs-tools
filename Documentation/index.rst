@@ -14,7 +14,6 @@ Development notes specific to bcachefs. These are intended to supplement
    :maxdepth: 1
    :numbered:
 
-   CodingStyle
    SubmittingPatches
 
 Operations

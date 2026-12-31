@@ -40,6 +40,8 @@ Refer to [INSTALL.md](./INSTALL.md)
 Bug reports and contributions
 -----------------------------
 
+Before contributing, read [CONTRIBUTING.rst](./CONTRIBUTING.rst): how we work on this codebase.
+
 - GitHub issues for bug reports and focused feature requests
 - GitHub Discussions for support questions and general usage discussion
 - The official mailing list, linux-bcachefs@vger.kernel.org
