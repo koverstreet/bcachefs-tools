@@ -931,29 +931,34 @@ async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: &'h BackRef<Fs>, node
     }
 }
 
+#[cold]
+#[inline(never)]
+fn read_no_device(fs: &Fs, node: ReadInFlightNode) {
+    let b = &*node;
+    let btree = b.c.btree();
+    let mut msg = ratelimit!(fs.log()).msg();
+
+    prt!(&mut msg, "btree node read error: no device to read from\n at {}\n", b.pos_to_text(fs));
+    let _ = btree_lost_data(fs, &mut msg, btree);
+    note_lost_extents(fs, btree, node.key().into());
+
+    if fs.recovery.runner.passes_complete.get().has(RecoveryPass::check_topology) {
+        fs.emergency_read_only(&mut msg);
+    }
+
+    b.flags.set_read_error(true, Relaxed);
+    drop(node);
+}
+
 pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
     let fs = trans.fs();
     /* for a sync read's wait, after the read has the node */
     let b = unsafe { BackRef::new(&*node) };
-    let btree = b.c.btree();
-    let key = BkeySC::from(node.key());
 
     fs.event_inc_trace(events::btree_node_read, |out| prt!(out, "{}", b.pos_to_text(fs)));
 
-    let Ok(Some(pick)) = key.pick_read_device(fs, None, 0, ReadFlags::empty()) else {
-        let mut msg = ratelimit!(fs.log()).msg();
-
-        prt!(&mut msg, "btree node read error: no device to read from\n at {}\n", b.pos_to_text(fs));
-        let _ = btree_lost_data(fs, &mut msg, btree);
-        note_lost_extents(fs, btree, key);
-
-        if fs.recovery.runner.passes_complete.get().has(RecoveryPass::check_topology) {
-            fs.emergency_read_only(&mut msg);
-        }
-
-        b.flags.set_read_error(true, Relaxed);
-        drop(node);
-        return;
+    let Ok(Some(pick)) = BkeySC::from(node.key()).pick_read_device(fs, None, 0, ReadFlags::empty()) else {
+        return read_no_device(fs, node);
     };
 
     let ca = fs.dev_get_ioref::<DevReadRefKind>(pick.ptr.dev().into());
