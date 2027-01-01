@@ -44,7 +44,8 @@ pub fn fold(parity: &mut [&mut [u8]], data: &[u8], idx: usize) {
     assert!((1..=MAX_PARITY).contains(&parity.len()) && idx + parity.len() < MAX_BLOCKS,
             "raid: folding data block {idx} into {} parity blocks", parity.len());
 
-    let m: ArrayVec<MulTable, MAX_PARITY> = (0..parity.len()).map(|r| coeff(r, idx).mul_table()).collect();
+    let mut m: ArrayVec<MulTable, MAX_PARITY> = ArrayVec::new();
+    m.extend((0..parity.len()).map(|r| coeff(r, idx).mul_table()));
     simd::with(|| bulk::mul_add_matrix(parity, &[data], &m));
 }
 
@@ -67,18 +68,18 @@ pub fn recover(blocks: &mut [&mut [u8]], np: usize, failed: &[u8]) {
         return rebuild(blocks, lost, |i| i <= nd, |_, _| one);
     }
 
-    let data: ArrayVec<usize, MAX_BLOCKS> = (0..nd).filter(|&j| !lost(j)).collect();
-    let data_lost: ArrayVec<usize, MAX_PARITY> = (0..nd).filter(|&j| lost(j)).collect();
+    let data: ArrayVec<u8, MAX_BLOCKS> = (0..nd).filter(|&j| !lost(j)).map(|j| j as u8).collect();
+    let data_lost: ArrayVec<u8, MAX_PARITY> = (0..nd).filter(|&j| lost(j)).map(|j| j as u8).collect();
     let nl = data_lost.len();
     // as many parity blocks as there's data lost: the first
-    let rows: ArrayVec<usize, MAX_PARITY> = (0..np).filter(|&r| !lost(nd + r)).take(nl).collect();
+    let rows: ArrayVec<u8, MAX_PARITY> = (0..np).filter(|&r| !lost(nd + r)).take(nl).map(|r| r as u8).collect();
 
     // From what's left - the data, then those rows' parity, in block order -
     // the lost data: for parity rows R, A[R][lost] d_lost = A[R][data] d_data
     // + p_R.
-    let a: Matrix<Gf, MAX_PARITY, MAX_PARITY> = Matrix::from_fn(nl, nl, |i, k| coeff(rows[i], data_lost[k]));
+    let a: Matrix<Gf, MAX_PARITY, MAX_PARITY> = Matrix::from_fn(nl, nl, |i, k| coeff(rows[i].into(), data_lost[k].into()));
     let rhs: Matrix<Gf, MAX_PARITY, MAX_BLOCKS> = Matrix::from_fn(nl, nd, |i, k| match data.get(k) {
-        Some(&j) => coeff(rows[i], j),
+        Some(&j) => coeff(rows[i].into(), j.into()),
         None => Gf::from((k - data.len() == i) as u8),
     });
     let d = &a.inverse().expect("raid: every square submatrix of A is invertible") * &rhs;
@@ -87,14 +88,14 @@ pub fn recover(blocks: &mut [&mut [u8]], np: usize, failed: &[u8]) {
     // A[lost parity][data] d_data
     let parity_lost = &failed[nl..];
     let r = |p: usize| usize::from(parity_lost[p]) - nd;
-    let a_lost: Matrix<Gf, MAX_PARITY, MAX_PARITY> = Matrix::from_fn(parity_lost.len(), nl, |p, l| coeff(r(p), data_lost[l]));
+    let a_lost: Matrix<Gf, MAX_PARITY, MAX_PARITY> = Matrix::from_fn(parity_lost.len(), nl, |p, l| coeff(r(p), data_lost[l].into()));
     let p = &a_lost * &d;
     let m: Matrix<Gf, MAX_PARITY, MAX_BLOCKS> = Matrix::from_fn(failed.len(), nd, |o, k| match o.checked_sub(nl) {
         None => d[(o, k)],
-        Some(o) => p[(o, k)] + data.get(k).map_or(Gf::ZERO, |&j| coeff(r(o), j)),
+        Some(o) => p[(o, k)] + data.get(k).map_or(Gf::ZERO, |&j| coeff(r(o), j.into())),
     });
 
-    rebuild(blocks, lost, |i| i < nd || rows.contains(&(i - nd)), |o, k| m[(o, k)].mul_table());
+    rebuild(blocks, lost, |i| i < nd || rows.contains(&((i - nd) as u8)), |o, k| m[(o, k)].mul_table());
 }
 
 /// Lost block o is the sum of @m(o, k) times the k'th block @read says. Not
