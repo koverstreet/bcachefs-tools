@@ -20,8 +20,10 @@
 //! caller may be freezable, and read_complete_wq is frozen while a freeze
 //! waits for it.
 //!
-//! The task's state is a NodeRead. Each attempt maps the bio onto the node's
-//! buffer as it is then - read_done() may have swapped it for its sort's -
+//! The task's state is a NodeRead; what's failed is in its home, beside the
+//! bio, made there zeroed - a few hundred bytes, never on the stack a sync
+//! read runs deep in. Each attempt maps the bio onto the node's buffer as it
+//! is then - read_done() may have swapped it for its sort's -
 //! submits, and resumes on read_complete_wq for read_done(); a failure marks
 //! the replica failed, and the next is picked. What every attempt found is
 //! reported once, after the IO, in one message. The node goes last, its drop
@@ -144,7 +146,8 @@ impl Drop for ReadInFlightNode {
 #[repr(C)]
 struct NodeReadBio {
     #[pin]
-    bio: Bio,
+    bio:    Bio,
+    failed: IoFailures,
 }
 crate::has_bio!(NodeReadBio, bio);
 
@@ -190,7 +193,6 @@ struct NodeRead<'r> {
     io:         Pin<&'r mut NodeReadBio>,
     ca:         Option<DevIoRef<DevReadRefKind>>,
     pick:       ExtentPtrDecoded,
-    failed:     IoFailures,
     start_time: Instant<Local>,
     /* dropped last: that's the wake, after which the filesystem may go */
     node:       ReadInFlightNode,
@@ -218,7 +220,7 @@ impl NodeRead<'_> {
     fn next_replica(&mut self) -> bool {
         let fs = self.fs;
         let k = BkeySC::from(self.node.key());
-        let Ok(Some(pick)) = k.pick_read_device(fs, Some(&self.failed), 0, ReadFlags::empty()) else {
+        let Ok(Some(pick)) = k.pick_read_device(fs, Some(&self.io.failed), 0, ReadFlags::empty()) else {
             return false;
         };
         self.pick = pick;
@@ -233,10 +235,10 @@ impl NodeRead<'_> {
             let ret = match self.attempt(waiter).await {
                 Ok(()) => {
                     let ca = self.ca.as_ref().expect("a read that completed, from a device it had a ref on");
-                    read_done(self.fs, ca, &mut self.node, Some(&mut self.failed), err)
+                    read_done(self.fs, ca, &mut self.node, Some(self.io.as_mut().project().failed), err)
                 }
                 Err(e) => {
-                    self.failed.mark(&self.pick, e);
+                    self.io.as_mut().project().failed.mark(&self.pick, e);
                     Err(e)
                 }
             };
@@ -253,7 +255,7 @@ impl NodeRead<'_> {
         let mut msg = fs.log().msg();
         prt!(&mut msg, "btree node read error at btree {}\n", b.pos_to_text(fs));
         msg.write_bytes_indented(err.as_bytes());
-        self.failed.to_text(&mut msg, fs);
+        self.io.failed.to_text(&mut msg, fs);
 
         /*
          * only print retry success if we read from a replica with no errors
@@ -270,13 +272,13 @@ impl NodeRead<'_> {
             let _ = btree_lost_data(fs, &mut msg, btree);
             note_lost_extents(fs, btree, self.node.key().into());
             prt!(&mut msg, "error {}\n", err);
-        } else if !self.failed.is_empty() {
+        } else if !self.io.failed.is_empty() {
             /* Separate ratelimit states for soft vs. hard errors */
             msg.ratelimit(&fs.btree.read_errors_soft);
 
             let dev = self.pick.ptr.dev().into();
-            let used = self.failed.dev(dev).is_some();
-            let used_err = |code| self.failed.dev_err(dev).is_some_and(|err| err.matches(code));
+            let used = self.io.failed.dev(dev).is_some();
+            let used_err = |code| self.io.failed.dev_err(dev).is_some_and(|err| err.matches(code));
 
             if !used {
                 prt!(&mut msg, "retry success");
@@ -286,7 +288,7 @@ impl NodeRead<'_> {
                 prt!(&mut msg, "repair success");
             }
 
-            if (!self.failed.is_empty() || b.flags.need_rewrite(Relaxed)) &&
+            if (!self.io.failed.is_empty() || b.flags.need_rewrite(Relaxed)) &&
                fs.recovery.runner.current_pass.get() != RecoveryPass::scan_for_btree_nodes {
                 prt!(&mut msg, " (rewriting node)");
                 fs.async_btree_op(b, self.node.contents(), AsyncBtreeOp::Rewrite);
@@ -915,7 +917,6 @@ async fn read_task<'h>(home: Pin<&'h mut NodeReadBio>, fs: &'h BackRef<Fs>, node
         io: home,
         ca,
         pick,
-        failed: Default::default(),
         start_time: Instant::now(),
         node,
     };
@@ -980,7 +981,10 @@ pub fn node_read(trans: &BtreeTrans<'_>, node: ReadInFlightNode, sync: bool) {
          */
         TaskSlot::exclusive_bio_in(&*NODE_READS, &NODE_READ_BVECS, bytes.div_ceil(PAGE_SIZE) as u16,
                                    c::req_op_REQ_OP_READ | c::REQ_SYNC | c::REQ_META,
-                                   |bio| pin_init!(NodeReadBio { bio <- bio.init::<BchError, _>() }? BchError))
+                                   |bio| pin_init!(NodeReadBio {
+                                       bio <- bio.init::<BchError, _>(),
+                                       failed <- pin_init::init_zeroed(),
+                                   }? BchError))
     }.expect("a node read's box: its pool waits for an element");
 
     let fs_ref = unsafe { BackRef::new(fs) };

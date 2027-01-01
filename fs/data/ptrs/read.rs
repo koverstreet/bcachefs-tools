@@ -19,6 +19,7 @@ use crate::util::Printbuf;
 use crate::sb::{errors::blk_sts_sb_err, members_format::MEMBER_INVALID};
 use crate::os::kernel::{cold_path, random_u64_below, unlikely, READ};
 use crate::data_structures::array_vec::ArrayVec;
+use cstruct_macros::MaybeZeroable;
 use crate::data::extents::{ExtentPtrDecoded, ReadFlags};
 
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
@@ -42,7 +43,7 @@ pub struct DevIoFailures {
 
 /// What failed, a device at a time, with room for @N devices - and an erasure
 /// coded reconstruct's message. All zeroes is empty.
-#[derive(Default)]
+#[derive(Default, MaybeZeroable)]
 pub struct IoFailures<const N: usize = { BKEY_PTRS_MAX as usize }> {
     devs: ArrayVec<DevIoFailures, N>,
     pub ec_msg: Printbuf,
