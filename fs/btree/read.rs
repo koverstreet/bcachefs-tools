@@ -80,8 +80,8 @@ use crate::util::rcu_pending::RcuPool;
 use crate::util::task::{waiter, CallerQueue, Resumable, Resume, Spawn, TaskPool, TaskSlot};
 use crate::util::thin::ThinRef;
 use crate::util::time_stats::TimeStat;
-use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut,
-    plain_bytes_mut, Head, Plain, Unsized, Unvalidated, VStruct};
+use crate::util::vstructs::{cast_plain, cast_plain_mut, from_bytes, from_bytes_mut, plain_bytes_mut, EntryWalk,
+    Head, Plain, Unsized, Unvalidated, UnvalidatedWalk, VStruct};
 use crate::util::{Msg, Printbuf};
 use crate::{fs_fatal_error, prt, ratelimit};
 use cstruct_macros::in_place;
@@ -508,20 +508,17 @@ fn bset_ondisk_to_text<H: BsetHolder + ?Sized>(out: &mut Printbuf, fs: &Fs, cont
     prt!(out, "  offset {} version {}, journal seq {}\n", offset, i.version.get(), i.journal_seq.get());
 
     let mut out = out.indent(2);
-    let mut at = 0;
-    while let Some(k) = i.start.at(at) {
-        if k.u64s() == 0 {
-            prt!(out, "zero length key at byte {at}\n");
-            break;
-        }
-
+    let mut keys = i.start.iter();
+    for k in keys.by_ref() {
         let mut u = Bkey::default();
         match k.disassemble(contents, &mut u) {
             Ok(sc) => bkey_val_to_text(&mut out, Some(fs), sc),
             Err(BadU64s) => prt!(out, "bad u64s {}", k.u64s()),
         }
         out.newline();
-        at += k.u64s() * size_of::<u64>();
+    }
+    if let Some(e) = keys.error() {
+        prt!(out, "key at byte {}: {e}\n", keys.offset());
     }
 
     Some(sectors)
