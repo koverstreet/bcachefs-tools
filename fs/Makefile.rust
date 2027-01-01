@@ -466,11 +466,15 @@ $(bch-hf)/target.json: $(bch-kernel-target) FORCE
 # kbuild's flags, less what turns vector registers off, and overflow checks:
 # the kernels mustn't panic. And on x86, the stack the kernel's: 8-byte
 # aligned, as its C's -mstack-alignment=8, where LLVM would take x86-64's 16 -
-# and spill an SSE register with movaps, which faults when it isn't.
+# and spill an SSE register with movaps, which faults when it isn't. On arm64,
+# not strict-align, the target's, which the kernel's C isn't built with: under
+# it, a vector load from a byte buffer is sixteen byte loads, and from a
+# MulTable's nibbles a round trip through the stack.
 bch-hf-flags = $(filter-out --target=% -Ctarget-feature=-sse% -Ctarget-feature=-neon \
 	-Ctarget-feature="-neon" -Coverflow-checks=% --edition=%,$(_rust_flags)) \
 	--target=$(bch-hf-target) -Coverflow-checks=n -Cmetadata=bcachefs-hf $(bch-rust-gc-flags) \
 	$(if $(filter x86,$(SRCARCH)),-Zllvm-module-flag=override-stack-alignment:u32:8:error) \
+	$(if $(filter arm64,$(SRCARCH)),-Ctarget-feature=-strict-align) \
 	-Zunstable-options --sysroot=/dev/null -L$(bch-hf)
 
 quiet_cmd_bch_hf = RUSTC HF $@
