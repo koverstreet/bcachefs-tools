@@ -109,27 +109,24 @@ struct Io {
 
 #[derive(Clone, Copy)]
 struct Before {
-    sectors: u16,
+    sectors: u32,
     state:   SectorState,
 }
 
 const BEFORE_RUNS: usize = 16;
 
-const _: () = assert!((crate::os::kernel::PAGE_SIZE >> 9) << c::MAX_PAGECACHE_ORDER <= u16::MAX as usize,
-                      "a folio's sectors in one writeback run");
-
 impl Before {
-    fn merged(&self, sectors: u16, state: SectorState) -> Option<u16> {
+    fn merged(&self, sectors: u32, state: SectorState) -> Option<u32> {
         (self.state == state).then(|| self.sectors.checked_add(sectors)).flatten()
     }
 }
 
 impl Io {
-    fn before_room(&self, sectors: u16, state: SectorState) -> bool {
+    fn before_room(&self, sectors: u32, state: SectorState) -> bool {
         !self.before.is_full() || self.before.last().is_some_and(|l| l.merged(sectors, state).is_some())
     }
 
-    fn add_before(&mut self, sectors: u16, state: SectorState) {
+    fn add_before(&mut self, sectors: u32, state: SectorState) {
         if let Some(last) = self.before.last_mut() && let Some(merged) = last.merged(sectors, state) {
             last.sectors = merged;
         } else {
@@ -149,13 +146,13 @@ impl Io {
 
             while left > 0 {
                 let r = run.as_mut().expect("a writepage io's runs: as many sectors as its bvecs");
-                let n = left.min(r.sectors.into());
+                let n = left.min(r.sectors);
                 let skip = indexed.saturating_sub(at).min(n);
 
                 if locked.is_some() && skip < n {
                     i_sectors += folio.unwritten(f + skip as usize..f + n as usize, r.state);
                 }
-                (at, f, left, r.sectors) = (at + n, f + n as usize, left - n, r.sectors - n as u16);
+                (at, f, left, r.sectors) = (at + n, f + n as usize, left - n, r.sectors - n);
                 if r.sectors == 0 {
                     run = runs.next();
                 }
@@ -483,7 +480,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
                io.pages.len() >= c::BIO_MAX_VECS as usize ||
                io.len > u32::MAX - (run.len() << 9) as u32 ||
                io.sector + u64::from(io.len >> 9) != sector ||
-               !io.before_room(run.len() as u16, run[0].state.undirty()) {
+               !io.before_room(run.len() as u32, run[0].state.undirty()) {
                 writepage_do_io(w);
             }
         }
@@ -510,7 +507,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
         io.res.sectors.set(io.res.sectors.get() +
                            run.iter().map(|x| u64::from(x.bits.replicas_reserved())).sum::<u64>());
         io.i_sectors_delta -= run.iter().filter(|x| x.state == SectorState::dirty).count() as i64;
-        io.add_before(run.len() as u16, run[0].state.undirty());
+        io.add_before(run.len() as u32, run[0].state.undirty());
         io.new_i_size = i_size;
     }
 
