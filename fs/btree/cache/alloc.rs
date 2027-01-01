@@ -237,6 +237,15 @@ impl<M> Drop for OwnedNode<M> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn node_fill_bad_key(fs: &Fs, what: &str, k: &BkeyI) -> BchError {
+    let mut msg = fs.log().msg();
+    prt!(msg, "attempting to get btree node with {what} ");
+    bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(k));
+    fs.topology_error(&mut msg)
+}
+
 impl BtreeTrans<'_> {
     fn btree_node_cannibalize(&self, paths: &mut Paths<'_>, pcpu_read_locks: bool) -> OwnedNode {
         let fs = self.fs();
@@ -394,17 +403,11 @@ impl BtreeTrans<'_> {
         ebug_assert!(path.is_none_or(|p| level.parent() == paths[p].level()));
 
         if unlikely(!k.is::<BtreePtrs>()) {
-            let mut msg = fs.log().msg();
-            prt!(msg, "attempting to get btree node with non-btree key ");
-            bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(k));
-            return Err(fs.topology_error(&mut msg));
+            return Err(node_fill_bad_key(fs, "non-btree key", k));
         }
 
         if unlikely(usize::from(k.k.u64s) > BKEY_BTREE_PTR_U64s_MAX) {
-            let mut msg = fs.log().msg();
-            prt!(msg, "attempting to get btree node with too big key ");
-            bkey_val_to_text(&mut msg, Some(fs), BkeySC::from(k));
-            return Err(fs.topology_error(&mut msg));
+            return Err(node_fill_bad_key(fs, "too big key", k));
         }
 
         /*
