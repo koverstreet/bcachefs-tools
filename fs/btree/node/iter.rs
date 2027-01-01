@@ -571,20 +571,17 @@ impl KeyIter {
         iter.__advance(keys);
         let n = iter.peek_all();
 
-        let _ = keys.key_at(k).unpack(b);
+        keys.unpack(k);
 
         let Some(n) = n else { return };
-        let (k, n) = (keys.key_at(k), keys.key_at(n));
 
-        if b.bkey_iter_cmp(k, n).is_gt() {
+        if b.bkey_iter_cmp(keys.key_at(k), keys.key_at(n)).is_gt() {
             let mut buf = Printbuf::new();
 
             keys.btree_node_bsets_to_text(&mut buf, None);
-            let Ok(ku) = k.unpack(b);
-            let Ok(nu) = n.unpack(b);
             prt!(&mut buf, "out of order/overlapping:\n");
-            prt!(&mut buf, "{ku}\n");
-            prt!(&mut buf, "{nu}\n");
+            prt!(&mut buf, "{}\n", keys.unpack(k));
+            prt!(&mut buf, "{}\n", keys.unpack(n));
             prt!(&mut buf, "iter was:");
 
             for set in self.sets() {
@@ -659,8 +656,7 @@ impl KeyIter {
 
         for set in self.sets() {
             let t = b.set_of(set.k).0;
-            let Ok(u) = keys.key_at(set.k).unpack(b);
-            prt!(&mut buf, "set {t} key {}: {u}\n", set.k);
+            prt!(&mut buf, "set {t} key {}: {}\n", set.k, keys.unpack(set.k));
         }
 
         Log::NO_FS.err(&buf);

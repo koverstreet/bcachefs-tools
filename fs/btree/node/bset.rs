@@ -278,21 +278,19 @@ fn pr_err(args: fmt::Arguments<'_>) {
 impl NodeContentsView<'_> {
     #[cold]
     fn bset_to_text(&self, out: &mut Printbuf, fs: Option<&Fs>, t: BsetTree<'_>) {
-        let b = self.contents();
         let set = t.set;
         let (start, last) = (t.first_offset(), t.end_offset);
         let mut k = start;
 
         while k < last {
-            if self.buf[k as usize].to_ne_bytes()[0] == 0 {
+            if self.key_at(k).u64s() == 0 {
                 pr_err(format_args!("block {set} key {:5} - u64s 0? aieee!", k - start));
                 break;
             }
 
-            let _k = self.key_at(k);
-            let n = k + _k.u64s() as u16;
+            let n = self.bkey_p_next(k);
             let mut uk = Bkey::new();
-            let Ok(sc) = _k.disassemble(b, &mut uk);
+            let sc = self.disassemble(k, &mut uk);
 
             prt!(out, "block {set} key {:5}: ", k - start);
             match fs {
@@ -302,7 +300,7 @@ impl NodeContentsView<'_> {
             prt!(out, "\n");
 
             if n != last {
-                let Ok(nu) = self.key_at(n).unpack(b);
+                let nu = self.unpack(n);
 
                 if nu.p < sc.k.p {
                     pr_err(format_args!("Key skipped backwards"));
@@ -438,9 +436,8 @@ impl BtreeNode {
         }
 
         if f[j].exponent == BFLOAT_FAILED {
-            let Ok(uk) = keys.key_at(k).unpack(contents);
             prt!(out, "    failed unpacked at depth {}\n\t", j.ilog2());
-            prt!(out, "{}\n", uk.p);
+            prt!(out, "{}\n", keys.unpack_pos(k));
         }
     }
 }
