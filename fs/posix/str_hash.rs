@@ -743,12 +743,11 @@ impl Repair<'_, '_> {
         }
         let new_pos = Bpos::from(new.k().p);
         let k_pos = Bpos::from(k.k.p);
+        t.insert_snapshot_whiteouts(btree, k_pos, new_pos)?;
         self.update_backpointers::<T>(t, k_pos, new.as_ref())?;
         t.update(&iter, new, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)?;
 
         *self.updated_before_k_pos |= new_pos < k_pos;
-
-        t.insert_snapshot_whiteouts(btree, k_pos, new_pos)?;
 
         let mut k_iter = BtreeIter::new(t, btree, k_pos, BtreeIterFlags::SLOTS);
         k_iter.traverse(t)?;
