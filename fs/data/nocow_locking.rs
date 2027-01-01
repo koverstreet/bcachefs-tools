@@ -303,27 +303,26 @@ impl ToText for NocowLocks {
 // ── A key's buckets ──────────────────────────────────────────────────────
 
 /// The buckets of @k's pointers that @dev gives a device for, by pointer
-/// index; a pointer without one isn't locked.
-fn buckets<'a>(fs: &Fs, k: BkeySC<'_>, dev: impl Fn(usize) -> Option<&'a Dev>) -> Buckets {
-    let Some(k) = k.arm::<Ptrs>() else { return Buckets::new() };
-    k.ptrs(fs).enumerate()
-        .filter_map(|(i, ptr)| dev(i).map(|ca| bucket_to_u64(ca.ptr_bucket_pos(ptr))))
-        .collect()
+/// index, added to @into; a pointer without one isn't locked.
+fn add_buckets<'a>(into: &mut Buckets, fs: &Fs, k: BkeySC<'_>, dev: impl Fn(usize) -> Option<&'a Dev>) {
+    if let Some(k) = k.arm::<Ptrs>() {
+        into.extend(k.ptrs(fs).enumerate()
+            .filter_map(|(i, ptr)| dev(i).map(|ca| bucket_to_u64(ca.ptr_bucket_pos(ptr)))));
+    }
 }
 
-/// buckets(), from the write path's cas[]: cas[i] is the device of @k's i'th
-/// pointer, which the caller holds a ref on.
+/// add_buckets(), from the write path's cas[]: cas[i] is the device of @k's
+/// i'th pointer, which the caller holds a ref on.
 fn cas_buckets(fs: &Fs, k: BkeySC<'_>, cas: &[DevWriteRef]) -> Buckets {
-    buckets(fs, k, |i| cas.get(i).map(|ca| &**ca))
+    let mut buckets = Buckets::new();
+    add_buckets(&mut buckets, fs, k, |i| cas.get(i).map(|ca| &**ca));
+    buckets
 }
 
-fn devs_buckets(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>]) -> Buckets {
-    buckets(fs, k, |i| devs.get(i).and_then(|d| d.as_deref()))
-}
-
-/// A key's buckets, locked one way: dropping it unlocks them. They're worked
-/// out once, as they're locked. Unlocking needs only them and @fs, a ref on
-/// the filesystem of whatever kind the locker holds.
+/// A key's buckets, locked one way: dropping it unlocks them. Made empty and
+/// locked in place - room for a bucket a pointer is too big to move - its
+/// buckets worked out once, as they're locked. Unlocking needs only them and
+/// @fs, a ref on the filesystem of whatever kind the locker holds.
 pub(crate) struct Locked<R: Deref<Target = Fs>> {
     fs:      R,
     buckets: Buckets,
@@ -336,24 +335,32 @@ impl<R: Deref<Target = Fs>> Drop for Locked<R> {
     }
 }
 
-/// Locks @k's buckets on the devices in @devs, which is parallel to its
-/// pointers - if they're all free to. @fs_ref makes the ref the lock keeps
-/// for unlocking; it's only called if the lock is taken.
-pub(crate) fn bkey_trylock<R: Deref<Target = Fs>>(fs: &Fs, k: BkeySC<'_>, devs: &[Option<DevRef>], kind: NocowKind,
-                                                 fs_ref: impl FnOnce() -> R) -> Option<Locked<R>>
-{
-    let buckets = devs_buckets(fs, k, devs);
-    fs.nocow_locks.trylock(fs, &buckets, kind).then(|| Locked { fs: fs_ref(), buckets, kind })
-}
+impl<R: Deref<Target = Fs>> Locked<R> {
+    pub(crate) fn new(fs: R, kind: NocowKind) -> Self {
+        Locked { fs, buckets: Buckets::new(), kind }
+    }
 
-/// bkey_trylock(), waiting as NocowLocks::lock() does.
-pub(crate) fn bkey_lock<R: Deref<Target = Fs>>(fs: &Fs, trans: Option<&TransAttempt<'_>>, k: BkeySC<'_>,
-                                              devs: &[Option<DevRef>], kind: NocowKind, fs_ref: impl FnOnce() -> R)
-    -> Locked<R>
-{
-    let buckets = devs_buckets(fs, k, devs);
-    fs.nocow_locks.lock(fs, trans, &buckets, kind);
-    Locked { fs: fs_ref(), buckets, kind }
+    fn add_buckets(&mut self, k: BkeySC<'_>, devs: &[Option<DevRef>]) {
+        assert!(self.buckets.is_empty(), "a nocow lock taken twice");
+        add_buckets(&mut self.buckets, &self.fs, k, |i| devs.get(i).and_then(|d| d.as_deref()));
+    }
+
+    /// Locks @k's buckets on the devices in @devs, which is parallel to its
+    /// pointers - if they're all free to: false, holding none, if not.
+    pub(crate) fn trylock(&mut self, k: BkeySC<'_>, devs: &[Option<DevRef>]) -> bool {
+        self.add_buckets(k, devs);
+        let locked = self.fs.nocow_locks.trylock(&self.fs, &self.buckets, self.kind);
+        if !locked {
+            self.buckets.clear();
+        }
+        locked
+    }
+
+    /// trylock(), waiting as NocowLocks::lock() does.
+    pub(crate) fn lock(&mut self, trans: Option<&TransAttempt<'_>>, k: BkeySC<'_>, devs: &[Option<DevRef>]) {
+        self.add_buckets(k, devs);
+        self.fs.nocow_locks.lock(&self.fs, trans, &self.buckets, self.kind)
+    }
 }
 
 /// Locks @k's buckets on the devices of @cas, waiting as NocowLocks::lock()

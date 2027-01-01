@@ -817,28 +817,23 @@ impl DataUpdate {
 
         if fs.opts().nocow_enabled.get() {
             let devs = &held.devs;
-            let side = &*side;
-            let fs_ref = || side.fs_ref();
-            held.nocow = Some(match nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy, fs_ref) {
-                Some(l) => l,
-                None => {
-                    let Some(moving) = moving else {
-                        // a promote mustn't block, or they'd pile up; a task
-                        // on a moving context's run queue can't
-                        return fs.throw(Errcode::nocow_lock_blocked);
-                    };
-                    // @t's transaction is the mover's own here. Wait for the
-                    // locks, or until nothing we have in flight could release
-                    // them - then block for them with the transaction unlocked
-                    let locked = moving.wait_until(|| nocow_locking::bkey_trylock(fs, k, devs, NocowKind::Copy, fs_ref)
-                        .map(Some)
-                        .or_else(|| moving.shared().updates_idle().then_some(None)));
-                    locked.unwrap_or_else(|| {
-                        t.unlock();
-                        nocow_locking::bkey_lock(fs, Some(t), k, devs, NocowKind::Copy, fs_ref)
-                    })
+            let nocow = held.nocow.insert(nocow_locking::Locked::new(side.fs_ref(), NocowKind::Copy));
+            if !nocow.trylock(k, devs) {
+                let Some(moving) = moving else {
+                    // a promote mustn't block, or they'd pile up; a task
+                    // on a moving context's run queue can't
+                    return fs.throw(Errcode::nocow_lock_blocked);
+                };
+                // @t's transaction is the mover's own here. Wait for the
+                // locks, or until nothing we have in flight could release
+                // them - then block for them with the transaction unlocked
+                let locked = moving.wait_until(|| nocow.trylock(k, devs).then_some(true)
+                    .or_else(|| moving.shared().updates_idle().then_some(false)));
+                if !locked {
+                    t.unlock();
+                    nocow.lock(Some(t), k, devs);
                 }
-            });
+            }
         }
 
         // a scrub of an unwritten extent returned in check()
