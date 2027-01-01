@@ -148,6 +148,7 @@ impl<'a> Moving<'a> {
         }
     }
 
+    #[inline(never)]
     fn move_btree_node(&self, t: &TransAttempt<'_>, opts: &IoOpts, data_opts: &DataUpdateOpts,
                        iter: &BtreeIter<'_>, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
         use crate::alloc::foreground::Watermark as wm;
@@ -323,26 +324,7 @@ impl PhysWalker<'_, '_, '_> {
         }
 
         if v.level == 0 && v.btree_id.get() == Btree::stripes {
-            if !(scrub && moved) {
-                return Ok(());
-            }
-            let ca = self.ca;
-            let Some((stripe, block)) = stripe_block_to_scrub(ca, k, bp) else { return Ok(()) };
-
-            /*
-             * The read with no attempt open: the path to the stripe would be
-             * relocked after it, and the stripes btree is written as stripes
-             * are made - each one a restart, and the block read again
-             */
-            let scrubbed = &mut self.scrubbed;
-            return Err(t.close(CommitFlags::empty(), |trans| {
-                let s = BkeySC::from(&stripe).arm::<Stripe>().expect("a stripe");
-                let ret = scrub_stripe_block(moving, trans, ca, s, block);
-                if !ret.as_ref().is_err_and(BchError::is_restart) {
-                    scrubbed.push(bp_pos).map_err(|_| fs.err(err::ENOMEM_scrub_bucket_done))?;
-                }
-                ret
-            }));
+            return if scrub && moved { self.scrub_stripe_bp(t, k, bp, bp_pos) } else { Ok(()) };
         }
 
         // not moving these: resolving them still verified them
@@ -374,6 +356,31 @@ impl PhysWalker<'_, '_, '_> {
                 Ok(())
             }
         }
+    }
+
+    #[inline(never)]
+    fn scrub_stripe_bp(&mut self, t: &TransAttempt<'_>, k: BkeySC<'_>, bp: BkeySC<'_, Backpointer>,
+                       bp_pos: Bpos) -> Result<(), BchError>
+    {
+        let fs = t.fs();
+        let moving = self.mover.moving;
+        let ca = self.ca;
+        let Some((stripe, block)) = stripe_block_to_scrub(ca, k, bp) else { return Ok(()) };
+
+        /*
+         * The read with no attempt open: the path to the stripe would be
+         * relocked after it, and the stripes btree is written as stripes
+         * are made - each one a restart, and the block read again
+         */
+        let scrubbed = &mut self.scrubbed;
+        Err(t.close(CommitFlags::empty(), |trans| {
+            let s = BkeySC::from(&stripe).arm::<Stripe>().expect("a stripe");
+            let ret = scrub_stripe_block(moving, trans, ca, s, block);
+            if !ret.as_ref().is_err_and(BchError::is_restart) {
+                scrubbed.push(bp_pos).map_err(|_| fs.err(err::ENOMEM_scrub_bucket_done))?;
+            }
+            ret
+        }))
     }
 }
 
