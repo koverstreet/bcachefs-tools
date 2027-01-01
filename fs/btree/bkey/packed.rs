@@ -156,16 +156,16 @@ impl<S: KeyState> BkeyP<S> {
 }
 
 impl BkeyP<Unvalidated> {
-    /// Its value, to edit, if the key is a @K - its header unpacked in @b's
-    /// format, for its type: None if it isn't one, or its u64s don't hold
-    /// one.
+    /// Its value, to edit, if the key is a @K - by its type, which a packed
+    /// key's header holds as an unpacked one's does: None if it isn't one, or
+    /// its u64s don't hold one in @b's format.
     pub fn arm_mut<K>(&mut self, b: &NodeMeta) -> Option<&mut In<K, Unvalidated>>
     where
         K: ?Sized + SumRefinement<AnyVal<Unvalidated>>,
         In<K, Unvalidated>: ArmRef + Plain,
     {
-        let k = self.unpack(b).ok()?;
-        if !K::has(k.type_.into()) {
+        self.check(&b.format).ok()?;
+        if !K::has(self.type_.into()) {
             return None;
         }
         let at = self.key_bytes(&b.format);
