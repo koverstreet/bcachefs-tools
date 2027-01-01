@@ -264,10 +264,6 @@ impl NodeMeta {
         }
         ret
     }
-
-    pub fn cmp_left_packed(&self, l: ThinRef<'_, BkeyP>, r: &Bpos) -> Ordering {
-        l.unpack_pos(self).cmp(r)
-    }
 }
 
 /*

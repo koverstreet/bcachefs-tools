@@ -102,7 +102,7 @@ fn bset_overwrite(b: &mut LockedNode<'_, BtreeNode, Write>, node_iter: &KeyIter,
         ebug_assert!(usize::from(insert.k.u64s) <= b.keys_u64s_remaining(contents));
 
         let k = node_iter.peek_all()
-            .filter(|&k| contents.cmp_left_packed(keys.key_at(k), &insert.k.p.into()).is_eq());
+            .filter(|&k| insert.k.p == keys.unpack_pos(k));
 
         /* @k is the key being overwritten/deleted, if any: */
         ebug_assert!(!k.is_some_and(|k| keys.key_at(k).key_type().is_deleted()));
