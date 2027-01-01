@@ -163,7 +163,7 @@ pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result
         let mut delete = delete.arm::<Extents>().expect("sized just above")
             .cut_back(end).expect("peek_max() of an extents btree stops at end: iter.pos() < end");
 
-        t.extent_trim_atomic(iter, &mut delete)?;
+        t.extent_trim_atomic(iter, &mut delete.reborrow())?;
         t.update(iter, delete, UpdateTriggerFlags::empty())
     })
 }
