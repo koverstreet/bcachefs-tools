@@ -618,8 +618,9 @@ fn mark_stripe_ptr_no_match(t: &TransAttempt<'_>, k: BkeySC<'_>, idx: u64) -> Re
     prt!(&mut msg, "extent doesn't match stripe {idx}, not updating stripe block accounting\n  while marking {}\n",
          k.to_text(fs));
     count_fsck_err(fs, id::stripe_update_stale_stripe_ptr, &mut msg);
-    passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
-                         RunRecoveryPassFlags::empty())
+    let _ = passes::run_explicit(fs, &mut msg, RecoveryPass::check_allocations,
+                                 RunRecoveryPassFlags::empty());
+    Ok(())
 }
 
 /// An erasure coded pointer's sectors, in its block of the stripe - the key
