@@ -1102,22 +1102,24 @@ impl<'a, 't> TransAttempt<'t> {
 
         let ids = overwrites(self, btree, old_pos)?;
 
+        /*
+         * In fsck, a repair can fan whiteouts across an unbounded number of
+         * snapshots: commit and restart before the trans mem cap - only if
+         * nothing but our whiteouts would be committed. The re-drive sees the
+         * committed ones (NOFILTER_WHITEOUTS) and skips them.
+         */
+        let batch = self.fs().flags.get(FsFlag::in_fsck) && !self.has_updates();
+
         for &id in ids.iter() {
-            /*
-             * In fsck, a repair can fan whiteouts across an unbounded
-             * number of snapshots: commit and restart before the batch
-             * hits the trans mem cap. The re-drive converges - committed
-             * whiteouts fail the KEY_TYPE_deleted check below and are
-             * skipped. Runtime callers (extent splits) are excluded so
-             * their whiteouts stay atomic with the extent update:
-             */
-            if self.fs().flags.get(FsFlag::in_fsck) {
+            if batch {
                 self.commit_lazy_if_full(CommitFlags::NO_ENOSPC)?;
             }
 
             let pos = new_pos.with_snapshot(id);
 
-            let mut iter = BtreeIter::new(self, btree, pos, BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::INTENT);
+            let mut iter = BtreeIter::new(self, btree, pos,
+                                          BtreeIterFlags::NOT_EXTENTS | BtreeIterFlags::INTENT |
+                                          BtreeIterFlags::NOFILTER_WHITEOUTS);
             let Some((it, k)) = iter.peek_with(self, &mut self.trans().paths(), |i, t, p| i.peek_slot_in(t, p))? else {
                 panic!("peek_slot() at {pos} in {btree}: no key, not even a deleted one");
             };
