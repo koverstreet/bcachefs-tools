@@ -111,6 +111,7 @@ impl<'a> Log<'a> {
 
     /// A message at err, built up and printed when dropped - suppressed now,
     /// if it's ratelimited and over the limit.
+    #[inline(never)]
     pub fn msg(self) -> LogMsg<'a> {
         let mut msg = Printbuf::new();
         msg.indent_add_nextline(2);
@@ -155,6 +156,7 @@ impl<'a> Log<'a> {
         self.print(LogLevel::ERR, msg)
     }
 
+    #[inline(never)]
     pub fn at(self, level: LogLevel, msg: &dyn ToText) {
         let mut m = self.msg();
         m.level = level;
@@ -163,6 +165,7 @@ impl<'a> Log<'a> {
 
     /// @msg at info, with no newline: a line for cont() to finish, in one
     /// printk each - KERN_CONT. Not ratelimited, and a filesystem's.
+    #[inline(never)]
     pub fn info_start(self, msg: &dyn ToText) {
         let Some(fs) = self.fs() else { return self.info(msg) };
         let mut buf = Printbuf::new();
@@ -172,6 +175,7 @@ impl<'a> Log<'a> {
     }
 
     /// The rest of the line info_start() began.
+    #[inline(never)]
     pub fn cont(self, msg: &dyn ToText) {
         let Some(fs) = self.fs() else { return };
         let mut buf = Printbuf::new();

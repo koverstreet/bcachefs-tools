@@ -252,12 +252,16 @@ pub fn trans_inconsistent(t: &TransAttempt<'_>, msg: &dyn ToText) -> bool {
 /// Acts as the errors option says - continue, go emergency read-only, or
 /// panic - and returns whether we're going read-only. From atomic context
 /// too, as C's.
+#[cold]
+#[inline(never)]
 pub fn fs_inconsistent(fs: &Fs, msg: &dyn ToText) -> bool {
     fs_trans_inconsistent(fs, None, msg)
 }
 
 /// Go emergency read-only, logging @msg as a fatal error from @from - if this
 /// is what took us read-only.
+#[cold]
+#[inline(never)]
 pub fn fs_fatal_error(fs: &Fs, from: &CStr, msg: &dyn ToText) {
     let mut m = fs.log().msg();
     m.set_suppressed(true);
