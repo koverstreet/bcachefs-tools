@@ -586,6 +586,7 @@ impl<'a, 't> TransAttempt<'t> {
         let new_start = new.k.start_pos();
         let middle_split = old.k.p.snapshot != new.k.p.snapshot;
         let nr_splits = u32::from(front_split) + u32::from(back_split) + u32::from(middle_split);
+        let fragment = UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::INSERT_NOFAIL | flags;
 
         /*
          * If we're going to be splitting a compressed extent, note it
@@ -608,7 +609,7 @@ impl<'a, 't> TransAttempt<'t> {
             cut_back_s(new_start, update.reborrow());
 
             self.insert_snapshot_whiteouts(btree, old.k.p.into(), update.k().p.into())?;
-            self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
+            self.insert_nonextent(btree, update, fragment)?;
         }
 
         /* If we're overwriting in a different snapshot - middle split: */
@@ -619,7 +620,7 @@ impl<'a, 't> TransAttempt<'t> {
             cut_back_s(new.k.p.into(), update.reborrow());
 
             self.insert_snapshot_whiteouts(btree, old.k.p.into(), update.k().p.into())?;
-            self.insert_nonextent(btree, update, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags)?;
+            self.insert_nonextent(btree, update, fragment)?;
 
             /*
              * A deletion is not inserted below.  When it leaves a back split,
@@ -638,7 +639,7 @@ impl<'a, 't> TransAttempt<'t> {
             cut_front_s(fs, new.k.p.into(), update.reborrow());
 
             self.update_by_path(&mut self.trans().paths(), iter.path, QueuedKey::from(&mut update.leak()),
-                                UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | flags, crate::ret_ip!());
+                                fragment, crate::ret_ip!());
         }
 
         Ok(())

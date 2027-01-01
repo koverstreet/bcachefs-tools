@@ -616,7 +616,11 @@ fn trans_trigger_reflink_p_segment(
     *idx = k.k.p.offset;
 
     let Some(k) = k.arm::<Indirect>() else {
-        return if overwrite { Ok(()) } else { fs.throw(Errcode::missing_indirect_extent) };
+        return if overwrite || flags.contains(UpdateTriggerFlags::INSERT_NOFAIL) {
+            Ok(())
+        } else {
+            fs.throw(Errcode::missing_indirect_extent)
+        };
     };
     let refcount = k.refcount();
 

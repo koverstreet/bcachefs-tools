@@ -220,7 +220,7 @@ fn mark_stripe_bucket_alloc(t: &TransAttempt<'_>, ca: &Dev, s: StripeK<'_>, i: u
     let sectors = if parity { i64::from(v.sectors.get()) } else { 0 };
     if sectors != 0 {
         let sectors = if deleting { -sectors } else { sectors };
-        t.bucket_ref_update(ca, s.into(), ptr, data_type, sectors, a, SectorCount::Dirty)?;
+        t.bucket_ref_update(ca, s.into(), ptr, data_type, sectors, a, SectorCount::Dirty, flags)?;
     }
 
     if flags.contains(UpdateTriggerFlags::TRANSACTIONAL) {

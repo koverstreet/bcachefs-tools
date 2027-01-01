@@ -325,6 +325,7 @@ pub enum UpdateTriggerFlag {
     OVERWRITE,
     IS_DISCARD,
     SET_NEEDS_RECONCILE_DONE,
+    INSERT_NOFAIL,
 }
 
 #[stable_enum(closed)]
