@@ -806,10 +806,10 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
     let mut i = n.bset_mut();
     let mut at = 0;
 
-    while let Some(k) = i.start.at_mut(at) {
+    while at < i.u64s() * 8 {
         let drop_key = {
             let mut tmp = Bkey::default();
-            let u = k.disassemble(meta, &mut tmp).expect("its u64s, checked as its bset was read");
+            let u = i.disassemble(meta, at, &mut tmp).expect("a key, its u64s checked as its bset was read");
 
             match btree_node_bkey_val_validate(fs, b, u, ValidateFlags::empty()) {
                 Err(err) if err == BchError::from(Errcode::fsck_delete_bkey) => true,
@@ -821,6 +821,7 @@ fn validate_vals(v: &mut NodeValidate<'_>, contents: &mut NodeContents) -> Resul
                 Ok(()) => false,
             }
         };
+        let k = i.start.at_mut(at).expect("a key, its u64s checked as its bset was read");
 
         if drop_key {
             meta.nr.account_key_drop(0, ThinRef::from(&*k));
