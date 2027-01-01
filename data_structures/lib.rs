@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 
 //! Data structures that need nothing of the filesystem's, below bcachefs-sched
-//! so its timers and the filesystem share them: intrusive lists, heaps, sorts.
+//! so its timers and the filesystem share them: intrusive lists, heaps, sorts,
+//! a range's gaps.
 
 // no_std comes from the kernel builds' command lines, as fs/mod.rs says.
 // The kernel build's cfgs are its .config's, which this crate doesn't declare,
@@ -37,6 +38,7 @@ macro_rules! invariant {
     };
 }
 
+pub mod gaps;
 pub mod heap;
 pub mod indexed;
 pub mod list;

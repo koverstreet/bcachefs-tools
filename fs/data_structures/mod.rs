@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 pub mod array_vec;
-pub use bcachefs_data_structures::{indexed, list, sort};
+pub use bcachefs_data_structures::{gaps, indexed, list, sort};
 pub mod cuckoo;
 pub mod dst_array;
 pub use bcachefs_vstructs::dst_room;
