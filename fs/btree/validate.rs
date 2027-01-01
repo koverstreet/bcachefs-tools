@@ -441,6 +441,7 @@ enum KeyAction {
     /// Its u64s, and its header unpacked: what the next key is checked against.
     Keep(usize, Bkey),
     Drop(usize),
+    Truncate,
 }
 
 /// The key at byte @at of @i checked, made this machine's - or the disk's, to
@@ -461,7 +462,16 @@ fn bset_key_check(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &mut Bset<Unva
             }
             (k.u64s(), k.u64s_valid(&contents.format), k.key_u64s(&contents.format))
         }
-        Err(_) => (0, false, contents.format.key_u64s as usize),
+        Err(e) => {
+            if btree_err_on!(v, matches!(e, VStructError::Overrun { .. }),
+                             FsckFlags::CAN_FIX,
+                             here,
+                             id::btree_node_bkey_past_bset_end,
+                             "key extends past end of bset")? {
+                return Ok(KeyAction::Truncate);
+            }
+            (0, false, contents.format.key_u64s as usize)
+        }
     };
 
     if btree_err_on!(v, !valid,
@@ -553,21 +563,16 @@ pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, cont
     let (mut at, mut prev) = (0, None);
 
     while at < i.u64s() * 8 {
-        if btree_err_on!(v, matches!(i.key(at), Err(VStructError::Overrun { .. })),
-                         FsckFlags::CAN_FIX,
-                         ErrAt::key(i, ks.keys_at + at),
-                         id::btree_node_bkey_past_bset_end,
-                         "key extends past end of bset")? {
-            i.truncate(at);
-            break;
-        }
-
         match bset_key_check(v, &ks, i, at, prev.as_ref())? {
             KeyAction::Keep(u64s, key) => {
                 prev = Some(key);
                 at += u64s * 8;
             }
             KeyAction::Drop(u64s) => i = bset_key_drop(v, &ks, i, at, u64s),
+            KeyAction::Truncate => {
+                i.truncate(at);
+                break;
+            }
         }
     }
 
