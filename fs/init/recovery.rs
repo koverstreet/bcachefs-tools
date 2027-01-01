@@ -1205,15 +1205,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
             keys_sort(fs)?;
         }
         if rewind_seq != 0 {
-            let newest = fs.journal_replay_seq_end.get() - 1;
-            let mut msg = fs.log().msg();
-            prt!(&mut msg, "journal scrub: device not honoring flush/FUA, rewinding from seq {} (", newest);
-            fs.journal_seq_datetime_to_text(&mut msg, newest);
-            prt!(&mut msg, ") back to seq {} (", rewind_seq);
-            fs.journal_seq_datetime_to_text(&mut msg, rewind_seq);
-            prt!(&mut msg, ")");
-
-            let _ = fs.journal_log_msg(&*msg);
+            note_rewind(fs, rewind_seq);
             {
                 let mut sb = fs.sb_lock();
                 let w = fs.opts_writer(&mut sb);
@@ -1272,10 +1264,7 @@ fn recovery(fs: &Fs) -> Result<(), BchError> {
     }
 
     if error::fsck_errs_seen(fs) {
-        let mut msg = fs.log().msg();
-        prt!(&mut msg, "errors this recovery:\n");
-        error::fsck_err_counts_to_text(&mut msg, fs);
-        error::fsck_damaged_paths_to_text(&mut msg, fs);
+        note_recovery_errors(fs);
     }
 
     /* If we fixed errors, verify that fs is actually clean now: */
@@ -1399,14 +1388,41 @@ pub fn fs_recovery(fs: &Fs) -> Result<(), BchError> {
     match ret {
         // accounting_read's refusal: it said why, and it runs before set_may_go_rw
         Err(e) if e.matches(Errcode::insufficient_devices_to_start) => {}
-        Err(e) => {
-            let mut msg = fs.log().msg();
-            prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e);
-            fs.emergency_read_only(&mut msg);
-        }
+        Err(e) => recovery_failed(fs, e),
         Ok(()) => {}
     }
     ret
+}
+
+#[cold]
+#[inline(never)]
+fn note_rewind(fs: &Fs, rewind_seq: u64) {
+    let newest = fs.journal_replay_seq_end.get() - 1;
+    let mut msg = fs.log().msg();
+    prt!(&mut msg, "journal scrub: device not honoring flush/FUA, rewinding from seq {} (", newest);
+    fs.journal_seq_datetime_to_text(&mut msg, newest);
+    prt!(&mut msg, ") back to seq {} (", rewind_seq);
+    fs.journal_seq_datetime_to_text(&mut msg, rewind_seq);
+    prt!(&mut msg, ")");
+
+    let _ = fs.journal_log_msg(&*msg);
+}
+
+#[cold]
+#[inline(never)]
+fn note_recovery_errors(fs: &Fs) {
+    let mut msg = fs.log().msg();
+    prt!(&mut msg, "errors this recovery:\n");
+    error::fsck_err_counts_to_text(&mut msg, fs);
+    error::fsck_damaged_paths_to_text(&mut msg, fs);
+}
+
+#[cold]
+#[inline(never)]
+fn recovery_failed(fs: &Fs, e: BchError) {
+    let mut msg = fs.log().msg();
+    prt!(&mut msg, "unexpected error in fs_recovery(): {}\n", e);
+    fs.emergency_read_only(&mut msg);
 }
 
 pub fn fs_initialize(fs: &Fs) -> Result<(), BchError> {

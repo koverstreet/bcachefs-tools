@@ -2033,6 +2033,14 @@ impl Journal {
         Ok(false)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn flush_seq_stuck(&self, seq: u64, waited: Duration<Coarse>) {
+        let mut msg = self.fs().log().msg();
+        prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", waited.as_secs());
+        self.to_text(&mut msg);
+    }
+
     pub fn flush_seq(&self, seq: u64) -> Result<(), BchError> {
         let fs = self.fs();
         let start_time = Instant::now();
@@ -2078,9 +2086,7 @@ impl Journal {
             #[cfg(not(kernel))]
             let done = wait.wait(how);
             if done.is_err() {
-                let mut msg = fs.log().msg();
-                prt!(&mut *msg, "journal flush_seq() stuck? Waited {}s for seq {seq}\n", total_wait.as_secs());
-                self.to_text(&mut msg);
+                self.flush_seq_stuck(seq, total_wait);
             }
         }
         // the flush's own wait - completed after the Select's: so all of it's done

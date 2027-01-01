@@ -715,6 +715,12 @@ pub fn run_async(fs: &Fs) {
     fs.recovery.work.queue(Queue::system_long());
 }
 
+#[inline(never)]
+fn note_deferred(fs: &Fs, defer: RecoveryPasses) {
+    let mut msg = fs.log().msg().notice();
+    prt!(msg, "Running the following recovery passes in the background:\n{}", defer);
+}
+
 pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
     *fs.opts_writer(&mut fs.sb_lock()).recovery_passes_exclude.place() -= RecoveryPasses::set_may_go_rw;
     let opts = fs.opts();
@@ -759,9 +765,7 @@ pub fn run_passes_startup(fs: &Fs, from: Pass) -> Result<(), BchError> {
     fs.flags.set(FsFlag::in_recovery, false);
 
     if !defer.is_empty() {
-        let mut msg = fs.log().msg().notice();
-        prt!(msg, "Running the following recovery passes in the background:\n{}", defer);
-
+        note_deferred(fs, defer);
         *lock(fs).published().scheduled_passes_ephemeral.place() |= defer;
     }
 
