@@ -60,6 +60,7 @@ use crate::alloc::{capacity::DiskReservation, disk_groups_format::TargetEncoded}
 use crate::btree::bkey::{BkeySC, BkeyV, KeyCursor};
 use sum_refinements::Form;
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::interior::node_key_eq;
 use crate::btree::iter::{BtreeIter, CommitFlags, TransAttempt, TransBkey, UpdateTriggerFlags};
 use crate::util::errno::Errno;

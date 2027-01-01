@@ -25,20 +25,17 @@
 //! they're spilled; what's grown out of is freed as its elements say, a grace
 //! period on if they aren't FreeAnytime.
 
-use core::convert::Infallible;
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
 use core::ptr::{self, NonNull};
 use core::slice;
 use core::sync::atomic::{AtomicPtr, Ordering::{Acquire, Release}};
 use crate::data_structures::array_vec::LenUint;
 use crate::data_structures::dst_vec::DstVec;
-use crate::data_structures::dst_room::Storage;
 use crate::data_structures::vector::{Buf, Vector};
-use crate::util::alloc::{flags, Alloc, AllocError, AllocGfp, Box, Global};
+use crate::util::alloc::{Alloc, AllocError, Global};
 use crate::util::maybe_rcu_alloc::RcuFreeing;
 use crate::util::rcu;
 use crate::util::vstructs::{ReserveIn, Unit};
-use cstruct_macros::MaybeZeroable;
 use pin_init::Zeroable;
 
 pub type InlineVec<T, const N: usize, L = u32, A = Global> = Vector<InlineBuf<T, N, L, A>>;
@@ -278,62 +275,6 @@ impl<T, const N: usize, L: LenUint, A: Alloc + Copy> InlineVec<T, N, L, A> {
 impl<E: Unit, const N: usize, L: LenUint, A: Alloc + Copy> ReserveIn<A> for InlineVec<E, N, L, A> {
     fn reserve_in(&mut self, additional: usize, alloc: A) -> Result<(), AllocError> {
         self.0.reserve_in(additional, alloc)
-    }
-}
-
-/// @N elements in itself, and once they're outgrown, a boxed slice of at
-/// least @B - grown __GFP_NOFAIL, doubling past that, so a value growing a
-/// word at a time isn't a copy a word. Once boxed it stays boxed. Laid out as
-/// a C tagged union, Inline first: zeroed, it's Inline, all zeroes.
-#[repr(C, u8)]
-#[derive(MaybeZeroable)]
-pub enum InlineOrBoxed<E, const N: usize, const B: usize> {
-    Inline([E; N]),
-    Boxed(Box<[E]>),
-}
-
-impl<E: Unit, const N: usize, const B: usize> Storage for InlineOrBoxed<E, N, B> {
-    type Elem = E;
-    type Err = Infallible;
-
-    fn elems(&self) -> &[E] {
-        match self {
-            Self::Inline(a) => a,
-            Self::Boxed(b)  => b,
-        }
-    }
-
-    fn elems_mut(&mut self) -> &mut [E] {
-        match self {
-            Self::Inline(a) => a,
-            Self::Boxed(b)  => b,
-        }
-    }
-
-    /// Inline, with room, is all that's inline: the rest - growing, or a
-    /// room that's grown - is grow_slow()'s. It doesn't fail: __GFP_NOFAIL.
-    #[inline(always)]
-    fn grow(&mut self, n: usize) -> &mut [E] {
-        if n <= N && matches!(self, Self::Inline(_)) {
-            let Self::Inline(a) = self else { unreachable!() };
-            return a;
-        }
-        self.grow_slow(n)
-    }
-}
-
-impl<E: Unit, const N: usize, const B: usize> InlineOrBoxed<E, N, B> {
-    #[cold]
-    #[inline(never)]
-    fn grow_slow(&mut self, n: usize) -> &mut [E] {
-        let have = self.elems().len();
-        if n > have {
-            let mut b = Box::try_zeroed_slice_in(n.max(B).max(have * 2), Global.with_flags(flags::NOFAIL))
-                .expect("a __GFP_NOFAIL allocation");
-            b[..have].copy_from_slice(self.elems());
-            *self = Self::Boxed(Box::into_unflagged(b));
-        }
-        self.elems_mut()
     }
 }
 

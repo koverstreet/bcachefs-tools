@@ -31,6 +31,7 @@ use core::ops::Range;
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{pos, spos, BkeySC};
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::data_structures::dst_room::Cursor;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt, TransBkey};
 use crate::c;
 use crate::data::reflink_format::ReflinkP;
