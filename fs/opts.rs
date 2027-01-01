@@ -1304,7 +1304,7 @@ fn warn_no_member(opt: &dyn Opt, dev: u32) {
 /// isn't valid, said in @out.
 pub fn opts_from_sb(sb: &Sb<Unvalidated>, out: &mut Printbuf) -> Result<OptsGiven, BchError> {
     let mut opts = OptsGiven::default();
-    for opt in OPTS {
+    for &opt in &OPTS {
         let mut err = Printbuf::new();
         match opt.from_sb(sb, None, Some(&mut err)) {
             None => {}

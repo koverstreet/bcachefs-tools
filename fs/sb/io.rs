@@ -839,7 +839,7 @@ pub fn sb_to_text(out: &mut Printbuf, fs: Option<&Fs>, sb: &Sb<Unvalidated>, pri
     prt!(out, "\nOptions:\n");
     {
         let mut out = out.indent(2);
-        for opt in OPTS {
+        for &opt in &OPTS {
             let Some(v) = opt.from_sb(sb, None, None) else { continue };
             write!(out, "{}:\t", opt.name());
             match v {

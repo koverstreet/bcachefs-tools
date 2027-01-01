@@ -143,7 +143,7 @@ fn opt_hook_pre_set(fs: &Fs, state: Option<&StateLockWrite<'_>>, ca: Option<&Dev
 
 /// Each option's pre-set hook, for c->opts as they are: at mount.
 pub(crate) fn opts_hooks_pre_set(fs: &Fs) -> Result<(), BchError> {
-    for opt in OPTS {
+    for &opt in &OPTS {
         opt_hook_pre_set(fs, None, None, 0, fs.opts.get(opt), false)?;
     }
     Ok(())

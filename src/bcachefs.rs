@@ -280,7 +280,7 @@ fn opts_table() -> String {
     out.push_str("% Generated from the options table by bcachefs _doc_gen - do not edit\n\n");
     out.push_str("\\small\n\\begin{description}\n");
 
-    for opt in OPTS {
+    for &opt in &OPTS {
         let scope: Vec<_> = scopes.iter().filter(|(s, _)| opt.has(*s)).map(|(_, n)| *n).collect();
         if scope.is_empty() || opt.has(f::hidden) || opt.has(f::nodoc) {
             continue;
