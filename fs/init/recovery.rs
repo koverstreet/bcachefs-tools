@@ -32,6 +32,8 @@
  *   writes them. The answer to memory pressure is not to write them anyway -
  *   that spends the journal - but to release entries, so reclaim can write
  *   their nodes and free the journal space that costs in the same step.
+ *   Reclaim writes faster as unwritten nodes pile up, but still only nodes
+ *   pinned at released entries: memory pressure moves how fast, never how far.
  * \end{description}
  *
  * \textbf{Accounting keys} are replayed first, since the write buffer can't
@@ -118,6 +120,12 @@
  *     pass leaves keys, and its splits don't start. \\
  * The journal's last free bucket
  *   & Kept for a write whose \texttt{last\_seq} frees another bucket. \\
+ * Unwritten nodes - dirty, no write started - between half and three quarters
+ * of the cached nodes; or the fullest device's journal, or the pin fifo,
+ * between half and three quarters full
+ *   & Journal reclaim's node write target, 0 to 64 write IOs in flight, climbs
+ *     while the fuller of the two is past five eighths and falls while it's
+ *     under. \\
  * Available memory under a quarter of RAM, with the node cache over a quarter
  * of memory in use
  *   & Node allocation reclaims from the node cache; the sorted pass's threads
@@ -144,7 +152,7 @@
  *   & Room for new entries while every replayed one is held. \\
  * Key cache over 4096 plus three quarters of its keys dirty
  *   & Commits wait for reclaim - only after replay. \\
- * Over 64 node writes in flight, or three quarters of cached nodes dirty
+ * Over 64 node write IOs in flight, or three quarters of cached nodes dirty
  *   & Commits throttle - only after replay. \\
  * \end{tabular}
  *
@@ -187,10 +195,14 @@
  *   & \texttt{internal/alloc\_debug}: \texttt{open buckets allocated}, of
  *     4096. \\
  * Node cache
- *   & \texttt{internal/btree\_cache}: \texttt{live}, \texttt{dirty} and
- *     \texttt{in flight} (node writes). \texttt{self reclaim} counts, since
- *     mount, node allocations that took a clean node from the cache because
- *     memory usage was high. \\
+ *   & \texttt{internal/btree\_cache}: \texttt{live}, \texttt{dirty},
+ *     \texttt{unwritten}, \texttt{writes in flight} and \texttt{write IO in
+ *     flight}. \texttt{self reclaim} counts, since mount, node allocations
+ *     that took a clean node from the cache because memory usage was high. \\
+ * Journal reclaim
+ *   & \texttt{internal/journal\_reclaim}: \texttt{node write target}. The
+ *     \texttt{journal\_reclaim\_start} tracepoint: each pass's cache and
+ *     journal pressure, out of 65536, and the target they set. \\
  * Node allocation time
  *   & \texttt{time\_stats/btree\_node\_mem\_alloc}: duration of events,
  *     \texttt{recent} column - over 1ms, and the sorted pass's threads stop. \\

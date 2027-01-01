@@ -544,12 +544,7 @@ pub struct FsBtreeCache {
     pub __should_throttle_align: CacheAligned,
     pub should_throttle: AtomicBool,
 
-    /*
-     * Times the allocator hit the memory-pressure self reclaim path:
-     * journal replay watches for this going nonzero to switch off the
-     * sorted-order fastpath, which holds every journal pin until replay
-     * finishes - pins must be released for reclaim to clean btree nodes.
-     */
+    /* Times the allocator hit the memory-pressure self reclaim path */
     #[pin]
     #[init(AtomicIsize::new(0))]
     pub nr_self_reclaim: AtomicIsize,
