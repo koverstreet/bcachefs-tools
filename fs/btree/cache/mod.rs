@@ -885,7 +885,7 @@ pub fn btree_node_to_text(out: &mut Printbuf, fs: &Fs, keys: &NodeContentsView<'
     let data = keys.header();
     prt!(out, "l {} {} - {}:\n", b.c.level.get(), data.min_key, data.max_key);
     prt!(out, "    ptrs: ");
-    val_to_text(out, Some(fs), BkeySC::from(b.key(contents)));
+    val_to_text(out, Some(fs), BkeySC::from(b.key(contents)).into());
     out.newline();
 
     prt!(out, "    format: ");

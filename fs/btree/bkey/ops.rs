@@ -194,8 +194,7 @@ pub fn bkey_to_text(out: &mut Printbuf, k: &Bkey) {
 /// The value, by its type's to_text - which may not have
 /// validated: printing one that didn't is the point.
 #[cold]
-pub fn val_to_text<'k>(out: &mut Printbuf, fs: Option<&Fs>, k: impl Into<AnyKeySC<'k, Unvalidated>>) {
-    let k = k.into();
+pub fn val_to_text(out: &mut Printbuf, fs: Option<&Fs>, k: AnyKeySC<'_, Unvalidated>) {
     /*
      * Printing a key that failed to validate is the entire point of being
      * able to print it, so val_to_text() methods run on unvalidated values
