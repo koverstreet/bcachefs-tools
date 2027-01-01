@@ -594,6 +594,7 @@ pub fn drop_keys_outside_node(b: &BtreeNode, contents: &mut NodeContents) {
     });
 }
 
+#[inline(never)]
 fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut NodeMeta, p: &NodePtr,
                                      buf: &mut [u8]) -> Result<BsetRead, BchError>
 {
