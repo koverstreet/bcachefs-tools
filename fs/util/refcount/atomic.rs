@@ -71,6 +71,10 @@ impl<T> AtomicRef<T> {
 }
 
 impl AtomicRef<()> {
+    pub fn stopped(&self) -> bool {
+        self.count.load(Relaxed) & STOPPED != 0
+    }
+
     /// Its owner's ref again, on one stopped and waited out: memory that's
     /// reused, a BtreeTrans's. Until then, tryget() fails, as it does once
     /// it's stopped.

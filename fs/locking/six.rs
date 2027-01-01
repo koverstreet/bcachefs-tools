@@ -871,6 +871,8 @@ fn __six_lock_slowpath<E: From<AllocError>>(lock: &SixLock, ty: SixLockType, wai
     }
 
     wait.lock.store(null_mut(), Relaxed);
+    /* before our waiters' check: a transaction backing off behind us, btree/cycle.rs */
+    fence(SeqCst);
     trace_contention_end(lock, 0);
 
     ret

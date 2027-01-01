@@ -3,6 +3,20 @@
 //! Transactions in six's cycle detector, locking/cycle.rs: what a transaction's
 //! waiter holds, the per-CPU graphs, and the restarts a walk ends in. See "Cycle
 //! detection" in locking.rs.
+//!
+//! A walk that hits the depth limit can't say whether there's a cycle, and
+//! restarting at once is what keeps a deep convoy from ever getting anywhere:
+//! everyone restarts when it would block. So a transaction restarted at the
+//! limit backs off - its next begin puts it on the progress list of the
+//! transaction waiting on it, drops its locks, and sleeps till that one begins
+//! after a commit, unlocks, or is put.
+//!
+//! It's on the list before it unlocks, so the wake can't be missed: the one it
+//! waits for is blocked on its lock, and gets past it by taking it from us -
+//! and then sees us on its list - or by restarting, whose clearing of its
+//! waiter's lock six fences. Waiting on anything but a btree lock is safe too:
+//! a transaction unlocks before it waits on anything else, and an unlock wakes
+//! its list.
 
 use core::ptr::{self, null_mut};
 use core::sync::atomic::{fence, AtomicPtr, Ordering::{Acquire, Release, SeqCst}};
@@ -10,7 +24,7 @@ use crate::btree::iter::BtreeTrans;
 use crate::btree::locking::{btree_node_pos, BtreeBkeyCachedCommon, BtreeNodeLockedType, NodeLockAt, NodeSixLock};
 use crate::btree::node::BtreeNode;
 use crate::btree::path::{level_into_bits, BtreePath, PathNode, PeekPaths};
-use crate::btree::trans::{foreign_bits, transaction_fn_name, TransWaiter, TransWaiterAt};
+use crate::btree::trans::{foreign_bits, transaction_fn_name, Backoff, ListedTrans, TransWaiter, TransWaiterAt};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{levels, Level};
@@ -268,6 +282,16 @@ impl<'a> TransGraph<'a> {
         panic!("cycle of nofail locks");
     }
 
+    fn backoff(&self, own: &BtreeTrans<'_>, w: &'a TransWaiter<'a>) {
+        let target = self.waiters().nth(1).unwrap_or(w);
+        let lock = target.waiting_on().map_or(0, |(l, _)| ptr::from_ref(l).addr());
+
+        if let Some(target) = unsafe { ListedTrans::tryget(Trans::of(target).0) } {
+            own.backoff.set(Some(Backoff { target, lock }));
+            own.set_backoff_pending(true);
+        }
+    }
+
     /// The walk's own transaction @own, restarted for @d - or a bug, reported.
     /// Every transaction it reached waits on a lock of @own's filesystem.
     #[cold]
@@ -286,6 +310,7 @@ impl<'a> TransGraph<'a> {
                 fs.event_inc_trace(events::trans_restart_would_deadlock_recursion_limit, |out| {
                     write!(out, "{}", Trans::of(w).fn_name());
                 });
+                self.backoff(own, w);
                 Errcode::transaction_restart_deadlock_recursion_limit
             }
             Deadlock::WaitlistAlloc => {

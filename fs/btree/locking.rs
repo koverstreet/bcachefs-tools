@@ -266,6 +266,7 @@ impl BtreeTrans<'_> {
 
         self.set_locked(false);
         self.last_unlock_ip.set(ret_ip);
+        self.wake_progress();
         #[cfg(CONFIG_DEBUG_LOCK_ALLOC)]
         self.dep_map.release(0);
 

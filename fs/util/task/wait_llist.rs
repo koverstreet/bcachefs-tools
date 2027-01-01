@@ -65,6 +65,13 @@ impl WaitLlist {
         WaitLlist(Llist::new())
     }
 
+    /// Racy, and unfenced: for a waker whose order against its waiters comes
+    /// from elsewhere, wake() out of line if it's true.
+    #[inline]
+    pub fn has_waiters(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     /// Every waiter on it completed: for a change made before, that they
     /// check after they're on.
     pub fn wake(&self) {

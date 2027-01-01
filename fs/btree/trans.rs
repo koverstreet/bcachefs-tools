@@ -33,6 +33,7 @@ use core::cell::Cell;
 use core::mem::{offset_of, MaybeUninit};
 use core::ops::ControlFlow;
 use core::ptr::{self, NonNull};
+use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::alloc::buckets::FsUsageBase;
 use crate::btree::bkey::{bkey_val_to_text, BkeyI, BkeySC};
@@ -65,7 +66,8 @@ use crate::util::alloc::{charges_itself, flags, init_at, Alloc, AllocError, Allo
 #[cfg(CONFIG_BCACHEFS_DEBUG)]
 use crate::util::backtrace::prt_backtrace;
 use crate::util::backtrace::{prt_symbol, prt_thread_backtrace};
-use crate::util::task::StartList;
+use crate::util::sleep::Sleep;
+use crate::util::task::{waiter, StartList, WaitLlist, WaitLlistCompletion};
 use crate::util::ffi::Opaque;
 use crate::util::log::Log;
 use crate::util::mempool::Mempool;
@@ -147,7 +149,8 @@ pub struct BtreeTransBits {
     #[bits(8)] attempt_scopes:      u8,
     attempt_live:                   bool,
     attempt_ended_nested:           bool,
-    #[bits(6)] __pad26:             u8,
+    backoff_pending:                bool,
+    #[bits(5)] __pad27:             u8,
     #[bits(16, from = BchError::opt_from_bits, into = BchError::opt_into_bits)]
     pub restarted: Option<BchError>,
     __pad:                          u16,
@@ -220,6 +223,7 @@ pub struct BtreeTrans<'f> {
      * rotated while we were about to sleep on it. 0 for cached entries.
      */
     pub locking_hash_val: Cell<u64>,
+    pub(crate) progress: WaitLlist,
     pub locking_wait: TransWaiter<'f>,
 
     pub queued_writes: StartList,
@@ -258,6 +262,7 @@ pub struct BtreeTrans<'f> {
 
     pub list: ListLinks,
     pub ref_: crate::util::refcount::AtomicRef<()>,
+    pub(crate) backoff: Cell<Option<Backoff>>,
     pub rcu: rcu_head,
 
     /* the first path table: Paths borrows into it */
@@ -670,6 +675,30 @@ impl ListedTrans {
     pub fn check_for_deadlock(&self, out: &mut Printbuf) -> bool {
         unsafe { crate::btree::cycle::cycle_to_text(out, self.trans) }
     }
+
+    /// # Safety
+    /// @trans is live: reached under RCU, as the cycle detector reaches it.
+    pub(crate) unsafe fn tryget(trans: *mut BtreeTrans<'_>) -> Option<Self> {
+        let r = RefGuard::tryget(unsafe { &(*trans).ref_ })?;
+        Some(ListedTrans { trans: trans.cast(), _ref: r })
+    }
+
+    fn progress(&self) -> &WaitLlist {
+        unsafe { &(*self.trans).progress }
+    }
+
+    fn stopped(&self) -> bool {
+        unsafe { &(*self.trans).ref_ }.stopped()
+    }
+
+    fn waiting_on(&self) -> usize {
+        unsafe { &(*self.trans).locking_wait }.waiting_on().map_or(0, |(l, _)| ptr::from_ref(l).addr())
+    }
+}
+
+pub struct Backoff {
+    pub(crate) target: ListedTrans,
+    pub(crate) lock:   usize,
 }
 
 impl ToText for ListedTrans {
@@ -757,6 +786,7 @@ fn trans_alloc(c: &Fs) -> NonNull<BtreeTrans<'_>> {
         // from walkers only once it's begun
         (&raw mut (*p).ref_).write(AtomicRef::new(()));
         (*p).ref_.stop();
+        (&raw mut (*p).backoff).write(Cell::new(None));
     }
 
     c.with_trans_list(|list| {
@@ -957,7 +987,9 @@ impl Drop for TransGuard<'_> {
          * trans->ref protects trans->locking_wait.thread, btree_paths array; used
          * by the debug dumps, ListedTrans
          */
+        drop(t.backoff.take());
         t.ref_.stop();
+        t.progress.wake();
         t.ref_.wait();
         t.locking_wait.thread.clear();
 
@@ -1361,6 +1393,12 @@ impl BtreeTrans<'_> {
             prt!(out, "{}\nnr_paths {}/{}\n", self.fn_name(), allocated.count_ones(), nr);
         });
 
+        if self.restarted().is_none() {
+            self.wake_progress();
+        } else if self.backoff_pending() {
+            self.backoff_wait(paths, ret_ip);
+        }
+
         /*
          * Discarding queued updates is correct after a transaction restart
          * (the restart loop re-queues them) and on error unwind — but a new
@@ -1459,6 +1497,32 @@ impl BtreeTrans<'_> {
         }
 
         self.restart_count.get()
+    }
+
+    #[inline]
+    pub(crate) fn wake_progress(&self) {
+        if self.progress.has_waiters() {
+            self.wake_progress_waiters();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wake_progress_waiters(&self) {
+        self.progress.wake()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn backoff_wait(&self, paths: &mut Paths<'_>, ret_ip: usize) {
+        self.set_backoff_pending(false);
+        let Some(b) = self.backoff.take() else { return };
+
+        let mut slot = pin!(None);
+        let wait = WaitLlistCompletion::waiter(slot.as_mut(), b.target.progress(), waiter::Sync::current(),
+                                               || b.target.stopped() || b.target.waiting_on() != b.lock);
+        self.unlock_long_from(paths, ret_ip);
+        let Ok(()) = wait.sleep_until_done(Sleep::UNINTERRUPTIBLE);
     }
 
     /// begin_from()'s, after a restart for room: the memory grown to what the
