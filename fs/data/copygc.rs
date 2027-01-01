@@ -77,7 +77,7 @@ use crate::util::task::Spawn;
 use crate::debug::trace::events;
 use crate::data_structures::fifo::{Fifo, FifoRead};
 use crate::{prt, message, fs_fatal_error};
-use crate::util::alloc::Vec;
+use crate::util::alloc::{init_map_err, kbox_pin_init, Vec};
 use crate::util::backref::BackRef;
 use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::{Pending, PendingSet, Private, RegisterError};
@@ -91,7 +91,7 @@ use crate::os::workqueue::{Workqueue, WqFlags};
 use crate::util::{HumanReadable, Printbuf};
 use core::sync::atomic::Ordering::Relaxed;
 use cstruct_macros::{MaybeZeroable, Init, Late, TypeInfo};
-use pin_init::{pin_data, pin_init, stack_pin_init, PinInit};
+use pin_init::{pin_data, pin_init, PinInit};
 use crate::util::futex::EventCount;
 use crate::util::projections::Volatile;
 use crate::format::{Bpos, Btree, DataType};
@@ -743,7 +743,7 @@ impl<'f, 'w> Copygc<'f, 'w> {
 
 fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
     // Before what holds an InFlight: it outlives every one registered in it
-    stack_pin_init!(let set = InFlightSet::new());
+    let set = kbox_pin_init(init_map_err(InFlightSet::new(), BchError::from))?;
     let set = &*set;
     let mut devs = Vec::new();
     let mut kick = me.kick_snapshot();
@@ -763,7 +763,7 @@ fn thread(fs: &Fs, me: &Daemon) -> Result<(), BchError> {
         return Ok(());
     }
 
-    let stats = MoveStats::default();
+    let stats = kbox_pin_init(init_map_err(pin_init::init_zeroed::<MoveStats>(), BchError::from))?;
     stats.reset();
     let ctxt = fs.log().err_msg(MovingCtxt::new(fs, &stats, WritePointSpecifier::COPYGC, false, Some(me)),
                                 message!("allocating copygc's moving context"))?;
