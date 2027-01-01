@@ -575,6 +575,7 @@ fn indirect_extent_missing_error(
             new.v_mut().set_error(true);
         }
 
+        t.insert_snapshot_whiteouts(Btree::extents, p.k.p.into(), new.k().p.into())?;
         t.insert(Btree::extents, new, UpdateTriggerFlags::NORUN)?;
 
         if should_commit {
