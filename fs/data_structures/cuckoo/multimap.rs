@@ -113,15 +113,15 @@ where K: Hash + Eq + Copy + Send + Sync, V: Copy + Eq + Send + Sync
             }
 
             const { assert!(N >= 1, "cuckoo multimap: a group holds its first value itself") };
-            let mut vals = InlineVec::new();
-            vals.push(v)?;
             let init = pin_init!(Group {
                 key,
-                vals <- new_lock!(vals),
+                vals <- new_lock!(<- pin_init::init_zeroed()),
                 _rcu: RcuMember::default(),
             }? Errno);
             let group = if nofail { GroupBox::new_nofail(init) } else { GroupBox::new(init) };
-            let p = group.map_err(|_| AllocError)?.into_raw();
+            let group = group.map_err(|_| AllocError)?;
+            group.vals.lock().push(v)?;
+            let p = group.into_raw();
 
             // SAFETY: a GroupBox's: valid a grace period after it's dropped
             let e = unsafe { Entry::new(p) };
