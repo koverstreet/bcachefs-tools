@@ -229,7 +229,8 @@ impl StripeBuf {
         // in order: the data blocks it has, then the parity
         let k = blocks[..i].count_ones();
         let nr = (blocks & !parity).count_ones();
-        let mut b = self.blocks_mut();
+        let mut b: ArrayVec<&mut [u8], MAX_BLOCKS> = ArrayVec::new();
+        b.extend(self.blocks_mut());
         let (data, parity) = b.split_at_mut(nr);
         raid::fold(parity, data[k], i);
     }
@@ -263,9 +264,9 @@ impl StripeBuf {
         &mut b.buf[..bytes]
     }
 
-    fn blocks_mut(&mut self) -> ArrayVec<&mut [u8], MAX_BLOCKS> {
+    fn blocks_mut(&mut self) -> impl Iterator<Item = &mut [u8]> {
         let bytes = (self.size as usize) << 9;
-        self.data.iter_mut().flatten().map(|b| &mut b.buf[..bytes]).collect()
+        self.data.iter_mut().flatten().map(move |b| &mut b.buf[..bytes])
     }
 
     pub(crate) fn blocks_apart_mut(&mut self) -> Blocks<&mut [u8]> {
@@ -405,7 +406,11 @@ fn do_recov(fs: &Fs, s: BkeySC<'_, Stripe<Validated>>, buf: &mut StripeBuf, requ
         .filter(|&i| buf.err[PRE][usize::from(i)].is_some())
         .collect();
 
-    raid::recover(&mut buf.blocks_mut(), sh.nr_redundant as usize, &failed);
+    {
+        let mut blocks: ArrayVec<&mut [u8], MAX_BLOCKS> = ArrayVec::new();
+        blocks.extend(buf.blocks_mut());
+        raid::recover(&mut blocks, sh.nr_redundant as usize, &failed);
+    }
 
     validate_checksums(fs, s, buf, true, POST);
 
