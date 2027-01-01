@@ -30,25 +30,24 @@
 //! A constructor is written into a room. DstRoom<T> is a T and the space
 //! after it that it may grow into - a DST whose metadata is the room's
 //! length; it derefs to the T at the length its head says. A Cursor holds a
-//! room and grows it if it can: DstRoomIn, Box<DstRoom<T>, A> (alloc.rs), or a
-//! lent &mut DstRoom, which can't grow. Cursor::set() replaces the T with what
-//! a constructor makes, zeroing whatever the old one held past it; resize()
-//! changes its length, through SetLen - the one place a head's length is
-//! written. A room that can't hold what's asked fails with NoRoom, or whatever
-//! its allocator makes of the allocation it didn't get: for transaction
-//! memory, the restart that grows it.
+//! room and grows it if it can: Box<DstRoom<T>, A> (alloc.rs) grows by its
+//! allocator; a DstRoomIn, or a lent &mut DstRoom, can't. Cursor::set()
+//! replaces the T with what a constructor makes, zeroing whatever the old one
+//! held past it; resize() changes its length, through SetLen - the one place
+//! a head's length is written. A room that can't hold what's asked fails with
+//! NoRoom, or whatever its allocator makes of the allocation it didn't get:
+//! for transaction memory, the restart that grows it.
 //!
-//! DstRoomIn<T, B> is a room in storage B: [E; N], &mut [E], an InlineOrBoxed
-//! (in itself until outgrown, then a boxed slice), an AlignedBox for IO, or a
-//! Box of any storage. The storage is its own element type, not T's - a T's
+//! DstRoomIn<T, B> is a room in fixed storage B, sized as a type parameter
+//! or once, when it's made: [E; N], &mut [E], an AlignedBox for IO, or a Box
+//! of other storage. The storage is its own element type, not T's - a T's
 //! tail may be bytes under a header of words, as a typed key's value is under
-//! its bkey. Storage::grow() grows it to at least what's asked, zeroed; fixed
-//! storage doesn't grow. Storage::Err is what a room in it says when it can't
-//! hold what's asked: NoRoom, or Infallible for storage that can't run out -
-//! that grows without failing, or is sized for the most its T can be. A room
-//! holds a T in T's state, which is what each way of making one says and what
-//! its Deref trusts: made holding T's default or a constructor's T, or from
-//! storage that's validated, or - for a T any bytes are - from any storage.
+//! its bkey. Storage::Err is what a room in it says when it can't hold what's
+//! asked: NoRoom, or Infallible for storage sized for the most its T can be.
+//! A room holds a T in T's state, which is what each way of making one says
+//! and what its Deref trusts: made holding T's default or a constructor's T,
+//! or from storage that's validated, or - for a T any bytes are - from any
+//! storage.
 //! realloc_into() moves the storage, not the T: a T read in parts, a
 //! superblock's header before the rest, may say it's longer than its room,
 //! which is why the room is being grown.
@@ -419,10 +418,6 @@ pub trait Storage {
 
     fn elems(&self) -> &[Self::Elem];
     fn elems_mut(&mut self) -> &mut [Self::Elem];
-
-    fn grow(&mut self, _n: usize) -> &mut [Self::Elem] {
-        self.elems_mut()
-    }
 }
 
 impl<E: Unit> Storage for [E] {
@@ -459,10 +454,6 @@ impl<S: ?Sized + Storage> Storage for &mut S {
 
     fn elems_mut(&mut self) -> &mut [S::Elem] {
         (**self).elems_mut()
-    }
-
-    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
-        (**self).grow(n)
     }
 }
 
@@ -750,7 +741,7 @@ impl<T: ?Sized + SelfSized + Unsized, B: Storage> Cursor<T> for DstRoomIn<T, B> 
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), B::Err> {
-        fits_in(bytes, size_of_val(Storage::grow(&mut self.buf, bytes.div_ceil(size_of::<B::Elem>()))))?;
+        fits_in(bytes, self.capacity())?;
         Ok(())
     }
 

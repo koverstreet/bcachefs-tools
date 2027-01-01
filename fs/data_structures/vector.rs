@@ -535,15 +535,6 @@ impl<B: Buf> Storage for Vector<B> where B::Elem: Unit {
     fn elems_mut(&mut self) -> &mut [B::Elem] {
         self
     }
-
-    fn grow(&mut self, n: usize) -> &mut [B::Elem] {
-        if let Some(more) = n.checked_sub(self.len()).filter(|&m| m != 0)
-            && self.reserve(more).is_ok()
-        {
-            self.extend_zeroed_within_capacity(more).expect("room, just reserved");
-        }
-        self
-    }
 }
 
 impl<B: Buf> VecStorage for Vector<B> where B::Elem: Unit {

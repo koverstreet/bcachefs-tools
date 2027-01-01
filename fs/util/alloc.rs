@@ -620,10 +620,6 @@ impl<S: ?Sized + Storage, A: Alloc> Storage for Box<S, A> {
     fn elems_mut(&mut self) -> &mut [S::Elem] {
         (**self).elems_mut()
     }
-
-    fn grow(&mut self, n: usize) -> &mut [S::Elem] {
-        (**self).grow(n)
-    }
 }
 
 /// std's: the Vec's allocation, as it is - the Box frees by its capacity.
