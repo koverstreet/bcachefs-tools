@@ -650,9 +650,17 @@ pub trait Cursor<T: ?Sized + SelfSized + Unsized> {
         Ok(())
     }
 
+    /// Growing, if it must, then set() again: the room's capacity is checked
+    /// once on the way to the write, not again after reserve().
     fn set(&mut self, init: impl DstInit<T>) -> Result<(), Self::Err> {
         let old = size_of_val::<T>(self.room());
-        write(self, init, old)
+        let need = init.size().max(old);
+        if need > self.room().capacity() {
+            self.reserve(need)?;
+            fits_in(need, self.room().capacity())?;
+            return self.set(init);
+        }
+        Ok(write_in(self.room_mut(), init, old)?)
     }
 
     fn entries<E, End, M, L>(&mut self, list: L, m: M) -> EntryCursor<'_, Self, T, E, End, M, L>
@@ -720,11 +728,21 @@ where
     T: ?Sized + SelfSized + Unsized,
     C: ?Sized + Cursor<T>,
 {
+    c.reserve(init.size().max(old))?;
+    Ok(write_in(c.room_mut(), init, old)?)
+}
+
+/// What @init makes, over an @old bytes long T in @room.
+fn write_in<T: ?Sized + SelfSized + Unsized>(room: &mut DstRoom<T>, init: impl DstInit<T>, old: usize)
+    -> Result<(), NoRoom>
+{
     let need = init.size();
-    let b = unsafe { c.room_bytes(need.max(old)) }?;
+    let b = unsafe { room.room_bytes(need.max(old)) }?;
     let made = init.init(unsafe { Slot::new(b.as_mut_ptr(), need) });
     crate::invariant!(made == need);
-    b[made..].fill(0);
+    if old > made {
+        b[made..].fill(0);
+    }
     Ok(())
 }
 
