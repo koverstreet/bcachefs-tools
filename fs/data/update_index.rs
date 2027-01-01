@@ -54,6 +54,7 @@ use crate::fs::{Fs, WriteRef};
 use crate::init::error::{count_fsck_err, id};
 use crate::posix::inode_opts::get_io_opts;
 use crate::btree::bkey_buf::BkeyBuf;
+use crate::util::alloc::{kbox_new, KBox};
 use crate::debug::trace::{events, TraceEvent};
 use crate::util::{Printbuf, ToText};
 use core::mem::size_of;
@@ -278,6 +279,24 @@ fn merge_ptrs<'t>(t: &TransAttempt<'t>, op: &WriteArgs, u: &DataUpdateIndex, old
     Ok(ControlFlow::Continue(opts))
 }
 
+#[cold]
+#[inline(never)]
+fn durability_reduced(fs: &Fs, op: &WriteArgs, u: &DataUpdateIndex, k: BkeySC<'_>, new: BkeySC<'_>,
+                      insert: BkeySC<'_>, old_durability: u8, new_durability: u8, want: u8) -> BchError {
+    let mut msg = fs.log().msg();
+    write!(msg, "Data update would have reduced extent durability:\n");
+    write!(msg, "Old extent {old_durability}, new {new_durability}, option specifies {want}\n");
+    key_to_text(&mut msg, fs, op, u, k, new, insert);
+    fs.emergency_read_only(&mut msg);
+    fs.err(Errcode::emergency_ro)
+}
+
+#[cold]
+#[inline(never)]
+fn trace_copy(k: BkeySC<'_>) -> Option<KBox<BkeyBuf>> {
+    kbox_new(BkeyBuf::from_key(k)).ok()
+}
+
 /// The update of @k, the slot at @iter, by the front of @keys; where the walk
 /// goes on from.
 fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservation<WriteRef>,
@@ -363,13 +382,8 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
                 op.opts.change_cookie == fs.opt_change_cookie.get()
             }
         {
-            let mut msg = fs.log().msg();
-            write!(msg, "Data update would have reduced extent durability:\n");
-            write!(msg, "Old extent {}, new {}, option specifies {}\n",
-                   old_durability.total, new_durability.total, opts.data_replicas);
-            key_to_text(&mut msg, fs, op, u, k.as_sc(), new.as_sc(), insert.as_sc());
-            fs.emergency_read_only(&mut msg);
-            return fs.throw(Errcode::emergency_ro);
+            return Err(durability_reduced(fs, op, u, k.as_sc(), new.as_sc(), insert.as_sc(),
+                                          old_durability.total, new_durability.total, opts.data_replicas));
         }
     }
 
@@ -378,7 +392,8 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
                                op.opts.change_cookie)?;
 
     let traced = <events::data_update_key as TraceEvent>::trace_enabled()
-        .then(|| BkeyBuf::from_key(insert.as_sc()));
+        .then(|| trace_copy(insert.as_sc()))
+        .flatten();
 
     t.update(iter, insert, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE | UpdateTriggerFlags::SET_NEEDS_RECONCILE_DONE)?;
     t.commit(Some(res), u.opts.commit_opts
@@ -388,7 +403,7 @@ fn index_update_key<'t>(t: &TransAttempt<'t>, op: &WriteArgs, res: &DiskReservat
         write!(out, "\nold: {}", old.to_text(fs));
         write!(out, "\nk:   {}", k.as_sc().to_text(fs));
         if let Some(insert) = &traced {
-            write!(out, "\nnew: {}", BkeySC::from(insert).to_text(fs));
+            write!(out, "\nnew: {}", BkeySC::from(&**insert).to_text(fs));
         }
     });
 
