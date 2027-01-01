@@ -546,15 +546,12 @@ fn bset_key_drop<'i>(v: &mut NodeValidate<'_>, ks: &BsetKeys<'_>, i: &'i mut Bse
     i.remove(at, next_good_key * 8)
 }
 
-pub fn validate_bset_keys<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &NodeMeta,
-                                                  range: RangeInclusive<Bpos>, n: &mut H)
-    -> Result<(), BchError>
-{
-    let mut i = n.bset_mut();
+pub fn validate_bset_keys(v: &mut NodeValidate<'_>, contents: &NodeMeta, range: RangeInclusive<Bpos>,
+                          mut i: &mut Bset<Unvalidated>, keys_at: usize) -> Result<(), BchError> {
     let ks = BsetKeys {
         contents,
         range,
-        keys_at:       H::KEYS,
+        keys_at,
         version:       i.version.get(),
         big_endian:    i.big_endian(),
         updated_range: ptr_range_updated(v.b.key(contents)),

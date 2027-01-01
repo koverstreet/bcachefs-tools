@@ -704,7 +704,7 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
 
     /* the first bset's header, as validate_bset() left it; the rest, the first's */
     let range = n.node().map_or(header.min_key.into()..=header.max_key.into(), |bn| bn.min_key.into()..=bn.max_key.into());
-    validate_bset_keys(v, contents, range, n)?;
+    validate_bset_keys(v, contents, range, n.bset_mut(), H::KEYS)?;
 
     let i = n.bset_mut();
     i.set_big_endian(cfg!(target_endian = "big"));
