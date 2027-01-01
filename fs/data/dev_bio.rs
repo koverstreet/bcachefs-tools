@@ -11,6 +11,7 @@
 use core::pin::Pin;
 use core::sync::atomic::{AtomicU16, AtomicUsize, Ordering::Relaxed};
 
+use cstruct_macros::MaybeZeroable;
 use pin_init::{pin_data, pin_init, PinInit};
 
 use crate::c;
@@ -175,23 +176,30 @@ impl<const N: usize> DevErrs<N> {
     }
 }
 
+/// How many have failed, and each one's device and status, packed: zeroed,
+/// none.
+#[derive(MaybeZeroable)]
+pub struct DevErrsAcc<const N: usize> {
+    nr:   AtomicUsize,
+    errs: [AtomicU16; N],
+}
+
 impl<const N: usize> Fold for DevErrs<N> {
     type Item = Option<(u8, c::blk_status_t)>;
-    /// How many have failed, and each one's device and status, packed
-    type Acc = (AtomicUsize, [AtomicU16; N]);
+    type Acc = DevErrsAcc<N>;
 
     fn fold(acc: &Self::Acc, v: Self::Item) {
         if let Some((dev, status)) = v {
-            if let Some(e) = acc.1.get(acc.0.fetch_add(1, Relaxed)) {
+            if let Some(e) = acc.errs.get(acc.nr.fetch_add(1, Relaxed)) {
                 e.store(u16::from(dev) << 8 | u16::from(status), Relaxed);
             }
         }
     }
 
     fn result(acc: &Self::Acc) -> Self {
-        let n = acc.0.load(Relaxed).min(N);
+        let n = acc.nr.load(Relaxed).min(N);
         let mut errs = DevErrs::default();
-        for (dev, status) in acc.1[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)) {
+        for (dev, status) in acc.errs[..n].iter().map(|e| e.load(Relaxed)).map(|e| ((e >> 8) as u8, e as u8)) {
             if !errs.contains(dev) {
                 errs.0.push((dev, status));
             }
@@ -202,7 +210,7 @@ impl<const N: usize> Fold for DevErrs<N> {
 
 impl<const N: usize> NewAcc for DevErrs<N> {
     fn acc() -> impl PinInit<Self::Acc> {
-        (AtomicUsize::new(0), core::array::from_fn(|_| AtomicU16::new(0)))
+        pin_init::init_zeroed()
     }
 }
 
