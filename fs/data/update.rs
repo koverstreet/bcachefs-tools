@@ -626,7 +626,16 @@ impl DataUpdate {
     /// read.
     pub(crate) fn setup(&mut self, t: &TransAttempt<'_>, iter: Option<&BtreeIter<'_>>,
                         moving: Option<&Moving<'_>>, io_opts: &IoOpts) -> Result<(), BchError> {
-        let r = self.check(t, iter, io_opts).and_then(|unwritten| self.hold(t, moving, unwritten));
+        let r = self.check(t, iter, io_opts).and_then(|unwritten| {
+            self.hold(t, moving)?;
+            // a scrub of an unwritten extent returned in check()
+            match self.side.res() {
+                Some(res) if unwritten => Err(t.close(CommitFlags::empty(), |trans| {
+                    Self::update_unwritten_extent(trans, &self.index, &self.op, res)
+                })),
+                _ => self.make_buf(t),
+            }
+        });
         if let Err(e) = r {
             self.held = None;
             if !e.is_restart() {
@@ -785,15 +794,12 @@ impl DataUpdate {
     }
 
     /// What the update holds till exit() taken - its place in c->update_table,
-    /// a ref on each pointer's device, its nocow locks - then, unlocked, its
-    /// buffer made.
+    /// a ref on each pointer's device, its nocow locks.
     // not inlined: its frame would be check()'s, under its durability lookups
     #[inline(never)]
-    fn hold(&mut self, t: &TransAttempt<'_>, moving: Option<&Moving<'_>>,
-            unwritten: bool) -> Result<(), BchError>
-    {
+    fn hold(&mut self, t: &TransAttempt<'_>, moving: Option<&Moving<'_>>) -> Result<(), BchError> {
         let fs = t.fs();
-        let DataUpdate { index, op, side, buf, held, .. } = self;
+        let DataUpdate { index, side, held, .. } = self;
         let held = held.insert(Held { in_flight: None, nocow: None, devs: Default::default() });
         let type_ = index.opts.type_;
         let k = BkeySC::from(index.k.as_ref());
@@ -836,20 +842,22 @@ impl DataUpdate {
             }
         }
 
-        // a scrub of an unwritten extent returned in check()
-        if unwritten && let Some(res) = side.res() {
-            return Err(t.close(CommitFlags::empty(), |trans| Self::update_unwritten_extent(trans, index, op, res)));
-        }
+        Ok(())
+    }
 
+    /// Its buffer, made unlocked: as big as the biggest replica reads to.
+    // not inlined: setup()'s frame is under an unwritten extent's index update
+    #[inline(never)]
+    fn make_buf(&mut self, t: &TransAttempt<'_>) -> Result<(), BchError> {
+        let fs = t.fs();
         t.unlock();
 
         let block_size = u32::from(fs.opts().block_size.get());
-        // what the biggest replica reads to
-        let buf_bytes = k.arm::<Ptrs>()
+        let buf_bytes = BkeySC::from(self.index.k.as_ref()).arm::<Ptrs>()
             .and_then(|kp| kp.ptrs_decoded(fs).map(|d| d.p.crc.uncompressed_size << 9).max())
             .unwrap_or(0)
             .next_multiple_of(block_size);
-        *buf = pages::alloc(block_size, buf_bytes as usize, Flags::empty())?;
+        self.buf = pages::alloc(block_size, buf_bytes as usize, Flags::empty())?;
         Ok(())
     }
 
