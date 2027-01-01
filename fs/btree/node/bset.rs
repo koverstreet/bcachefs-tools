@@ -538,7 +538,7 @@ impl NodeContents {
         let len = buf.len();
         let i: &mut Head<Bset> = cast_plain_mut(plain_bytes_mut(&mut buf[offset as usize..]))
             .unwrap_or_else(|| panic!("no room for a bset at offset {offset} of a {len} u64 node"));
-        plain_bytes_mut(i).fill(0);
+        *i = Default::default();
         i.seq = seq;
         i.set_big_endian(cfg!(target_endian = "big") as _);
 

@@ -653,7 +653,7 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
     }
 
     if let Some(bn) = n.node() {
-        let bn = node_header(bn.as_bytes());
+        let bn: &Head<BtreeNodeFirstEntry> = bn;
 
         match p.seq {
             Some(seq) => btree_err_on!(v, bn.keys.seq.get() != seq,
@@ -661,13 +661,13 @@ fn read_bset<H: BsetHolder + ?Sized>(v: &mut NodeValidate<'_>, contents: &mut No
                                        ErrAt::NODE,
                                        id::btree_node_bad_seq,
                                        "got wrong btree node: got\n{}",
-                                       Msg(|out: &mut Printbuf| node_header_to_text(&mut out.indent(2), &bn)))?,
+                                       Msg(|out: &mut Printbuf| node_header_to_text(&mut out.indent(2), bn)))?,
             None      => btree_err_on!(v, bn.keys.seq.get() == 0,
                                        FsckFlags::empty(),
                                        ErrAt::NODE,
                                        id::btree_node_bad_seq,
                                        "bad btree header: seq 0\n{}",
-                                       Msg(|out: &mut Printbuf| node_header_to_text(out, &bn)))?,
+                                       Msg(|out: &mut Printbuf| node_header_to_text(out, bn)))?,
         };
 
         btree_err_on!(v, b.c.level.get() == 0 &&
