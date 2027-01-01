@@ -86,7 +86,7 @@ use crate::data::{compress::{bio_uncompress, decompress_err}, ec,
                   inline_data::{self, CsumMismatch, Inline, InlineDataRef},
                   promote::{promote_alloc, Promoted, PromoteTask}, update::read_err_benign};
 use crate::data::ptrs::{brand, extent_nonce, BkeyVPtrs, BkeyVRead, PtrBits, Ptrs, PtrsMut};
-use crate::data::reflink::{lookup_indirect_extent, Indirect};
+use crate::data::reflink::{lookup_indirect_extent, Indirect, RepairFrom};
 use crate::errcode::{Errcode as err, AtomicError, BchError};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::{damage, error::{inum_offset_err_msg_trans, inum_offset_err_msg, id}};
@@ -811,7 +811,7 @@ pub(crate) fn extent_of<'a>(t: &'a TransAttempt<'_>, read_pos: Bpos, k: BkeySC<'
     let (k, btree) = match k.arm::<ReflinkP>() {
         Some(p) => {
             let mut it2 = BtreeIter::uninit(t.trans());
-            let ik = lookup_indirect_extent(t, &mut it2, &mut offset, p, true, BtreeIterFlags::empty())?;
+            let ik = lookup_indirect_extent(t, &mut it2, &mut offset, p, Some(RepairFrom::Read), BtreeIterFlags::empty())?;
             if ik.k.key_type().is_deleted() {
                 return Err(t.fs().err(err::missing_indirect_extent));
             }

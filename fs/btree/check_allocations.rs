@@ -205,6 +205,11 @@ fn gc_mark_key(t: &TransAttempt<'_>, btree: Btree, level: u32, iter: &BtreeIter<
         fs.log().err_fn(gc_reflink_add(fs, k))?;
     }
 
+    gc_mark(t, btree, level, k)
+}
+
+/// @k counted into gc's copies, as the walk counts each key it passes.
+pub(crate) fn gc_mark(t: &TransAttempt<'_>, btree: Btree, level: u32, k: BkeySC<'_>) -> Result<(), BchError> {
     let deleted = BkeyI::<Deleted>::at(k.k.p.into());
     let old = BkeySC::from(deleted.as_ref());
     let mut new = t.bkey_reassemble(k)?.leak();

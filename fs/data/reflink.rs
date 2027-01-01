@@ -22,6 +22,17 @@
 //! over the missing part of its live range - which stops the error from
 //! being reported again, and is cleared if the indirect extent is found.
 //!
+//! Flagging cuts the pointer. The cut changes nothing it references - each
+//! present range still is, once - so the repair inserts raw, and accounts
+//! what did change itself: the snapshot's count of keys. Where it runs
+//! (RepairFrom) says what else it owes. From the read path it commits. Under
+//! gc it commits, and counts into gc's copies the pieces its walk has passed
+//! - the walk counts the one ending where the pointer did when it retries.
+//! From the reflink_p's own trigger, the pointer is the update being
+//! triggered, which the repair's insert takes over. The trigger repairs only
+//! what's being inserted - a pointer being overwritten is going, and a
+//! repaired copy of it would take over its update.
+//!
 //! An indirect extent is a key of the Indirect family, its value an IndirectVal: a
 //! key narrows to one with arm::<Indirect>() - bkey_is_indirect() - and its
 //! refcount is read and edited through it (IndirectVal, IndirectValMut), in
@@ -30,8 +41,10 @@
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_eq, bkey_ge, bkey_gt, bkey_lt, pos, AnyVal, BkeyI, BkeyS,
     BkeySC, BkeyV, BkeyVMut, POS_MAX, POS_MIN, BkeyOps};
+use crate::btree::bkey_buf::BkeyBuf;
+use crate::btree::check_allocations::gc_mark;
 use sum_refinements::sum_refinement;
-use crate::alloc::capacity::DiskReservation;
+use crate::alloc::{accounting, capacity::DiskReservation};
 use crate::btree::trigger::TriggerOp;
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, CommitFlags,
                          TransAttempt, TransBkey, UpdateTriggerFlags};
@@ -204,7 +217,7 @@ fn gc_idx(
                 assert!(r.refcount.fetch_add(add, Relaxed) + add >= 0,
                         "reflink gc refcount underflow at {}", r.offset.load(Relaxed)),
             Segment::Gap(missing) if check_repair =>
-                indirect_extent_missing_error(t, p, missing, false)?,
+                indirect_extent_missing_error(t, p, missing, RepairFrom::Gc)?,
             _ => {}
         }
     }
@@ -470,18 +483,34 @@ impl BkeyOps for IndirectInlineDataV2 {
 
 // ── lookup ───────────────────────────────────────────────────────────────
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RepairFrom {
+    Read,
+    Gc,
+    Trigger,
+}
+
+impl RepairFrom {
+    fn insert_flags(self) -> UpdateTriggerFlags {
+        match self {
+            RepairFrom::Trigger => UpdateTriggerFlags::NORUN | UpdateTriggerFlags::OVERWRITE_TRIGGERED,
+            _                   => UpdateTriggerFlags::NORUN,
+        }
+    }
+}
+
 /// A reflink_p to an indirect extent that's there after all: its error flag
 /// cleared.
 #[cold]
-fn indirect_extent_not_missing(t: &TransAttempt<'_>, p: BkeySC<'_, ReflinkP>, should_commit: bool)
+fn indirect_extent_not_missing(t: &TransAttempt<'_>, p: BkeySC<'_, ReflinkP>, from: RepairFrom)
     -> Result<(), BchError>
 {
     let mut new = t.bkey_make_mut_noupdate(p)?;
 
     new.v_mut().set_error(false);
-    t.insert(Btree::extents, new, UpdateTriggerFlags::NORUN)?;
+    t.insert(Btree::extents, new, from.insert_flags())?;
 
-    if !should_commit {
+    if from != RepairFrom::Read {
         return Ok(());
     }
 
@@ -494,10 +523,10 @@ fn indirect_extent_not_missing(t: &TransAttempt<'_>, p: BkeySC<'_, ReflinkP>, sh
 /// or else by flagging @p's missing part REFLINK_P_ERROR.
 #[cold]
 fn indirect_extent_missing_error(
-    t:             &TransAttempt<'_>,
-    p:             BkeySC<'_, ReflinkP>,
-    missing:       Range<u64>,
-    should_commit: bool,
+    t:       &TransAttempt<'_>,
+    p:       BkeySC<'_, ReflinkP>,
+    missing: Range<u64>,
+    from:    RepairFrom,
 ) -> Result<(), BchError> {
     let fs = t.fs();
 
@@ -533,6 +562,8 @@ fn indirect_extent_missing_error(
          * indicate the range we took a reference on.
          */
 
+        let (mut front, mut cut) = (None, None);
+
         if missing.end <= live.start {
             new.v_mut().front_pad = ((live.start - missing.end) as u32).into();
         } else if missing.start >= live.end {
@@ -545,18 +576,48 @@ fn indirect_extent_missing_error(
             new_end.offset   -= live.end.saturating_sub(missing.end);
 
             let overlap = "the missing range overlaps the live range";
+
+            if missing.start > live.start {
+                let mut f = t.bkey_make_mut_noupdate(p)?;
+                f.reborrow().arm::<Extents>().expect("a reflink_p is an extent")
+                    .cut_back(new_start).expect(overlap);
+                front = Some(BkeyBuf::from_key(f.as_sc()));
+            }
+
             new.reborrow().arm::<Extents>().expect("a reflink_p is an extent")
                 .cut_front(fs, new_start).expect(overlap)
                 .cut_back(new_end).expect(overlap);
 
             new.v_mut().set_error(true);
+
+            if missing.end < live.end {
+                cut = Some(BkeyBuf::from_key(new.as_sc()));
+            }
         }
 
-        t.insert_snapshot_whiteouts(Btree::extents, p.k.p.into(), new.k().p.into())?;
-        t.insert(Btree::extents, new, UpdateTriggerFlags::NORUN)?;
+        let fragments = i64::from(front.is_some()) + i64::from(cut.is_some());
 
-        if should_commit {
-            t.commit_lazy(None, CommitFlags::NO_ENOSPC)?;
+        t.insert_snapshot_whiteouts(Btree::extents, p.k.p.into(), new.k().p.into())?;
+        t.insert(Btree::extents, new, from.insert_flags())?;
+
+        if fragments != 0 {
+            accounting::add(t, accounting::Snapshot { id: p.k.p.snapshot, btree: Btree::extents },
+                            accounting::SnapshotCounters {
+                                keys: fragments, key_bytes: fragments * p.k.bytes() as i64, sectors: 0,
+                            }, false)?;
+        }
+
+        match from {
+            RepairFrom::Read => t.commit_lazy(Some(&DiskReservation::new(fs)), CommitFlags::NO_ENOSPC)?,
+            RepairFrom::Gc => {
+                t.commit(Some(&DiskReservation::new(fs)), CommitFlags::NO_ENOSPC)?;
+
+                for k in front.iter().chain(&cut) {
+                    gc_mark(t, Btree::extents, 0, BkeySC::from(k))?;
+                }
+                return Err(t.restart(Errcode::transaction_restart_commit));
+            }
+            RepairFrom::Trigger => {}
         }
     }
 
@@ -564,15 +625,13 @@ fn indirect_extent_missing_error(
 }
 
 /// The indirect extent @p points to, at @offset_into_extent into @p - which
-/// becomes the offset into what's found. For the read path, which doesn't
-/// expect to have to do a transaction commit, and for triggers, which should
-/// not be doing one: only a repair, with @should_commit, commits.
+/// becomes the offset into what's found - @p repaired as @repair allows.
 pub fn lookup_indirect_extent<'a, 'k>(
     t:                  &'a TransAttempt<'_>,
     iter:               &'k mut BtreeIter<'a>,
     offset_into_extent: &mut i64,
     p:                  BkeySC<'_, ReflinkP>,
-    should_commit:      bool,
+    repair:             Option<RepairFrom>,
     iter_flags:         BtreeIterFlags,
 ) -> Result<BkeySC<'k>, BchError> {
     let refd = p.refd();
@@ -584,13 +643,15 @@ pub fn lookup_indirect_extent<'a, 'k>(
     *iter = BtreeIter::new(t, Btree::reflink, pos(0, reflink_offset), iter_flags);
     let k = iter.peek_slot(t)?.expect("peek_slot() returns a key");
 
-    if unlikely(!k.is::<Indirect>()) {
-        let missing_end = k.k.p.offset.min(refd.end);
-        assert!(reflink_offset != missing_end);
+    if let Some(from) = repair {
+        if unlikely(!k.is::<Indirect>()) {
+            let missing_end = k.k.p.offset.min(refd.end);
+            assert!(reflink_offset != missing_end);
 
-        indirect_extent_missing_error(t, p, reflink_offset..missing_end, should_commit)?;
-    } else if unlikely(p.v().error()) {
-        indirect_extent_not_missing(t, p, should_commit)?;
+            indirect_extent_missing_error(t, p, reflink_offset..missing_end, from)?;
+        } else if unlikely(p.v().error()) {
+            indirect_extent_not_missing(t, p, from)?;
+        }
     }
 
     *offset_into_extent = reflink_offset.wrapping_sub(k.k.start_offset()) as i64;
@@ -611,8 +672,8 @@ fn trans_trigger_reflink_p_segment(
     let overwrite = flags.contains(UpdateTriggerFlags::OVERWRITE);
     let mut offset_into_extent = idx.wrapping_sub(p.v.idx()) as i64;
     let mut iter = BtreeIter::uninit(t.trans());
-    let k = lookup_indirect_extent(t, &mut iter, &mut offset_into_extent, BkeySC::from(&*p), false,
-                                   BtreeIterFlags::INTENT)?;
+    let k = lookup_indirect_extent(t, &mut iter, &mut offset_into_extent, BkeySC::from(&*p),
+                                   (!overwrite).then_some(RepairFrom::Trigger), BtreeIterFlags::INTENT)?;
     *idx = k.k.p.offset;
 
     let Some(k) = k.arm::<Indirect>() else {
