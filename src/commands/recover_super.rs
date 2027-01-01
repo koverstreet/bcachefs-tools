@@ -14,6 +14,7 @@ use crate::commands::opts::preset;
 use crate::util::parse_human_size;
 use bcachefs_kernel::sb::io::{read_super, SbBuf, BCACHE_MAGIC, BCHFS_MAGIC, SbResize};
 use bcachefs_kernel::util::{vstructs::Unvalidated, HumanReadable, Printbuf};
+use bcachefs_kernel::util::alloc::{Box, Flags, IoAligned, KVmalloc};
 use bcachefs_kernel::sb::members::sb_member;
 use crate::commands::format_util::{self, SUPERBLOCK_SIZE_DEFAULT};
 
@@ -70,14 +71,20 @@ fn validate_sb(sb: SbBuf<Unvalidated>, offset_sectors: u64) -> Result<SbBuf, Pri
         .map_err(|_| err)
 }
 
+/// A buffer to read @len bytes of a device into: aligned, so a superblock
+/// read into it is one, at any sector's offset.
+fn read_buf(len: usize) -> Option<Box<IoAligned<[u8]>, KVmalloc>> {
+    Box::try_zeroed_io_slice_in(len, KVmalloc, Flags::empty()).ok()
+}
+
 fn probe_one_super(dev: &File, sb_size: usize, offset: u64, verbose: bool) -> Option<SbBuf> {
-    let mut buf = vec![0u8; sb_size];
-    let r = dev.read_at(&mut buf, offset).ok()?;
+    let mut buf = read_buf(sb_size)?;
+    let r = dev.read_at(&mut buf.0, offset).ok()?;
     if r < sb_size {
         return None;
     }
 
-    let sb = validate_sb(SbBuf::from_bytes(&buf).ok()?, offset >> 9).ok()?;
+    let sb = validate_sb(SbBuf::from_bytes(&buf.0).ok()?, offset >> 9).ok()?;
 
     if verbose {
         println!("found superblock at {}", HumanReadable(offset));
@@ -90,9 +97,9 @@ fn probe_sb_range(dev: &File, start: u64, end: u64, verbose: bool) -> Vec<SbBuf>
     let start = start & !511u64;
     let end = end & !511u64;
     let buflen = (end - start) as usize;
-    let mut buf = vec![0u8; buflen];
+    let Some(mut buf) = read_buf(buflen) else { return Vec::new() };
 
-    let Ok(r) = dev.read_at(&mut buf, start) else { return Vec::new() };
+    let Ok(r) = dev.read_at(&mut buf.0, start) else { return Vec::new() };
     if r < buflen {
         return Vec::new();
     }
@@ -103,13 +110,13 @@ fn probe_sb_range(dev: &File, start: u64, end: u64, verbose: bool) -> Vec<SbBuf>
 
     while offset < buflen {
         /* cheap candidate filter before copying out a full superblock: */
-        let magic = buf.get(offset + magic_off..offset + magic_off + 16);
+        let magic = buf.0.get(offset + magic_off..offset + magic_off + 16);
         if magic != Some(&BCACHE_MAGIC) && magic != Some(&BCHFS_MAGIC) {
             offset += 512;
             continue;
         }
 
-        let sb = match SbBuf::from_bytes(&buf[offset..]) {
+        let sb = match SbBuf::from_bytes(&buf.0[offset..]) {
             Ok(sb) => sb,
             Err(e) => {
                 eprintln!("found sb {} {}", start + offset as u64, e);

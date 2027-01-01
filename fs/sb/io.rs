@@ -200,6 +200,8 @@ use crate::c;
 use crate::data::checksum::{csum_err_msg, csum_vstruct};
 use crate::data::extents_sb_format::SbFieldExtentTypeU64s;
 use crate::data_structures::{array_vec::ArrayVec, dst_room::{collect, CopyBulk, CopyOf, Cursor, DstRoomIn}};
+#[cfg(feature = "std")]
+use crate::{data_structures::dst_room::DstRoom, util::alloc::Box};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
 use crate::format::{__uuid_t, AnySbField, AnySbField_by_tag, AnySbField_match, BCH_VERSION,
@@ -236,7 +238,7 @@ use crate::util::sleep::Sleep;
 use crate::util::task::{waiter, WaitSync};
 use crate::util::time_stats::TimeStat;
 use crate::util::vstructs::{EntryWalk, UnvalidatedWalk, WalkState, cast_plain, cast_plain_mut, plain_bytes,
-    plain_bytes_mut, read_past, Align8, ArmOf, ArmRef, Head, InPlace, InState, SelfLen, State, Unsized, Unvalidated,
+    plain_bytes_mut, read_past, ArmOf, ArmRef, Head, InPlace, InState, SelfLen, State, Unsized, Unvalidated,
     VStructError, Validated};
 use crate::util::{Bytes, DateTime, Join, Printbuf, ToText};
 use crate::{at, display_via_to_text, field, fs_fatal_error, fs_inconsistent, message, percpu_field, prt};
@@ -2486,7 +2488,7 @@ pub const BCHFS_MAGIC: [u8; 16] = [
 ];
 
 #[cfg(feature = "std")]
-pub struct SbBuf<S: State = Validated>(DstRoomIn<Sb<S>, Vec<Align8>>);
+pub struct SbBuf<S: State = Validated>(Box<DstRoom<Sb<S>>>);
 
 #[cfg(feature = "std")]
 impl<S: State> SbBuf<S> {
@@ -2501,37 +2503,33 @@ impl<S: State> SbBuf<S> {
 
 #[cfg(feature = "std")]
 impl SbBuf<Unvalidated> {
+    /// A copy of the superblock @src starts with: @src aligned as one - an
+    /// IoAligned read.
     pub fn from_bytes(src: &[u8]) -> Result<Self, VStructError> {
-        let n = src.len().div_ceil(size_of::<Align8>());
-        let mut units = Vec::<Align8>::with_capacity(n).expect("a superblock's copy");
-        plain_bytes_mut(units.extend_zeroed_within_capacity(n).expect("as allocated"))[..src.len()]
-            .copy_from_slice(src);
-        let len = Sb::<Unvalidated>::from_bytes(plain_bytes(&units[..]))?.as_bytes().len();
-        units.truncate(len.div_ceil(size_of::<Align8>()));
-        Ok(SbBuf(DstRoomIn::from_storage(units)))
+        Ok(SbBuf(Box::new_in(CopyBulk(Sb::<Unvalidated>::from_bytes(src)?), Global).expect("a superblock's copy")))
     }
 
-    pub fn validate(self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
+    /// Validated where it is, then copied out as a Validated superblock.
+    pub fn validate(mut self, opts: &OptsGiven, read_offset: u64, flags: ValidateFlags,
                     out: &mut Printbuf) -> Result<SbBuf<Validated>, BchError> {
-        Ok(SbBuf(self.0.validate(|b| validate_bytes(plain_bytes_mut(b), opts, read_offset, flags, out))?))
+        let sb = validate_bytes(plain_bytes_mut(self.sb_mut()), opts, read_offset, flags, out)?;
+        Ok(SbBuf::from_sb(sb))
     }
 }
 
 #[cfg(feature = "std")]
 impl SbBuf<Validated> {
     pub fn from_sb(sb: &Sb) -> Self {
-        SbBuf(DstRoomIn::new_with(Vec::new(), CopyBulk(sb)).expect("a superblock's copy"))
+        SbBuf(Box::new_in(CopyBulk(sb), Global).expect("a superblock's copy"))
     }
 }
 
 /// A copy of @sb's superblock, Unvalidated - as a read of it gives it: for
 /// tests, to make one invalid and validate it.
 #[cfg(test)]
-pub(crate) fn sb_copy(sb: &DiskSb) -> DstRoomIn<Sb<Unvalidated>, Vec<u64>> {
-    let bytes = sb.sb_bytes();
-    let mut words = Vec::from_elem(0u64, bytes.len() / size_of::<u64>()).expect("a superblock's copy");
-    plain_bytes_mut(&mut words[..]).copy_from_slice(bytes);
-    DstRoomIn::from_storage(words)
+pub(crate) fn sb_copy(sb: &DiskSb) -> Box<DstRoom<Sb<Unvalidated>>> {
+    let sb = Sb::<Unvalidated>::from_bytes(sb.sb_bytes()).expect("a superblock's bytes");
+    Box::new_in(CopyBulk(sb), Global).expect("a superblock's copy")
 }
 
 /// validate_at(), of @sb's section of type F, as a read or a write of it
@@ -2553,7 +2551,8 @@ pub(crate) fn validate_section<F: SbSection + ?Sized>(sb: &mut Sb<Unvalidated>, 
 mod tests {
     use super::{repair, sb_copy, sb_field_u64s, sb_in, validate_at, SbResize, SbState};
     use crate::btree::bkey::ValidateFlags;
-    use crate::data_structures::dst_room::DstRoomIn;
+    use crate::data_structures::dst_room::DstRoom;
+    use crate::util::alloc::Box;
     use crate::format::{Sb, SbFieldType};
     use crate::init::dev::SbHandle;
     use crate::sb::counters_format::SbFieldCounters;
@@ -2563,7 +2562,7 @@ mod tests {
 
     /// A superblock with an errors_v2 section of two entries and 8 bytes of a
     /// third, then a counters section.
-    fn sb_partial() -> DstRoomIn<Sb<Unvalidated>, crate::util::alloc::Vec<u64>> {
+    fn sb_partial() -> Box<DstRoom<Sb<Unvalidated>>> {
         type E = SbFieldErrorsV2;
         type Ctrs = SbFieldCounters;
 
@@ -2584,7 +2583,8 @@ mod tests {
     /// read, the sections after it intact.
     #[test]
     fn partial_entry() {
-        let mut s = sb_partial();
+        let mut room = sb_partial();
+        let s: &mut Sb<Unvalidated> = &mut room;
         let mut err = Printbuf::new();
         let f = Unvalidated::field_by_type(&*s, SbFieldType::errors_v2).unwrap();
         assert!(validate_at(&s, f, ValidateFlags::write, &mut err).is_err());
