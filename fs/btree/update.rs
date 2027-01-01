@@ -707,7 +707,7 @@ impl<'a, 't> TransAttempt<'t> {
                         update.k_mut().p.snapshot = it.snapshot();
                         update.k_mut().set_key_type(whiteout_type);
 
-                        self.update(it, update, UpdateTriggerFlags::empty())?;
+                        self.update(it, update, flags)?;
                     }
                 } else {
                     self.update_extent_overwrite(it, flags, k, insert.as_sc())?;

@@ -142,11 +142,11 @@ pub fn extent_fallocate<'t>(t: &TransAttempt<'t>, inum: SubvolInum, iter: &mut B
 
 // ── fpunch ───────────────────────────────────────────────────────────────
 
-/// For fsck: delete the extents from @start to @end in @start's snapshot, in a
-/// commit loop of its own. Called through TransAttempt::close(), which does
-/// the bookends: commits what the caller queued first
-/// - an fsck_err()'s log of the repair, which the repair won't re-trigger to
-/// queue again once the extents are gone - and returns
+/// For fsck: delete the extents from @start to @end in @start's snapshot - an
+/// interior one, as often as not - in a commit loop of its own. Called through
+/// TransAttempt::close(), which does the bookends: commits what the caller
+/// queued first - an fsck_err()'s log of the repair, which the repair won't
+/// re-trigger to queue again once the extents are gone - and returns
 /// transaction_restart_nested after.
 pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result<(), BchError> {
     let fs = trans.fs();
@@ -164,7 +164,7 @@ pub fn fpunch_snapshot(trans: &BtreeTrans<'_>, start: Bpos, end: Bpos) -> Result
             .cut_back(end).expect("peek_max() of an extents btree stops at end: iter.pos() < end");
 
         t.extent_trim_atomic(iter, &mut delete.reborrow())?;
-        t.update(iter, delete, UpdateTriggerFlags::empty())
+        t.update(iter, delete, UpdateTriggerFlags::INTERNAL_SNAPSHOT_NODE)
     })
 }
 
