@@ -271,7 +271,7 @@ Data writes participate in the prefix property in normal (copy on write)
 operation: an extent is never journalled until the write of its data has
 completed, so if recovery shows an extent, the data it points to is intact.
 
-Exceptions, both opt-in:
+Exceptions, all opt-in:
 
 \begin{itemize}
 \item \texttt{lazytime}: timestamp-only updates are deliberately buffered in
@@ -280,6 +280,9 @@ fsync, inode eviction, periodic expiry).
 \item \texttt{nocow}: data is overwritten in place, so the data prefix
 property is weakened --- after a crash, a nocow extent may contain newer data
 than moment $T$, and without checksums this cannot be detected.
+\item \texttt{tmpdir}: files inside a tmpdir are not made durable, and a
+tmpdir's contents are wiped on mount. \texttt{fsync()} on files in a tmpdir
+is a no-op.
 \end{itemize}
 
 \bchdoc{replace-in-place}
@@ -1680,9 +1683,11 @@ overriding the filesystem-wide defaults. The per-inode options are:
 \texttt{data\_checksum}, \texttt{compression}, \texttt{background\_compression},
 \texttt{data\_replicas}, \texttt{foreground\_target},
 \texttt{background\_target}, \texttt{promote\_target},
-\texttt{erasure\_code}, \texttt{nocow}, \texttt{casefold}, and
-\texttt{inodes\_32bit}. Note that \texttt{casefold} and \texttt{inodes\_32bit}
-can only be toggled on empty directories.
+\texttt{erasure\_code}, \texttt{nocow}, \texttt{casefold},
+\texttt{inodes\_32bit}, and \texttt{tmpdir}. Note that \texttt{casefold} and
+\texttt{inodes\_32bit} can only be toggled on empty directories, while
+\texttt{tmpdir} is directory-only and cannot be cleared on non-empty
+directories.
 
 Each inode stores its own copy of these options so that reads never need to
 walk parent directories. Each option has a separate ``defined'' flag that
@@ -1706,6 +1711,24 @@ $ getfattr -d -m '^bcachefs_effective\.' filename
 Options may be set via the extended attribute interface, but it is preferable to
 use the \texttt{bcachefs set-file-option} command as it will correctly
 propagate options recursively.
+
+\subsubsection{Tmpdirs}
+
+Setting \texttt{tmpdir} on a directory marks the contents of that directory as
+scratch. It effectively functions as a \texttt{tmpfs} within bcachefs.
+\texttt{fsync()} in a tmpdir is a no-op; files inside a tmpdir are not made
+durable. Because of this, there are some restrictions: renaming an inode out of
+a tmpdir, or exchanging it with a non-tmpdir, fails with -EXDEV. Non-tmpdirs
+require their contents to be durable, but the point of a tmpdir is to make no
+such guarantees so those operations are forbidden.
+
+The contents of a tmpdir are unlinked by the \texttt{unlink\_tmpdirs} recovery
+pass on a writable mount. On a read-only mount, \texttt{unlink\_tmpdirs} doesn't
+run. Later, the \texttt{delete\_dead\_inodes} recovery pass removes the unlinked
+inodes. The tmpdir itself remains, but everything inside of it is wiped,
+including subvolumes. Writable snapshots inherit the tmpdir option so the
+tmpdir's contents inside the snapshot are wiped as well. Tmpdirs inside
+read-only snapshots are left alone.
 
 \subsubsection{Options and snapshots}
 \label{sec:file-options-snapshots}

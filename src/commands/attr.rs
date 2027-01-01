@@ -84,12 +84,14 @@ fn do_setattr(path: &Path, opts: &[(&dyn Opt, String)], remove_all: bool) -> Res
                 .next().is_some();
 
         for opt in opts::opts_with(OptFlags::inode) {
-            // These change how a directory's names hash: the kernel refuses
-            // to change them on a nonempty directory, and casefold is
-            // directory-only
+            // casefold and inodes_32bit change how a directory's names
+            // hash: the kernel refuses to change them on a nonempty
+            // directory. casefold and tmpdir are directory-only.
             let i = opt.index();
-            if nonempty_dir && (i == opt::casefold::INDEX || i == opt::inodes_32bit::INDEX) { continue }
-            if !is_dir && i == opt::casefold::INDEX { continue }
+            if nonempty_dir &&
+               (i == opt::casefold::INDEX || i == opt::inodes_32bit::INDEX ||
+                i == opt::tmpdir::INDEX) { continue }
+            if !is_dir && (i == opt::casefold::INDEX || i == opt::tmpdir::INDEX) { continue }
             remove_bcachefs_attr(path, &format!("bcachefs.{}", opt.name()));
         }
     }
