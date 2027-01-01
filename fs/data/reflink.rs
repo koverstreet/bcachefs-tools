@@ -48,7 +48,8 @@ use crate::data::ptrs::{HasPtrsMut, PtrsMut};
 use crate::fs::Fs;
 use crate::init::error::BkeyValidate;
 use crate::sb::errors::FsckFlags;
-use crate::data_structures::{dst_room::CopyOf, genradix::SharedGenRadix, indexed::Indexed};
+use crate::data_structures::{dst_room::CopyOf, gaps::{RangeShaped, Segment, WithGapsExt},
+    genradix::SharedGenRadix, indexed::Indexed};
 use crate::types::{Le32, Le64};
 use crate::os::kernel::{fatal_signal_pending, unlikely};
 use crate::util::refcount::TryRefcount;
@@ -175,41 +176,13 @@ impl Indexed for ReflinkGc {
     }
 }
 
-/// The first entry from @r_idx that may cover @idx - or @p's range up to the
-/// next one, missing, if none does: counted, for gc, and its end the next
-/// @idx. As gc_trigger_reflink_p_segment().
-fn gc_segment(
-    t:            &TransAttempt<'_>,
-    p:            BkeySC<'_, ReflinkP>,
-    idx:          &mut u64,
-    flags:        UpdateTriggerFlags,
-    r_idx:        usize,
-    check_repair: bool,
-) -> Result<(), BchError> {
-    let gc = &t.fs().reflink_gc;
-    let add = if flags.contains(UpdateTriggerFlags::OVERWRITE) { -1 } else { 1 };
-    let mut next_idx = p.refd().end;
+impl RangeShaped for &GcEntry {
+    type Idx = u64;
 
-    if let Some(r) = gc.get(r_idx) {
-        let offset = r.offset.load(Relaxed);
-        next_idx = next_idx.min(offset - r.size.load(Relaxed) as u64);
-
-        if *idx >= next_idx {
-            if flags.contains(UpdateTriggerFlags::GC) {
-                assert!(r.refcount.fetch_add(add, Relaxed) + add >= 0,
-                        "reflink gc refcount underflow at {offset}");
-            }
-            *idx = offset;
-            return Ok(());
-        }
+    fn range(&self) -> Range<u64> {
+        let end = self.offset.load(Relaxed);
+        end - u64::from(self.size.load(Relaxed))..end
     }
-
-    if check_repair {
-        indirect_extent_missing_error(t, p, *idx..next_idx, false)?;
-    }
-
-    *idx = next_idx;
-    Ok(())
 }
 
 /// Count @p's references over @refs into gc's table: as reflink_p_gc_idx().
@@ -222,14 +195,18 @@ fn gc_idx(
     check_repair: bool,
 ) -> Result<(), BchError> {
     let gc = &t.fs().reflink_gc;
-    let mut idx = refs.start;
+    let add = if flags.contains(UpdateTriggerFlags::OVERWRITE) { -1 } else { 1 };
+    let first = gc.partition_point(|r| r.offset.load(Relaxed) <= refs.start);
 
-    /* the first entry ending past @idx */
-    let mut l = gc.partition_point(|r| r.offset.load(Relaxed) <= idx);
-
-    while idx < refs.end {
-        gc_segment(t, p, &mut idx, flags, l, check_repair)?;
-        l += 1;
+    for s in (first..gc.len()).map(|i| &gc[i]).with_gaps(refs) {
+        match s {
+            Segment::Item(r) if flags.contains(UpdateTriggerFlags::GC) =>
+                assert!(r.refcount.fetch_add(add, Relaxed) + add >= 0,
+                        "reflink gc refcount underflow at {}", r.offset.load(Relaxed)),
+            Segment::Gap(missing) if check_repair =>
+                indirect_extent_missing_error(t, p, missing, false)?,
+            _ => {}
+        }
     }
     Ok(())
 }
