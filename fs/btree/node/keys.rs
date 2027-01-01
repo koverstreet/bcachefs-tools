@@ -159,7 +159,8 @@ impl<'a> NodeContentsView<'a> {
 
     /// The key at @k unpacked into @u, the value where it is.
     pub fn disassemble<'u>(&self, k: u16, u: &'u mut Bkey) -> BkeySC<'u> where 'a: 'u {
-        self.key_at(k).get().disassembled(&self.contents().format, self.unpack(k), u)
+        let p = self.key_at(k).get();
+        p.split(p.val(&self.contents().format), self.unpack(k), u)
     }
 
     pub fn key_offset(&self, k: ThinRef<'_, BkeyP>) -> u16 {

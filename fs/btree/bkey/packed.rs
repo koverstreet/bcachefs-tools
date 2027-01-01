@@ -149,7 +149,7 @@ impl<S: KeyState> BkeyP<S> {
     }
 
     /// The key, unpacked as @k, into @u, and its value, @val, where it is.
-    fn split<'a>(&'a self, val: &'a [u64], k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
+    pub(crate) fn split<'a>(&'a self, val: &'a [u64], k: Bkey, u: &'a mut Bkey) -> AnyKeySC<'a, S> {
         *u = k;
         unsafe { BkeySC::from_parts(u, NonNull::from(val).cast()) }
     }
@@ -210,12 +210,6 @@ impl BkeyP {
             let Ok(k) = self.try_unpacked_header();
             k.p.into()
         }
-    }
-
-    /// disassemble(), of the key unpacked already: @k.
-    pub(crate) fn disassembled<'a>(&'a self, f: &BkeyFormat, k: Bkey,
-                                   u: &'a mut Bkey) -> BkeySC<'a> {
-        self.split(self.val(f), k, u)
     }
 }
 
