@@ -100,18 +100,19 @@ impl CloneSet {
     }
 }
 
-/// An io ref for each of a key's pointers, in order.
-pub(crate) type IoRefs<R> = ArrayVec<DevIoRef<R>, PTRS>;
+/// An io ref for each of a key's pointers, in order - room for @N, as many
+/// as the key can have.
+pub(crate) type IoRefs<R, const N: usize = PTRS> = ArrayVec<DevIoRef<R>, N>;
 
 /// The io refs a write's replicas are submitted with, each of R's: a btree
 /// node write's a read ref, a data write's or the journal's a write ref.
-pub(crate) enum Refs<R: IoRefIdx> {
+pub(crate) enum Refs<R: IoRefIdx, const N: usize = PTRS> {
     /// Each device's, got for the write
     Get,
     /// The caller's
-    Given(IoRefs<R>),
+    Given(IoRefs<R, N>),
     /// A nocow write's: its buckets, locked, unlocked as each replica's done
-    Nocow(IoRefs<R>),
+    Nocow(IoRefs<R, N>),
 }
 
 impl<'s> InFlight<'s> {
@@ -148,7 +149,7 @@ where
     /// an invalid device aside, with @refs. For nocow, bkey_get_dev_iorefs
     /// would have bailed if it hit an invalid ptr, so its refs line up with
     /// these.
-    pub(crate) fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
+    pub(crate) fn submit<R: IoRefIdx, const N: usize>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R, N>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -158,8 +159,9 @@ where
         self.submit_replicas(range, replicas, refs)
     }
 
-    pub(crate) fn submit_replicas<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: impl IntoIterator<Item = Replica>,
-                                               refs: Refs<R>)
+    pub(crate) fn submit_replicas<R: IoRefIdx, const N: usize>(&self, range: BioRange<'s>,
+                                                               replicas: impl IntoIterator<Item = Replica>,
+                                                               refs: Refs<R, N>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
@@ -235,6 +237,6 @@ pub async fn write_replicas<O: BioOwner<Owns = Data>>(fs: &Fs, bio: Remapped<'_,
      * XXX: btree writes should be using io_ref[WRITE], but we aren't retrying
      * failed btree writes yet (due to device removal/ro):
      */
-    io.submit::<DevReadRefKind>(range, k, Refs::Get);
+    io.submit(range, k, Refs::<DevReadRefKind>::Get);
     io.wait(at).await
 }

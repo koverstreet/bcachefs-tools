@@ -238,7 +238,7 @@ const IOPRIO_RT: u16 = 1 << 13;
  * re-derive ca via c->devs[idx], which dev_remove may have cleared while our
  * io_ref still pins the dev object.
  */
-type Cas = IoRefs<DevWriteRefKind>;
+type Cas = IoRefs<DevWriteRefKind, { REPLICAS_MAX as usize }>;
 
 /// What close settled of an entry, read once as its write starts.
 struct Closed {
@@ -1373,7 +1373,7 @@ async fn write_task(w: &'static JournalBuf, seq: u64) -> Written {
             stack_pin_init!(let done = Gather::new());
             let io = InFlight::with(fs, &done, CloneSet::Journal, DataType::journal, opf, IOPRIO_RT);
             let (_, range) = written.data.split();
-            io.submit::<DevWriteRefKind>(range.take(bytes), &key, Refs::Given(cas));
+            io.submit::<DevWriteRefKind, _>(range.take(bytes), &key, Refs::Given(cas));
             io.wait(Resume::INLINE).await
         };
         written.note_failed(errs.failed(), false);

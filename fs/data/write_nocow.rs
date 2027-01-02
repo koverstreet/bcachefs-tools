@@ -269,7 +269,7 @@ fn nocow_write_submit<'s, 'a: 's>(t: &TransAttempt<'_>, st: &mut WriteState<'_>,
 
         st.pos.offset += u64::from(bytes >> 9);
 
-        io.submit::<DevWriteRefKind>(range, key, Refs::Nocow(refs));
+        io.submit::<DevWriteRefKind, _>(range, key, Refs::Nocow(refs));
         if !convert_unwritten {
             keys.pop_back();
         }
