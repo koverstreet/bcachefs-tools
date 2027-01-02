@@ -401,6 +401,13 @@ fn throttle_writes(fs: &Fs, sync: Option<&CallerQueue>) {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn no_sector_state(fs: &Fs, inum: u64, pos: u64) {
+    let mut msg = crate::ratelimit!(fs.log()).msg();
+    write!(msg, "inode {inum}: no memory for the sector state of dirty folio at {pos}, not written");
+}
+
 fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut SectorsCopy<'_>) {
     let mapping = folio.mapping().expect("a folio in writeback with no mapping");
     let inode = mapping.inode();
@@ -413,10 +420,7 @@ fn writepage(folio: FolioGuard<'_>, wbc: &Wbc, w: &mut WritepageState, tmp: &mut
     if folio.create_private(fs.block_bytes() as usize).is_none() {
         // nothing to redirty it with: it fails as a write would
         mapping.set_error(Errno::EIO.to_errno());
-        let mut msg = crate::ratelimit!(fs.log()).msg();
-        write!(msg, "inode {}: no memory for the sector state of dirty folio at {}, not written",
-               inode.inum().inum, folio.pos());
-        return;
+        return no_sector_state(fs, inode.inum().inum, folio.pos());
     }
     inode.dirty_stateless(&folio);
 
