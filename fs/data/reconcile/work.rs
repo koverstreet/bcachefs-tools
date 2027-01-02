@@ -90,7 +90,7 @@ use crate::data::reconcile::trigger::PerSnapshotIoOpts;
 use crate::posix::inode_opts::get_io_opts;
 use crate::debug::trace::events;
 use crate::{prt, message, ratelimit, warn_once, SPOS_MAX};
-use crate::util::alloc::Vec;
+use crate::util::alloc::{kbox_new, KBox, Vec};
 use crate::util::rcu::read_lock;
 use crate::util::backtrace::prt_thread_backtrace;
 use crate::data_structures::cuckoo::Cuckoo;
@@ -884,15 +884,22 @@ impl<'f> Reconciler<'f, '_> {
 
     /// One pass through the phases - started over if it's kicked meanwhile -
     /// then a wait, if it found nothing to do: do_reconcile().
-    fn pass(&self) -> Result<(), BchError> {
-        let fs = self.fs;
-        let mut p = Pass {
+    /// Out of line, and boxed: the walker's buffers are in no frame the
+    /// pass's moves run under.
+    #[inline(never)]
+    fn new_pass(&self) -> Result<KBox<Pass<'_, 'f>>, BchError> {
+        Ok(kbox_new(Pass {
             w:               Walker::new(&self.ctxt)?,
             kick:            self.me.kick_snapshot(),
             pending:         None,
             sectors_scanned: 0,
-            copygc_runs:     fs.copygc.run_count.get(),
-        };
+            copygc_runs:     self.fs.copygc.run_count.get(),
+        })?)
+    }
+
+    fn pass(&self) -> Result<(), BchError> {
+        let fs = self.fs;
+        let mut p = self.new_pass()?;
 
         let work_stats = &fs.reconcile.work_stats;
         work_stats.reset();
