@@ -735,7 +735,7 @@
 //! lock. The number is how many buckets the batch holds, the extent's own
 //! included: unique in the batch, and never 0.
 
-use crate::alloc::foreground::{AllocRequest, AllocWait, Blocked, OpenBuckets, Watermark};
+use crate::alloc::foreground::{AllocRequest, AllocWait, Blocked, OpenBuckets, Watermark, WRITE_PTRS_MAX};
 use crate::btree::bkey::prelude::*;
 use crate::btree::bkey::{bkey_ge, BkeyI, BkeySC};
 use crate::btree::iter::{BtreeIter, BtreeIterFlags, TransAttempt};
@@ -761,7 +761,7 @@ use crate::data::write_replicas::{Dest, InFlight, Landed, Refs, Replica, Replica
 use crate::data_structures::{array_vec::ArrayVec, dst_room::DstInit};
 use crate::errcode::{Errcode, BchError};
 use crate::format::{Bpos, Bversion, DataType, BkeyType, MetadataVersion, SbFeature,
-    BKEY_PTRS_MAX, BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
+    BKEY_U64s, REPLICAS_MAX, Bkey, CsumType};
 use crate::fs::{Fs, WriteRef};
 use crate::locking::{maybe_locked::Owner, MaybeLocked, MemallocFlags, SpinLockIrq};
 use crate::debug::trace::events;
@@ -893,7 +893,7 @@ crate::module_param! {
 
 #[allow(non_upper_case_globals)]
 pub(crate) const WRITE_EXTENT_U64s_MAX: usize =
-    BKEY_U64s + (size_of::<ExtentCrc128>() + BKEY_PTRS_MAX as usize * size_of::<ExtentPtr>()) / size_of::<u64>();
+    BKEY_U64s + (size_of::<ExtentCrc128>() + WRITE_PTRS_MAX * size_of::<ExtentPtr>()) / size_of::<u64>();
 
 pub(crate) type WriteKeys = Keylist<{ WRITE_EXTENT_U64s_MAX * 2 }>;
 
@@ -1363,7 +1363,7 @@ fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>
 
     l.open_buckets_get(buckets);
     l.set_extent(buckets.len() as u16);
-    let mut dests = ArrayVec::<Replica, { BKEY_PTRS_MAX as usize }>::new();
+    let mut dests = ArrayVec::<Replica, WRITE_PTRS_MAX>::new();
     dests.extend(l.dests());
     let ret = write_extent(st, keys, data, &mut l, kept);
 
