@@ -22,7 +22,7 @@
 //! they strand - a bucket each - and shrink when an allocation finds it
 //! isn't: too_many_writepoints().
 
-use crate::alloc::{dev_select::DevStripeState, foreground::{FsAllocator, OpenBuckets}};
+use crate::alloc::{dev_select::DevStripeState, foreground::{FsAllocator, WriteBuckets}};
 use crate::btree::iter::TransAttempt;
 use crate::data::ec::head::stripe_heads_stop;
 use crate::format::DataType;
@@ -66,7 +66,7 @@ pub struct WritePointLocked {
     pub sectors_free: u32,
     pub prev_sectors_free: u32,
 
-    pub ptrs: OpenBuckets,
+    pub ptrs: WriteBuckets,
     pub stripe: DevStripeState,
 
     pub sectors_allocated: u64,

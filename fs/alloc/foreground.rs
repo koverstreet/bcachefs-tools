@@ -17,6 +17,11 @@
 //! identity - OpenBucketId: dev, generation, bucket - doesn't change;
 //! sectors_free is its writer's.
 //!
+//! A list of them, OpenBuckets, has room for a stripe's blocks. A write
+//! point's, WriteBuckets, has room for a write's: its copies - at most
+//! REPLICAS_MAX, the replicas options' max - and a cached one, on a device
+//! of durability 0, which only user data gets: WRITE_PTRS_MAX.
+//!
 //! A block of a stripe being made that a writer has claimed is open past its
 //! last put, for the stripe: an EcOpenBucket, the other owning handle, which
 //! closes it. Both deref to an OpenBucketRef, the bucket borrowed.
@@ -70,7 +75,7 @@ use crate::data::write::WriteFlags;
 use crate::data_structures::{array_vec::ArrayVec, enum_array::{ArrayEnum, EnumArray}, enum_set::EnumSet, inline_vec::InlineVec};
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{BKEY_PTRS_MAX, DataType};
+use crate::format::{BKEY_PTRS_MAX, REPLICAS_MAX, DataType};
 use crate::fs::{Dev, Fs, FsFlag};
 use crate::init::dev::{AtomicDevsMask, DevsList, DevsMask};
 use crate::locking::{ByteLock, ExclusiveGuard, Lockdep, Locked, SpinLockIrq};
@@ -245,6 +250,10 @@ pub struct OpenBucketIdentity {
 }
 
 pub type OpenBuckets = ArrayVec<OpenBucketIdxRef, { BKEY_PTRS_MAX as usize }, u8>;
+
+pub const WRITE_PTRS_MAX: usize = REPLICAS_MAX as usize + 1;
+
+pub type WriteBuckets = ArrayVec<OpenBucketIdxRef, WRITE_PTRS_MAX, u8>;
 
 #[placed(Fs.allocator)]
 #[pin_data]

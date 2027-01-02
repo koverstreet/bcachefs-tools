@@ -15,8 +15,8 @@
 //! space a write can take from it is what's free in all of them. One left
 //! with none, alignment having taken what there was, goes back for a fresh
 //! allocation. A failure gives the write point its buckets back - the ones
-//! it had and the ones just got - and with too many write points in use,
-//! frees one up and tries again.
+//! just got and the ones it had, as many as its room holds - and with too
+//! many write points in use, frees one up and tries again.
 //!
 //! The write point's lock is held for the write: a LockedWritePoint, whose
 //! take_ptrs() gives the write its pointers - or unwritten_ptrs(), for
@@ -26,7 +26,7 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 use crate::alloc::disk_groups_format::TargetEncoded;
-use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets};
+use crate::alloc::foreground::{AllocRequest, OpenBucketFlag, OpenBuckets, WriteBuckets, WRITE_PTRS_MAX};
 use crate::alloc::zones::AppendLimit;
 use crate::alloc::write_point::{WritePoint, WritePointGuard, WritePointLocked, WritePointSpec,
     WritePointSpecifier};
@@ -35,7 +35,7 @@ use crate::data::{extents_format::ExtentPtr, write::WriteFlags, write_replicas::
 use crate::data_structures::array_vec::ArrayVec;
 use crate::debug::trace::events;
 use crate::errcode::{BchError, Errcode};
-use crate::format::{DataType, BKEY_PTRS_MAX};
+use crate::format::DataType;
 use crate::fs::Fs;
 use crate::init::dev::DevsMask;
 use crate::locking::MemallocFlags;
@@ -79,19 +79,32 @@ impl AllocRequest<'_, '_> {
 }
 
 impl Fs {
-    /// Buckets @req got beyond its copies, back to its write point, while
-    /// the copies it keeps still make up its durability.
-    fn deallocate_extra_replicas(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked) {
+    /// Buckets @req got beyond its copies, freed unused, while the copies it
+    /// keeps still make up its durability.
+    fn deallocate_extra_replicas(&self, req: &mut AllocRequest<'_, '_>) {
         let mut extra = req.nr_effective - u32::from(req.nr_replicas);
 
-        wp.ptrs.extend(req.ptrs.extract_if(.., |i| {
+        req.ptrs.extract_if(.., |i| {
             let d = u32::from(i.get(self).ca().mi.durability());
             let take = d != 0 && d <= extra;
             if take {
                 extra -= d;
             }
             take
-        }));
+        }).for_each(|i| self.open_bucket_free_unused(i.into_ob(self)));
+    }
+
+    /// A failed allocation's buckets back to @wp: as many as it has room for,
+    /// those @req just got, then its own - the rest freed unused.
+    #[cold]
+    #[inline(never)]
+    fn buckets_back_to_writepoint(&self, req: &mut AllocRequest<'_, '_>, wp: &mut WritePointLocked) {
+        let own = core::mem::take(&mut wp.ptrs);
+        for i in req.ptrs.drain(..).chain(own) {
+            if let Err(e) = wp.ptrs.try_push(i) {
+                self.open_bucket_free_unused(e.element().into_ob(self));
+            }
+        }
     }
 
     /// A write done with @wp, @g its lock: its buckets with less than a
@@ -99,7 +112,7 @@ impl Fs {
     /// and the sectors the write took counted.
     pub(crate) fn alloc_sectors_done(&self, wp: &WritePoint, mut g: WritePointGuard<'_>) {
         let block_sectors = (self.block_bytes() >> 9) as u32;
-        let spent: OpenBuckets = g.ptrs.extract_if(.., |i| i.get(self).sectors_free.get() < block_sectors).collect();
+        let spent: WriteBuckets = g.ptrs.extract_if(.., |i| i.get(self).sectors_free.get() < block_sectors).collect();
 
         self.event_add_trace(events::sectors_alloc, g.prev_sectors_free.wrapping_sub(g.sectors_free).into(),
                              |out| write!(out, "{}", data_type_str(wp.alloc.data_type)));
@@ -248,12 +261,14 @@ impl<'f> TransAttempt<'f> {
         }
 
         if req.nr_effective > u32::from(req.nr_replicas) {
-            fs.deallocate_extra_replicas(req, wp);
+            fs.deallocate_extra_replicas(req);
         }
 
         // the buckets it had, not used
         wp.ptrs.drain(..).for_each(|i| fs.open_bucket_free_unused(i.into_ob(fs)));
-        wp.ptrs = req.ptrs.take();
+        assert!(req.ptrs.len() <= WRITE_PTRS_MAX,
+                "a write allocated {} buckets for {} copies", req.ptrs.len(), req.nr_replicas);
+        wp.ptrs.extend(req.ptrs.drain(..));
 
         for ob in wp.ptrs.iter().map(|i| i.get(fs)) {
             let (ca, b) = (ob.ca(), ob.id().bucket());
@@ -322,13 +337,7 @@ impl<'f> TransAttempt<'f> {
                 Ok(true) => return Ok((wp, g)),
                 Ok(false) => fs.alloc_sectors_done(wp, g),
                 Err(e) => {
-                    // the write point keeps them all: its own, and those just got
-                    for i in g.ptrs.drain(..) {
-                        if let Err(e) = req.ptrs.try_push(i) {
-                            fs.open_bucket_free_unused(e.element().into_ob(fs));
-                        }
-                    }
-                    g.ptrs = req.ptrs.take();
+                    fs.buckets_back_to_writepoint(req, &mut g);
                     drop(g);
 
                     let blocked = e.matches(Errcode::bucket_alloc_blocked);
@@ -390,7 +399,7 @@ impl<'f> LockedWritePoint<'f> {
     /// A pointer to the next @sectors of each of its buckets - cached if
     /// @cached, or on a device of durability 0 for user data - taken from
     /// what's free: the write's, for its key.
-    pub fn take_ptrs(&mut self, sectors: u32, cached: bool) -> ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }> {
+    pub fn take_ptrs(&mut self, sectors: u32, cached: bool) -> ArrayVec<ExtentPtr, WRITE_PTRS_MAX> {
         let (fs, user, extent) = (self.fs, self.wp.alloc.data_type == DataType::user, self.extent);
         let Some(g) = self.g.as_mut() else { crate::bug!() };
         crate::bug_on!(sectors > g.sectors_free);
@@ -417,7 +426,7 @@ impl<'f> LockedWritePoint<'f> {
     /// An unwritten extent's pointers: up to @sectors, as many as are free,
     /// their buckets pinned in @obs for the index update - and how many.
     pub fn unwritten_ptrs(mut self, sectors: u32, obs: &mut OpenBuckets)
-        -> (ArrayVec<ExtentPtr, { BKEY_PTRS_MAX as usize }>, u32)
+        -> (ArrayVec<ExtentPtr, WRITE_PTRS_MAX>, u32)
     {
         assert!(self.append_limit().is_none(), "an unwritten extent allocated without no_zoned_devs");
 
