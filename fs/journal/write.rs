@@ -1029,7 +1029,10 @@ fn write_preflush(w: &JournalBuf, devs: &DevsList, g: &Gather<PreflushErrs, wait
 pub(crate) const PREP_ENTRIES_U64S: usize =
     jset_entry_u64s::<JsetEntryDatetime>() + COMMON_U64S;
 
-/// The entry compacted, and whether it's empty.
+/// The entry compacted, and whether it's empty. Out of line: the write
+/// buffer intake is in no frame write_start()'s allocation and replicas
+/// marking run under.
+#[inline(never)]
 fn write_prep(j: &Journal, w: &JournalBuf, data: &mut JsetBuf, closed: &Closed) -> Result<bool, BchError> {
     let fs = j.fs();
     let mut wb = None;
