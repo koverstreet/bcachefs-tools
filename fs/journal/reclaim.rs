@@ -1049,6 +1049,8 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
         kicks = now_kicks;
 
         ret = j.reclaim_pass(&mut j.reclaim_lock.lock(), false, kicked);
+        Journal::activity_tick(&mut j.lock.lock(), j.entries_in_flight());
+        j.spares_trim();
 
         let now = Instant::now();
         let delay = Duration::from_millis(fs.opts().journal_reclaim_delay.get().into());
@@ -1064,8 +1066,8 @@ fn reclaim_thread(j: &Journal, me: &Daemon) {
 }
 
 /*
- * Until it's kicked, or stopped, or next_reclaim - with no timeout while the
- * journal's empty: whatever opens an entry wakes it
+ * Until it's kicked, or stopped, or next_reclaim - while the journal's empty,
+ * only till its spares are due a trim: whatever opens an entry wakes it
  */
 fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
     let bc = &j.fs().btree.cache;
@@ -1073,14 +1075,15 @@ fn reclaim_sleep(j: &Journal, me: &Daemon, kicks: u32) {
     while !me.should_stop() && !me.kicked_since(kicks) {
         let seen = j.reclaim_events.snapshot();
         let written = bc.nr_in_flight_wait.snapshot();
-        let journal_empty = {
-            let _j = j.lock.lock();
-            j.pin_range().used() == 0
+        let (journal_empty, spares_trim) = {
+            let g = j.lock.lock();
+            (j.pin_range().used() == 0, j.spares_trim_at(&g))
         };
         let timeout = j.next_reclaim.get() - Instant::now();
 
         let deadline = match (journal_empty, timeout) {
-            (true, _)                  => None,
+            (true, _) if spares_trim.as_ref().is_some_and(Deadline::passed) => return,
+            (true, _)                  => spares_trim,
             (false, t) if !t.is_zero() => Some(Deadline::after(t, Slack::Quarter)),
             (false, _)                 => return,
         };

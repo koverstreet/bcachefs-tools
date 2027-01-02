@@ -125,7 +125,7 @@ use core::sync::atomic::{fence, AtomicI64, AtomicPtr, AtomicUsize,
     Ordering::{Acquire, Relaxed, SeqCst}};
 use crate::alloc::foreground::Watermark;
 use crate::btree::iter::TransAttempt;
-use crate::data_structures::{dst_room::DstInit, enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
+use crate::data_structures::{array_vec::ArrayVec, dst_room::DstInit, enum_array::EnumArray, enum_set::EnumSet, fifo::FifoRead};
 use crate::debug::trace::events;
 use crate::errcode::{AtomicError, BchError, Errcode};
 use crate::format::{jset_entry_btree_keys, DataType, Jset, JsetEntry, JsetEntryRewind, JsetEntryWriter, SbFeature};
@@ -136,8 +136,8 @@ use crate::journal::flush_wait::{BufWait, ChainedFlushWait, FlushEntry, FlushWai
     JOURNAL_BUF_FLUSH_NO_WAIT, JOURNAL_BUF_NOFLUSH, JOURNAL_BUF_NOT_IN_FLIGHT, Waiters};
 use crate::journal::pins::{flush_degraded, pin_resize, JournalEntryPin, PinBuf, PinRange, PinsRead};
 use crate::journal::reclaim::{JournalSpace, JournalSpaceFrom, ReclaimLocked, ReclaimPublished};
-use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, JournalBufBits,
-    JournalWrite, JournalWriteRef, JsetBuf, JsetExtent, WriteAlloc};
+use crate::journal::write::{jset_buf_alloc, BufJset, BufLockGuard, BufLocked, FreeBuf, JournalBufBits,
+    JournalWrite, JournalWriteRef, JsetExtent, WriteAlloc};
 use crate::locking::{Exclusive, ExclusiveGuard, Guard as _, Locked, LockedBy, MemallocFlags,
     Mutex, MutexNoio, PercpuRwSem, SpinLockIrq};
 use crate::os::kernel::{unlikely, WRITE};
@@ -355,6 +355,8 @@ pub const JOURNAL_ENTRY_SIZE_MIN: u32 = 64 << 10; /* 64k */
  */
 pub const JOURNAL_ENTRY_SIZE_MAX: u32 = 4 << 20; /* 4M */
 
+const ACTIVITY_TICK: Duration<Coarse> = Duration::from_millis(10);
+
 
 #[stable_enum(closed)]
 #[repr(u32)]
@@ -385,10 +387,9 @@ pub struct JournalLocked {
     pub seq_write_started: u64,
     pub last_empty_seq: u64,
 
-    /* the next entry's buffer and write: both, or neither */
-    #[init(None)]
-    pub free_buf:   Option<JsetBuf>,
-    pub free_write: Option<MaybeRcuAlloc<JournalWrite>>,
+    pub free:        ArrayVec<FreeBuf, { JOURNAL_BUF_NR as usize }>,
+    pub activity:    u64,
+    pub activity_at: Instant<Coarse>,
 
     pub dirty_entry_bytes: usize,
     pub space: EnumArray<JournalSpaceFrom, JournalSpace>,
@@ -1376,7 +1377,7 @@ impl Journal {
             return fs.throw(Errcode::journal_shutdown);
         }
 
-        let Some(free_size) = g.free_buf.as_ref().map(JsetBuf::size) else {
+        let Some((free_idx, free_size)) = g.free.iter().map(|(b, _)| b.size()).enumerate().max_by_key(|&(_, s)| s) else {
             return fs.throw(Errcode::journal_buf_enomem);
         };
 
@@ -1398,13 +1399,14 @@ impl Journal {
          * incremented for j->last_seq to be calculated correctly
          */
         let seq = (self.lock.seq.fetch_add(1, SeqCst) + 1) as u64;
+        Self::activity_tick(g, self.entries_in_flight());
         self.lock.hot.res_seq.store(seq as i64, Relaxed);
         pins.push(seq);
 
         let has_overwrites = fs.opts().journal_transaction_names.get();
 
         /* Claim the pre-allocated data buffer */
-        let mut data = g.free_buf.take().expect("j->free_buf, checked above");
+        let (mut data, write) = g.free.swap_remove(free_idx);
 
         data.bytes_mut()[..size_of::<Head<Jset>>()].fill(0);
         data.head_mut().seq.set(seq);
@@ -1425,8 +1427,7 @@ impl Journal {
         let disk_sectors = g.cur_entry_sectors;
         let buf = self.in_flight.locked(g).get(seq).expect("the entry being opened, in flight");
         buf.data.put(g, data);
-        let write = g.free_write.take();
-        *g.get_mut_of(&buf.write) = write;
+        *g.get_mut_of(&buf.write) = Some(write);
         *g.get_mut_of(&buf.last_seq) = 0;
         *g.get_mut_of(&buf.sectors) = sectors;
         *g.get_mut_of(&buf.disk_sectors) = disk_sectors;
@@ -1669,27 +1670,63 @@ impl Journal {
         let Ok(()) = self.async_wait.wait_until(Sleep::UNINTERRUPTIBLE, || self.shutdown_quiesced().then_some(()));
     }
 
+    pub(crate) fn entries_in_flight(&self) -> u64 {
+        (self.lock.seq.load(Relaxed) as u64).saturating_sub(self.lock.seq_ondisk.get())
+    }
+
+    pub(crate) fn activity_tick(g: &mut JournalGuard<'_>, in_flight: u64) {
+        let ticks = g.activity_at.elapsed().ticks() / ACTIVITY_TICK.ticks();
+        g.activity_at = g.activity_at + Duration::from_ticks(ticks * ACTIVITY_TICK.ticks());
+        g.activity = g.activity.saturating_sub(ticks).max(in_flight);
+    }
+
+    pub(crate) fn spares_want(g: &JournalGuard<'_>, in_flight: u64) -> usize {
+        (g.activity + 1).saturating_sub(in_flight) as usize
+    }
+
+    pub(crate) fn spares_trim_at(&self, g: &JournalGuard<'_>) -> Option<Deadline<Coarse>> {
+        let spares = g.free.len() as u64;
+        if spares < 2 {
+            return None;
+        }
+        let ticks = g.activity.saturating_sub(spares - 2 + self.entries_in_flight()) as u32;
+        Some(Deadline::at(g.activity_at + ACTIVITY_TICK * ticks, ACTIVITY_TICK))
+    }
+
+    pub(crate) fn spares_trim(&self) {
+        loop {
+            let extra = {
+                let mut g = self.lock.lock();
+                if g.free.len() <= Self::spares_want(&g, self.entries_in_flight()) {
+                    return;
+                }
+                let smallest = g.free.iter().enumerate().min_by_key(|(_, (b, _))| b.size()).map_or(0, |(i, _)| i);
+                g.free.swap_remove(smallest)
+            };
+            /* kvfree can sleep */
+            drop(extra);
+        }
+    }
+
     fn buf_prealloc<'a>(&'a self, mut g: JournalGuard<'a>) -> JournalGuard<'a> {
-        if g.free_buf.as_ref().is_some_and(|b| b.size() >= self.lock.buf_size_want.get()) {
+        let buf_size = self.lock.buf_size_want.get();
+
+        if g.free.iter().any(|(b, _)| b.size() >= buf_size) {
             return g;
         }
-
-        let buf_size = self.lock.buf_size_want.get();
 
         drop(g);
         let new = jset_buf_alloc(buf_size);
         g = self.lock.lock();
 
-        let Ok((buf, write)) = new else {
+        let Ok(new) = new else {
             return g;
         };
 
-        let old = (g.free_buf.replace(buf), g.free_write.replace(write));
-
-        if unlikely(old.0.is_some()) {
+        if let Err(full) = g.free.try_push(new) {
             drop(g);
             /* kvfree can sleep */
-            drop(old);
+            drop(full);
             g = self.lock.lock();
         }
         g
@@ -2382,7 +2419,7 @@ impl Journal {
         prt!(out, "nr noflush writes:\t{}\n",           g.nr_noflush_writes);
         prt!(out, "average write size:\t{}\n",
              HumanReadable(if nr_writes != 0 { g.entry_bytes_written / nr_writes } else { 0 }));
-        prt!(out, "free buf:\t{}\n",                    g.free_buf.as_ref().map_or(0, |b| b.size()));
+        prt!(out, "free bufs:\t{}, {}\n",              g.free.len(), HumanReadable(g.free.iter().map(|(b, _)| b.size() as u64).sum::<u64>()));
         prt!(out, "nr direct reclaim:\t{}\n",           self.reclaim_lock.nr_direct_reclaim.get());
         prt!(out, "nr background reclaim:\t{}\n",       self.reclaim_lock.nr_background_reclaim.get());
         prt!(out, "reclaim runs in:\t{} ms\n", (self.next_reclaim.get() - Instant::now()).as_millis());

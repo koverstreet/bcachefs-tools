@@ -233,15 +233,15 @@ impl Journal {
         let enomem = || fs.err(Errcode::ENOMEM_journal_buf);
         let size = JOURNAL_ENTRY_SIZE_MIN;
 
-        let (buf, write) = jset_buf_alloc(size).map_err(|_| enomem())?;
+        let new = jset_buf_alloc(size).map_err(|_| enomem())?;
 
-        /* the old ones freed outside the lock: kvfree can sleep */
-        let old = {
+        /* freed outside the lock if there's no room: kvfree can sleep */
+        let full = {
             let mut g = self.lock.lock();
             g.published().buf_size_want.set(size);
-            (g.free_buf.replace(buf), g.free_write.replace(write))
+            g.free.try_push(new).err()
         };
-        drop(old);
+        drop(full);
         Ok(())
     }
 }

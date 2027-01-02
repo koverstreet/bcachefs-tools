@@ -3,6 +3,14 @@
 //! Journal writes: a journal buf's entry compacted, its devices allocated,
 //! checksummed and submitted - a preflush first, if its flush goes
 //! separately - and, once written, completed in seq order.
+//!
+//! A written entry's buffer is kept as a spare for the next, up to one past the
+//! journal's activity less the entries in flight: at its peak, there's still a
+//! buffer for the next entry to open with. Activity goes up to the entries in
+//! flight as each opens, and down one every ACTIVITY_TICK, counted from the
+//! time elapsed whenever it's next looked at. The spares past it are freed as
+//! writes are done, and by reclaim - which, with the journal empty, sleeps no
+//! longer than till they're due.
 
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
@@ -63,7 +71,7 @@ use pin_init::{pin_data, pin_init, stack_pin_init, PinInit, Zeroable};
 /// order allocations, which the CPU sees as one buffer: up to 4M, written by
 /// clones of the bio - a few bvecs each - and page aligned, O_DIRECT in
 /// userspace. Made with the write that writes it, so a write allocates
-/// nothing: the two go from j->free_buf to an open entry's buf, side by side;
+/// nothing: the two go from j->free to an open entry's buf, side by side;
 /// the buffer into the write as it starts, then its task, and back as it's
 /// done.
 pub type JsetBuf = DstRoomIn<Jset<Unvalidated>, Box<MappedPages>>;
@@ -125,7 +133,9 @@ impl JsetBuf {
 }
 
 /// An entry's buffer of @size, and the write that writes it.
-pub fn jset_buf_alloc(size: u32) -> Result<(JsetBuf, MaybeRcuAlloc<JournalWrite>), BchError> {
+pub type FreeBuf = (JsetBuf, MaybeRcuAlloc<JournalWrite>);
+
+pub fn jset_buf_alloc(size: u32) -> Result<FreeBuf, BchError> {
     let buf = JsetBuf::new(size)?;
     let write = MaybeRcuAlloc::new(JournalWrite::new())?;
     Ok((buf, write))
@@ -763,13 +773,18 @@ fn write_done(w: &JournalBuf, written: Written) {
     g.flushes_outstanding -= u32::from(!no_flush);
     g.get_mut_of(&w.bits).set_empty(written.empty);
 
-    /* the buffer and write, together: the next entry's, if bigger than what's there */
     let write = g.get_mut_of(&w.write).take().expect("a journal write's own, in its buf");
-    bufs_to_free = if g.free_buf.as_ref().map_or(0, |b| b.size()) < data.size() {
-        (g.free_buf.replace(data), g.free_write.replace(write))
+    let in_flight = j.entries_in_flight().saturating_sub(1);
+    Journal::activity_tick(&mut g, in_flight);
+    let want = Journal::spares_want(&g, in_flight);
+    let keep = data.size() >= j.lock.buf_size_want.get() && g.free.len() < want;
+    bufs_to_free = if keep {
+        g.free.push((data, write));
+        None
     } else {
-        (Some(data), Some(write))
+        Some((data, write))
     };
+    let spares_trim = g.free.len() > want;
     let in_flight = g.get_mut_of(&w.in_flight).take();
 
     let (mut g, done) = complete_writes(j, g, &pins, seq_wrote);
@@ -838,6 +853,9 @@ fn write_done(w: &JournalBuf, written: Written) {
     drop(g);
     drop(pins);
     drop(bufs_to_free);
+    if spares_trim {
+        j.spares_trim();
+    }
 
     if done.last_seq_ondisk_moved {
         fs.reset_alloc_cursors();
