@@ -50,7 +50,7 @@ use crate::os::kernel::{unlikely, WRITE};
 use crate::os::time::{Deadline, Duration, Instant, Slack, UNIX_EPOCH};
 use crate::os::workqueue::{Own, Queue};
 use crate::sb::clean::{super_entries_add_common, COMMON_U64S};
-use crate::sb::{members::{DevIoRef, DevWriteRefKind}, members_format::MEMBERS_MAX};
+use crate::sb::members::{DevIoRef, DevWriteRefKind};
 use crate::util::alloc::{init_with, AllocError, Box, Global};
 use crate::util::gather::Gather;
 use crate::util::maybe_rcu_alloc::MaybeRcuAlloc;
@@ -972,7 +972,9 @@ fn wake_flush_waiters(w: &JournalBuf, written: &Written) {
     }
 }
 
-type PreflushErrs = DevErrs<{ MEMBERS_MAX as usize }>;
+// The first failures, as many as a write has replicas - what's reported,
+// and whether any: not room for every member, in the write task's output
+type PreflushErrs = DevErrs<{ REPLICAS_MAX as usize }>;
 
 /// The entry's write: its op, FUA for a flush and PREFLUSH if there's no
 /// separate one, traced, and its bytes.
