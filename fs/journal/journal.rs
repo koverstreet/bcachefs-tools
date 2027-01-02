@@ -1407,6 +1407,11 @@ impl Journal {
 
         /* Claim the pre-allocated data buffer */
         let (mut data, write) = g.free.swap_remove(free_idx);
+        if data.head().seq.get() == 0 {
+            fs.event_inc(events::journal_buf_alloc);
+        } else {
+            fs.event_inc(events::journal_buf_spare);
+        }
 
         data.bytes_mut()[..size_of::<Head<Jset>>()].fill(0);
         data.head_mut().seq.set(seq);

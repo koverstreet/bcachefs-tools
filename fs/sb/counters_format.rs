@@ -224,6 +224,10 @@ pub enum PersistentCounter {
     #[stable(29)] #[flags(counter)] journal_write,
     /// increase size of journal pin fifo
     #[stable(134)] #[flags(counter)] journal_pin_resize,
+    /// Journal entries opened on a newly allocated buffer
+    #[stable(148)] #[flags(counter)] journal_buf_alloc,
+    /// Journal entries opened on a spare buffer
+    #[stable(149)] #[flags(counter)] journal_buf_spare,
     /// Journal scrubs run, at recovery
     #[stable(139)] #[flags(counter)] journal_scrub,
     /// Journal flush ranges the journal scrub checked
