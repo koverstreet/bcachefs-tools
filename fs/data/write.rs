@@ -1393,7 +1393,7 @@ fn next_extent<'s, 'd: 's, 'f>(st: &mut WriteState<'f>, keys: &mut BatchKeys<'_>
     if dests.iter().any(|r| matches!(r.dest, Dest::Append { .. })) {
         keys.0.set_locked();
     }
-    io.submit_replicas::<DevWriteRefKind>(range, &dests, Refs::Get);
+    io.submit_replicas::<DevWriteRefKind>(range, dests.iter().copied(), Refs::Get);
 
     match end {
         Some(ret)        => Some(BatchEnd::Last(ret)),

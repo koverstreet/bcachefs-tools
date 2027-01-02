@@ -44,15 +44,6 @@ pub struct Replica {
     pub dest: Dest,
 }
 
-/// @k's pointers, those to an invalid device aside: the devices its data is
-/// written to. For nocow, bkey_get_dev_iorefs would have bailed if it hit an
-/// invalid ptr, so its refs line up with these.
-fn key_replicas(fs: &Fs, k: &BkeyI) -> ArrayVec<Replica, PTRS> {
-    let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
-    ptrs.ptrs(fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID)
-        .map(|p| Replica { dev: p.dev(), dest: Dest::At(p.offset()) }).collect()
-}
-
 /// What writes' replicas came to - one key's, or each extent's of a data
 /// write's pass: the devices that failed, with their errors.
 ///
@@ -153,22 +144,29 @@ where
         InFlight { unflushed: Some(devs), ..self }
     }
 
-    /// @range - @k's data - written to each device of @k's pointers, with
-    /// @refs.
+    /// @range - @k's data - written to each device of @k's pointers, those to
+    /// an invalid device aside, with @refs. For nocow, bkey_get_dev_iorefs
+    /// would have bailed if it hit an invalid ptr, so its refs line up with
+    /// these.
     pub(crate) fn submit<R: IoRefIdx>(&self, range: BioRange<'s>, k: &BkeyI, refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
-        self.submit_replicas(range, &key_replicas(self.fs, k), refs)
+        let ptrs = BkeySC::from(k).arm::<Ptrs>().expect("writing a key with no pointers");
+        let replicas = ptrs.ptrs(self.fs).filter(|p| u32::from(p.dev()) != MEMBER_INVALID)
+            .map(|p| Replica { dev: p.dev(), dest: Dest::At(p.offset()) });
+        self.submit_replicas(range, replicas, refs)
     }
 
-    pub(crate) fn submit_replicas<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: &[Replica], refs: Refs<R>)
+    pub(crate) fn submit_replicas<R: IoRefIdx>(&self, range: BioRange<'s>, replicas: impl IntoIterator<Item = Replica>,
+                                               refs: Refs<R>)
     where
         DevIoRef<R>: Into<BlockDev>,
     {
         let Self { fs, ty, opf, .. } = *self;
         assert!(!fs.opts().nochanges.get(), "writing with nochanges");
-        assert!(!replicas.is_empty(), "writing with no devices");
+        let mut replicas = replicas.into_iter().peekable();
+        assert!(replicas.peek().is_some(), "writing with no devices");
 
         let nocow = matches!(refs, Refs::Nocow(_));
         let mut given = match refs {
